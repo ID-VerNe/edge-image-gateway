@@ -88,27 +88,30 @@ describe('rateLimitGuard', () => {
     expect(result2).toBeUndefined();
   });
 
-  it('系统路径 (/healthz, /admin) → 自动跳过速率限制', async () => {
+  it('/healthz 跳过限流；/admin 使用独立配额桶（pub 桶耗尽仍放行）', async () => {
     const ip = '7.7.7.7';
     // Exhaust tokens for this IP first
     await rateLimitGuard(createMockContext(ip, '/a.jpg'), next);
     await rateLimitGuard(createMockContext(ip, '/b.jpg'), next);
     await rateLimitGuard(createMockContext(ip, '/c.jpg'), next);
-    
+
     // Normal path should be blocked
     const blockedRes = await rateLimitGuard(createMockContext(ip, '/d.jpg'), next) as any;
     expect(blockedRes.status).toBe(429);
 
-    // But /healthz should bypass the rate limit
+    // /healthz 完全绕过限流（直接透传 next 结果）
     const cHealthz = createMockContext(ip, '/healthz');
     const resultHealthz = await rateLimitGuard(cHealthz, next) as any;
     expect(resultHealthz).toEqual({ type: 'next' });
     expect(next).toHaveBeenCalled();
 
-    // And /admin should bypass
+    // /admin 不再跳过，但使用独立 admin 桶（默认 120/min），
+    // pub 桶耗尽不影响 admin 请求放行
+    const beforeCalls = next.mock.calls.length;
     const cAdmin = createMockContext(ip, '/admin/stats');
     const resultAdmin = await rateLimitGuard(cAdmin, next) as any;
-    expect(resultAdmin).toEqual({ type: 'next' });
+    expect(resultAdmin).toBeUndefined(); // 放行：await next() 不返回值
+    expect(next.mock.calls.length).toBe(beforeCalls + 1);
   });
   
   it('404 惩罚 → 超过阈值后被 Ban', async () => {

@@ -11,7 +11,7 @@
 // Provider Interface
 // ============================================================================
 
-export type ProviderType = 'github' | 's3' | 'googledrive' | 'memory';
+export type ProviderType = 'github';
 
 /** File metadata returned by providers */
 export interface ProviderFile {
@@ -44,8 +44,8 @@ export interface ProviderListOptions {
 /**
  * StorageProvider — the core abstraction.
  *
- * Every storage backend (GitHub, S3/R2, Google Drive, memory) implements this
- * interface. The application code never imports a vendor SDK directly.
+ * Every storage backend (currently GitHub) implements this interface.
+ * The application code never imports a vendor SDK directly.
  */
 export interface StorageProvider {
   /** Provider unique identifier (e.g. "github-main", "r2-cache") */
@@ -119,23 +119,6 @@ export interface GitHubProviderSettings {
   tokenSecretName: string;
 }
 
-/** S3-compatible provider configuration (for R2, MinIO, GCS XML API) */
-export interface S3ProviderSettings {
-  bucket: string;
-  region?: string;
-  endpoint?: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  forcePathStyle?: boolean;
-  publicBaseUrl?: string;
-  supportsACL?: boolean;
-}
-
-/** Google Drive provider configuration */
-export interface GoogleDriveProviderSettings {
-  folderId?: string;
-}
-
 // ============================================================================
 // Provider Resolver
 // ============================================================================
@@ -145,7 +128,7 @@ export interface GoogleDriveProviderSettings {
  *
  * Reference: voyant's StorageProviderResolver pattern.
  * Application code asks "which provider handles this path?" without knowing
- * whether the backend is GitHub, S3, or Google Drive.
+ * which storage backend (currently GitHub) handles the file.
  */
 export interface ProviderResolver {
   /** Resolve the provider for reading a specific path. */

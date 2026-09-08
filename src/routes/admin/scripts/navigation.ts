@@ -101,6 +101,7 @@ export const NAVIGATION = `
     if(container) container.innerHTML = '<div style="padding:4rem; text-align:center; color:var(--text-2);">Loading storage...</div>';
     try {
       const r = await fetch('/admin/api/files?prefix=' + encodeURIComponent(currentPath));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
       allFiles = data.files || [];
       renderFileList(allFiles);

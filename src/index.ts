@@ -22,6 +22,8 @@ app.get('/healthz', async (c) => {
   return c.json({
     ok: cfg.ok,
     status: cfg.ok ? 'ok' : 'config_error',
+    // 仅返回字段名级诊断信息（不含值），供管理员定位缺失配置
+    ...(cfg.ok ? {} : { issues: cfg.issues }),
     version: '1.0.0'
   });
 });
@@ -30,16 +32,26 @@ app.use('/*', async (c, next) => {
   await next();
   c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   c.header('X-Content-Type-Options', 'nosniff');
-  c.header('X-Frame-Options', 'DENY');
   c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  // HTML 页面（admin UI）依赖内联脚本与内联事件处理器，且 Cloudflare 会自动注入 Insights 脚本，
-  // 因此仅对 HTML 放宽 script-src；非 HTML 响应保持严格策略
+  // 安全响应头按内容类型分流：
+  // - 仅 /admin 的 HTML 需要放宽 script-src（内联脚本 + 内联事件处理器 + CF Insights 注入）
+  // - 其余 HTML（门户首页）保持严格 CSP，防止未来注入点被 unsafe-inline 完全放行
+  // - SVG 以 CSP 禁脚本（替代 Content-Disposition 下载，保留浏览器直接浏览能力）
+  // - X-Frame-Options 仅对 HTML 设置，避免误伤 iframe/object 方式嵌入的图片消费场景
   const contentType = c.res.headers.get('content-type') || '';
-  if (contentType.includes('text/html')) {
-    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com");
+  const isHtml = contentType.includes('text/html');
+  const isAdminPage = isHtml && c.req.path.startsWith('/admin');
+
+  if (isHtml) {
+    c.header('X-Frame-Options', 'DENY');
+  }
+  if (isAdminPage) {
+    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'");
+  } else if (contentType.includes('image/svg+xml')) {
+    c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   } else {
-    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'");
+    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; base-uri 'self'");
   }
 });
 
@@ -76,14 +88,17 @@ app.onError((err, c) => {
   console.error(`[${errorId}]`, err.stack ?? err);
   logger.captureError(c, err, { path: c.req.path, method: c.req.method, errorId });
 
-  c.executionCtx.waitUntil(alertThrottled('global_500', 
-    `🔥 <b>Critical System Error (500)</b>\nPath: <code>${c.req.path}</code>\nMethod: <b>${c.req.method}</b>\nError ID: <code>${errorId}</code>`,
+  // Telegram 告警附带错误摘要（管理员私有频道，非对外泄露）；HTML 转义防止消息解析失败
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  c.executionCtx.waitUntil(alertThrottled('global_500',
+    `🔥 <b>Critical System Error (500)</b>\nPath: <code>${esc(c.req.path)}</code>\nMethod: <b>${c.req.method}</b>\nError ID: <code>${errorId}</code>\nError: <code>${esc(err.message || String(err))}</code>`,
     c.env, 1
   ));
 
+  // 生产环境保留 errorId 供报障关联日志，但不暴露 message/stack
   const body = isDev
-    ? { error: 'Unhandled Exception', message: err.message, errorId }
-    : { error: 'Internal Server Error' };
+    ? { error: 'Unhandled Exception', message: err.message, stack: err.stack, errorId }
+    : { error: 'Internal Server Error', errorId };
 
   return c.json(body, 500);
 });

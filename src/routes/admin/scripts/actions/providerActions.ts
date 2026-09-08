@@ -30,7 +30,7 @@ export const PROVIDER_ACTIONS = `
       const isWrite = p.id === currentWriteProviderId;
       const usagePercent = Math.min(100, ((p.usedBytes || 0) / (p.capacityLimitBytes || 1)) * 100);
       const progressColor = usagePercent > 90 ? 'var(--danger)' : (usagePercent > 70 ? 'var(--warning)' : 'var(--success)');
-      const typeIcon = p.type === 'github' ? '🐙' : (p.type === 's3' ? '☁️' : (p.type === 'googledrive' ? '📁' : '🧠'));
+      const typeIcon = '🐙';
 
       return \`
         <div class="stat-card" style="position:relative; \${isWrite ? 'border-color: var(--primary);' : ''}">
@@ -91,9 +91,6 @@ export const PROVIDER_ACTIONS = `
     const hint = document.getElementById('providerSettingsHint');
     const examples = {
       github: '{\\n  "owner": "your-org",\\n  "repo": "your-repo",\\n  "branch": "main",\\n  "tokenSecretName": "GITHUB_TOKEN"\\n}',
-      s3: '{\\n  "bucket": "my-bucket",\\n  "region": "auto",\\n  "endpoint": "https://...",\\n  "accessKeyId": "AKID...",\\n  "secretAccessKey": "..."\\n}',
-      googledrive: '{\\n  "folderId": "..."\\n}',
-      memory: '{}'
     };
     if(hint) hint.textContent = 'Example: ' + (examples[type] || '{}');
   }

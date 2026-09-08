@@ -14,9 +14,9 @@ describe('Edge Image Gateway Worker', () => {
     
     expect(response.status).toBe(200);
     const body: any = await response.json();
-    expect(body.ok).toBe(true);
+    // 空环境必然缺少 GITHUB_USER 等必填项 → ok=false + config_error
+    expect(body.ok).toBe(false);
     expect(body.version).toBe('1.0.0');
     expect(body.status).toBe('config_error');
-    expect(body.config).toBeInstanceOf(Array);
   });
 });

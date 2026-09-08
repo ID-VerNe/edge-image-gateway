@@ -40,17 +40,38 @@ export const notifyTelegram = async (message: string, env: Bindings, ctx?: any) 
 
 /**
  * Sends an alert only if it hasn't been sent in the last N hours.
- * Uses in-memory throttle — no KV dependency.
+ * 节流优先使用 KV（跨 isolate 全局去重，防止多副本重复发送同一告警）；
+ * 未绑定 KV 时降级为 per-isolate 内存节流。
  */
 export const alertThrottled = async (key: string, message: string, env: Bindings, hours: number = 4, ctx?: any) => {
   const now = Date.now();
-  const lastSent = alertThrottleCache.get(key);
+  const throttleMs = hours * 60 * 60 * 1000;
+  const kv = (env as any).REPO_REGISTRY as KVNamespace | undefined;
 
-  if (lastSent) {
-    const timePassed = now - lastSent;
-    if (timePassed < hours * 60 * 60 * 1000) return;
+  // 1. 本地内存快速判断
+  const lastSentLocal = alertThrottleCache.get(key);
+  if (lastSentLocal && now - lastSentLocal < throttleMs) return;
+
+  // 2. KV 全局判断（跨 isolate）
+  if (kv) {
+    try {
+      const lastSentKv = await kv.get(`alert_sent::${key}`);
+      if (lastSentKv) {
+        const lastSent = parseInt(lastSentKv, 10);
+        if (!isNaN(lastSent) && now - lastSent < throttleMs) {
+          alertThrottleCache.set(key, lastSent); // 回填本地缓存
+          return;
+        }
+      }
+    } catch { /* KV 不可用时降级为内存节流 */ }
   }
 
+  // 3. 记录本次发送时间（本地 + KV）
   alertThrottleCache.set(key, now);
+  if (kv) {
+    const write = kv.put(`alert_sent::${key}`, String(now), { expirationTtl: Math.ceil(throttleMs / 1000) });
+    if (ctx && ctx.waitUntil) ctx.waitUntil(write.catch(() => {}));
+    else await write.catch(() => {});
+  }
   await notifyTelegram(message, env, ctx);
 };

@@ -4,389 +4,240 @@
 
 Edge Image Gateway 的配置分为三个层次：
 
-1. **环境变量 / Secrets** — 在 `wrangler.toml` 或 Cloudflare Dashboard 中配置
-2. **D1 动态配置** — 通过管理面板或直接操作 D1 的运行时配置
-3. **wrangler 配置** — Workers 部署配置文件
+1. **环境变量 / Secrets** — 在 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml) 或 Cloudflare Dashboard / CLI 中配置
+2. **D1 动态配置** — 通过管理面板或直接操作 D1 数据库的运行时配置（元数据与路由配置的唯一真实来源）
+3. **wrangler 配置** — Workers 部署配置文件，包含 D1 数据库、R2 缓存桶、服务绑定（Service Bindings）及环境隔离
 
 ---
 
-## 环境变量
+## 环境变量与 Secrets
 
 ### 必需变量
 
-| 变量 | 类型 | 说明 | 示例 |
-|------|------|------|------|
-| `ENVIRONMENT` | 明文 | 运行环境标识 | `production` 或 `development` |
-| `GITHUB_USER` | 明文 | GitHub 用户名或组织名 | `my-username` |
-| `GITHUB_REPO` | 明文 | 默认的 GitHub 仓库名 | `my-image-hosting` |
+| 变量 / Secret | 类型 | 说明 | 示例 |
+|---|---|---|---|
+| `ENVIRONMENT` | 明文 | 运行环境标识（`production` 或 `development`）。生产环境下自动隐藏错误堆栈 | `production` |
+| `GITHUB_USER` | 明文 | 默认 GitHub 用户名或组织名（作为默认存储后端兜底） | `ID-VerNe` |
+| `GITHUB_REPO` | 明文 | 默认 GitHub 仓库名 | `picbed-storage` |
 | `GITHUB_BRANCH` | 明文 | 仓库分支 | `main` |
-| `GITHUB_TOKEN` | **Secret** | GitHub Personal Access Token，需要 `repo` 权限 | `ghp_xxx` |
-| `SIGN_SECRET` | **Secret** | HMAC 签名密钥，用于分享链接和内部回环认证 | 随机字符串 |
+| `GITHUB_TOKEN` | **Secret** | GitHub Personal Access Token，需具备 `repo` / `Contents` 读写权限 | `ghp_xxx` |
+| `SIGN_SECRET` | **Secret** | HMAC-SHA256 签名密钥（至少 16 字符），用于上传鉴权与临时分享链接 | 随机强字符串 |
 
-> `ENVIRONMENT` 设为 `production` 时，错误响应会隐藏堆栈信息，避免泄露内部细节。
+---
 
-### 可选变量
+### 可选变量与 Secrets
 
-| 变量 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `ENVIRONMENT` | 明文 | `development` | 运行环境（`production` 或 `development`）。生产环境下隐藏错误堆栈。 |
-| `ALLOWED_REFERERS` | 明文 | `*`（允许所有） | 防盗链白名单，逗号分隔。示例：`https://example.com,https://blog.example.com` |
-| `CACHE_TTL_SECONDS` | 明文 | `604800` | 成功响应的 CDN 缓存时间（秒），默认 7 天 |
-| `ENABLE_SIGNATURE` | 明文 | `false` | 是否启用上传签名认证。设为 `true` 后，所有写操作需带签名 |
-| `RATE_LIMIT_PER_MIN` | 明文 | `100` | 每分钟每 IP 允许的最大请求数 |
-| `APP_TITLE` | 明文 | `Edge Image Gateway` | 首页显示的标题 |
-| `APP_DESCRIPTION` | 明文 | `Ready to serve images.` | 首页显示的描述文字 |
-| `ADMIN_EMAILS` | 明文 | 无 | 管理员邮箱白名单，逗号分隔。用于 Cloudflare Access 验证 |
-| `EMERGENCY_LOCKDOWN` | 明文 | `false` | 紧急熔断开关。设为 `true` 后拒绝所有写操作 |
-| `CF_ZONE_ID` | 明文 | 无 | Cloudflare Zone ID，用于管理面板的缓存清除功能 |
-| `CF_API_TOKEN` | **Secret** | 无 | Cloudflare API Token，需要 `zone:purge` 权限 |
-| `SENTRY_DSN` | **Secret** | 无 | Sentry DSN，用于错误日志上报 |
-| `TELEGRAM_BOT_TOKEN` | **Secret** | 无 | Telegram Bot Token，用于告警通知 |
-| `TELEGRAM_CHAT_ID` | **Secret** | 无 | Telegram 聊天/频道 ID，用于告警通知 |
-| `ADMIN_TOTP_SECRET` | **Secret** | 无 | TOTP 密钥，用于管理面板的双因素认证 |
-| `ANALYTICS_ENGINE` | 绑定 | 无 | Cloudflare Analytics Engine 数据集绑定 |
+| 变量 / Secret / 绑定 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `ALLOWED_REFERERS` | 明文 | `*`（允许所有） | 防盗链白名单，多个域名以逗号分隔（如 `https://example.com,https://blog.example.com`）。设为空字符串时仅允许无 Referer 的直接请求 |
+| `CACHE_TTL_SECONDS` | 明文 | `604800` | CDN 边缘及浏览器成功响应的缓存时间（秒），默认 7 天 |
+| `ENABLE_SIGNATURE` | 明文 | `false` | 是否全局强制启用写操作签名认证。设为 `true` 后所有上传/删除操作必须携带有效 HMAC 签名 |
+| `RATE_LIMIT_PER_MIN` | 明文 | `600` | 公共图片访问流量的 IP 速率限制（每分钟每 IP 最大请求数） |
+| `ADMIN_RATE_LIMIT_PER_MIN` | 明文 | `120` | 管理端 API (`/admin/*`) 的独立限流阈值，防止高频攻击或误伤批量操作 |
+| `APP_TITLE` | 明文 | `Edge Image Gateway` | 网关首页与管理面板展示标题 |
+| `APP_DESCRIPTION` | 明文 | `Ready to serve images.` | 首页副标题与描述文字 |
+| `APP_URL` | 明文 | 无 | 网关部署的完整根 URL（如 `https://img.example.com`），用于生成绝对图片链接与 OpenAPI 规范 |
+| `ADMIN_EMAILS` | 明文 | 无 | 管理员邮箱白名单（逗号分隔），用于 Cloudflare Access (Zero Trust) 身份认证匹配 |
+| `EMERGENCY_LOCKDOWN` | 明文 | `false` | 紧急熔断开关。设为 `true` 后立即拒绝所有写操作与迁移任务（返回 503） |
+| `RESIZE_PHP_URL` | 明文 | 无 | 外部 PHP / libvips 图片缩放服务地址（如 `https://resize-proxy.example.com/resize`）。配置后优先将大分辨率图片交由外部服务处理以规避 Workers CPU 限制 |
+| `IMAGE_RESIZE_WORKER` | **绑定** | 无 | 服务绑定（Service Binding），绑定至独立的纯 JS 图片缩放 Worker (`image-resize-worker`)，替代收费的 Cloudflare Image Resizing |
+| `RESIZE_API_KEY` | **Secret** | 无 | 图片缩放服务的通信鉴权密钥（作为 `X-Api-Key` 请求头注入到缩放 Worker 或 PHP 代理请求中） |
+| `GOOGLE_DRIVE_CLIENT_ID` | **Secret** | 无 | Google Drive OAuth 2.0 客户端 ID，用于 Google Drive 存储后端 |
+| `GOOGLE_DRIVE_CLIENT_SECRET` | **Secret** | 无 | Google Drive OAuth 2.0 客户端密钥 |
+| `GOOGLE_DRIVE_REFRESH_TOKEN` | **Secret** | 无 | Google Drive OAuth 2.0 长期刷新令牌 (Refresh Token) |
+| `ADMIN_TOTP_SECRET` | **Secret** | 无 | 管理面板 TOTP 双因素认证密钥（Base32 格式），未配置 Zero Trust 时的备用认证方式 |
+| `CF_ZONE_ID` | 明文 | 无 | Cloudflare Zone ID，配合 `CF_API_TOKEN` 实现管理端一键 Purge 缓存 |
+| `CF_API_TOKEN` | **Secret** | 无 | Cloudflare API Token（需具备 `Cache Purge` 权限） |
+| `SENTRY_DSN` | **Secret** | 无 | Sentry DSN，用于生产环境未捕获异常上报 |
+| `TELEGRAM_BOT_TOKEN` | **Secret** | 无 | Telegram Bot Token，用于发送系统告警与缩放故障通知 |
+| `TELEGRAM_CHAT_ID` | **Secret** | 无 | Telegram 目标 Chat/Channel ID，与 `TELEGRAM_BOT_TOKEN` 必须成对配置 |
+| `ANALYTICS_ENGINE` | **绑定** | 无 | Cloudflare Analytics Engine 数据集绑定，用于吞吐量与请求量指标分析 |
+| `REPO_REGISTRY` | **KV 绑定** | - | **⚠️ 已弃用 (DEPRECATED)**：系统已全面迁移至 D1 数据库作为单一真实源，KV 不再用于仓库元数据存储，建议从配置中移除 |
 
 ---
 
 ## 在 wrangler.toml 中配置
 
-参考 `wrangler.toml.example`：
+参考项目的 [wrangler.toml.example](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml.example) 与实际配置文件 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml)：
 
 ```toml
-name = "edge-image-gateway"
+name = "picbed-cf-github"
 main = "src/index.ts"
 compatibility_date = "2024-05-31"
+compatibility_flags = ["nodejs_compat"]
 
-# KV Namespace 绑定
-[[kv_namespaces]]
-binding = "REPO_REGISTRY"
-id = "your-kv-namespace-id"
-
-# D1 Database 绑定
+# 1. D1 数据库（核心主数据库，必须绑定）
 [[d1_databases]]
 binding = "DB"
-database_name = "edge-image-gateway-db"
+database_name = "img-host"
 database_id = "your-d1-database-id"
 
-# R2 Bucket 绑定
+# 2. R2 存储桶（用于缩放图片变体缓存）
 [[r2_buckets]]
 binding = "CACHE_BUCKET"
-bucket_name = "edge-image-gateway-cache"
+bucket_name = "img-host-cache"
 
-# 环境变量
+# 3. 独立纯 JS 图片缩放 Worker 服务绑定（替代 Cloudflare 付费 Image Resizing）
+services = [
+  { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
+]
+
+# 4. 环境变量（全局默认 / 开发环境）
 [vars]
-GITHUB_USER = "your-github-username"
-GITHUB_REPO = "your-image-repo"
+ENVIRONMENT = "development"
+GITHUB_USER = "ID-VerNe"
+GITHUB_REPO = "picbed-storage"
 GITHUB_BRANCH = "main"
-ALLOWED_REFERERS = "https://example.com"
-CACHE_TTL_SECONDS = "604800"
-ENABLE_SIGNATURE = "false"
-RATE_LIMIT_PER_MIN = "100"
-APP_TITLE = "Edge Image Gateway"
-APP_DESCRIPTION = "边缘图片网关"
+APP_TITLE = "VerNe's Image Host"
+APP_DESCRIPTION = "Ready to serve images from private storage."
 EMERGENCY_LOCKDOWN = "false"
 ADMIN_EMAILS = "admin@example.com"
-CF_ZONE_ID = "your-zone-id"
+ALLOWED_REFERERS = "example.com,blog.example.com"
+CACHE_TTL_SECONDS = "604800"
+ENABLE_SIGNATURE = "true"
+RATE_LIMIT_PER_MIN = "600"
+ADMIN_RATE_LIMIT_PER_MIN = "120"
+# RESIZE_PHP_URL = "https://your-server.com/resize.php"
 
-# 以下通过 wrangler secret put 设置
-# GITHUB_TOKEN
-# SIGN_SECRET
-# CF_API_TOKEN
-# ADMIN_TOTP_SECRET
-# SENTRY_DSN
-# TELEGRAM_BOT_TOKEN
-# TELEGRAM_CHAT_ID
-
-# Analytics Engine 绑定
-[[analytics_engine_datasets]]
-binding = "ANALYTICS_ENGINE"
-dataset = "edge_image_gateway"
-```
-
-### Secrets 配置
-
-敏感信息应通过 Cloudflare Dashboard 或 wrangler CLI 设置：
-
-```bash
-# 设置单个 Secret
-npx wrangler secret put GITHUB_TOKEN
-npx wrangler secret put SIGN_SECRET
-npx wrangler secret put ADMIN_TOTP_SECRET
-
-# 查看已设置的 Secret 列表（不显示值）
-npx wrangler secret list
-
-# 删除 Secret
-npx wrangler secret delete GITHUB_TOKEN
-```
-
----
-
-## D1 动态配置
-
-除了环境变量，大部分运行时配置通过 D1 数据库存储和管理，可通过管理面板或直接执行 D1 SQL 动态调整，无需重新部署。
-
-### 功能开关
-
-| D1 表/字段 | 值类型 | 说明 |
-|-----------|--------|------|
-| `system_config` 表 | JSON | 运行时参数（上传限制、功能开关等），通过管理面板编辑 |
-| `kv_config::emergency_lockdown`（KV） | `"true"` / `"false"` | 紧急熔断开关（KV 保留项，用于运行时快速熔断） |
-
-> 注意：`max_file_size`、`allowed_types`、`upload_prefix` 等已迁移至 D1 `system_config` 表或通过环境变量配置，不再使用 KV。
-
-### 仓库注册表
-
-所有仓库元数据存储在 D1 `repos` 表中，每条记录包含完整的仓库信息：
-
-```json
-{
-  "id": "repo-main",
-  "owner": "my-org",
-  "name": "images",
-  "branch": "main",
-  "status": "active",
-  "createdAt": "2025-01-01T00:00:00.000Z",
-  "sizeBytes": 1048576,
-  "fileCount": 42,
-  "capacityLimitBytes": 5368709120,
-  "tokenSecretName": "GITHUB_TOKEN"
-}
-```
-
-通过管理面板的「仓库管理」页面或直接查询 D1 管理：
-
-```sql
--- 查询所有仓库
-SELECT * FROM repos ORDER BY created_at DESC;
-
--- 查询活跃仓库
-SELECT * FROM repos WHERE status = 'active';
-
--- 更新仓库状态
-UPDATE repos SET status = 'inactive' WHERE id = 'repo-main';
-```
-
-### 路由规则
-
-读路由规则存储在 D1 `system_config` 表中：
-
-```json
-{
-  "route_rules": [
-    { "prefix": "/blog", "repo": "repo-blog" },
-    { "prefix": "/photos", "repo": "repo-photos", "since": "2025-06-01" }
-  ]
-}
-```
-
-通过管理面板的「路由规则」页面编辑，或直接操作 D1：
-
-```sql
--- 查看当前路由规则
-SELECT value FROM system_config WHERE key = 'route_rules';
-
--- 更新路由规则
-UPDATE system_config SET value = '[
-  { "prefix": "/blog", "repo": "repo-blog" },
-  { "prefix": "/photos", "repo": "repo-photos" }
-]' WHERE key = 'route_rules';
-```
-
-### 路径索引
-
-文件上传后自动在 D1 `paths` 表中记录路径 → 仓库映射：
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `path` | TEXT | 文件路径，主键 |
-| `repo_id` | TEXT | 所属仓库 ID |
-| `sha` | TEXT | GitHub blob SHA |
-| `size_bytes` | INTEGER | 文件大小 |
-| `created_at` | TEXT | 创建时间 |
-
-```sql
--- 按路径查询
-SELECT * FROM paths WHERE path = '/blog/2025/photo.jpg';
-
--- 按前缀查询
-SELECT * FROM paths WHERE path LIKE '/blog/%';
-```
-
----
-
-## 配置管理
-
-### 推荐工作流
-
-1. **初始配置** — 在 `wrangler.toml` 中设置基本环境变量
-2. **Secrets 管理** — 所有敏感信息使用 `wrangler secret put` 设置
-3. **动态配置** — 部署后通过管理面板或直接操作 D1 调整运行时参数
-4. **多环境** — 使用 Cloudflare Workers 的 Preview / Production 环境隔离配置
-
-### 配置验证
-
-部署后访问以下端点验证配置是否生效：
-
-| 端点 | 验证内容 |
-|------|----------|
-| `/` | 确认 APP_TITLE 和 APP_DESCRIPTION 正确显示 |
-| `/healthz` | 确认环境变量配置状态和功能开关 |
-| `/admin` | 确认管理认证正常工作 |
-| `/{test-image}` | 确认图片可正常访问 |
-| `/{test-image}?w=100` | 确认 Image Resizing 可用 |
-
-### 多环境配置示例
-
-```toml
-# 预览环境
-[env.preview]
-name = "img-proxy-preview"
-vars = { 
-  ALLOWED_REFERERS = "preview.example.com",
-  APP_TITLE = "Image Gateway (Preview)"
-}
-
-# 生产环境
+# 5. 生产环境隔离配置
 [env.production]
 name = "img-proxy"
-vars = { 
-  ALLOWED_REFERERS = "https://example.com,https://blog.example.com",
-  RATE_LIMIT_PER_MIN = "200"
-}
+compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "img.example.com", custom_domain = true }]
+
+d1_databases = [
+  { binding = "DB", database_name = "img-host", database_id = "your-production-d1-id" }
+]
+
+r2_buckets = [
+  { binding = "CACHE_BUCKET", bucket_name = "img-host-cache" }
+]
+
+services = [
+  { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
+]
+
+[env.production.vars]
+ENVIRONMENT = "production"
+GITHUB_USER = "ID-VerNe"
+GITHUB_REPO = "picbed-storage"
+GITHUB_BRANCH = "main"
+APP_TITLE = "VerNe's Image Host"
+APP_DESCRIPTION = "Ready to serve images from private storage."
+EMERGENCY_LOCKDOWN = "false"
+ADMIN_EMAILS = "admin@example.com"
+ALLOWED_REFERERS = "example.com,blog.example.com"
+CACHE_TTL_SECONDS = "604800"
+ENABLE_SIGNATURE = "true"
+RATE_LIMIT_PER_MIN = "600"
+ADMIN_RATE_LIMIT_PER_MIN = "120"
+RESIZE_PHP_URL = "https://resize-proxy.example.com/resize"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
 ```
 
-部署到特定环境：
+### Secrets 设置命令
+
+所有敏感信息必须使用 `pnpm exec wrangler secret put` 写入 Cloudflare 密钥管理：
 
 ```bash
-# 部署到预览环境
-npx wrangler deploy --env preview
+# 核心秘钥
+pnpm exec wrangler secret put GITHUB_TOKEN --env production
+pnpm exec wrangler secret put SIGN_SECRET --env production
 
-# 部署到生产环境
-npx wrangler deploy --env production
+# 图片缩放安全通信 Key
+pnpm exec wrangler secret put RESIZE_API_KEY --env production
+
+# Google Drive 存储提供商凭证（若启用 Google Drive 后端）
+pnpm exec wrangler secret put GOOGLE_DRIVE_CLIENT_ID --env production
+pnpm exec wrangler secret put GOOGLE_DRIVE_CLIENT_SECRET --env production
+pnpm exec wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --env production
+
+# 管理认证与运维监控
+pnpm exec wrangler secret put ADMIN_TOTP_SECRET --env production
+pnpm exec wrangler secret put CF_API_TOKEN --env production
+pnpm exec wrangler secret put TELEGRAM_BOT_TOKEN --env production
+pnpm exec wrangler secret put TELEGRAM_CHAT_ID --env production
+pnpm exec wrangler secret put SENTRY_DSN --env production
+
+# 查看已设置的 Secrets 列表（不输出明文内容）
+pnpm exec wrangler secret list --env production
 ```
 
 ---
 
-## 常见配置场景
+## 数据库架构与 D1 动态配置
 
-### 场景一：个人博客图床
+项目所有元数据、多后端提供商注册、文件路径索引、变体缓存及审计日志均由 Cloudflare D1 关系型数据库统一存储（定义于 [scripts/schema.sql](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql)）。
 
-```toml
-[vars]
-GITHUB_USER = "your-username"
-GITHUB_REPO = "blog-images"
-GITHUB_BRANCH = "main"
-ALLOWED_REFERERS = "https://yourblog.com"
-ENABLE_SIGNATURE = "false"
-RATE_LIMIT_PER_MIN = "60"
-APP_TITLE = "My Blog Images"
-```
+### D1 数据表说明
 
-### 场景二：团队共享图床（安全模式）
+| 表名 | 用途说明 | 核心字段 |
+|---|---|---|
+| `repos` | GitHub 存储仓库注册表（多仓库支持） | `id`, `owner`, `name`, `branch`, `status` (`active`/`readonly`/`draining`/`archived`), `capacity_limit_bytes`, `used_bytes`, `file_count`, `token_secret_name` |
+| `paths` | 文件路径索引热表（URL 路径 → 目标仓库） | `path` (主键), `repo_id`, `size_bytes`, `hash`, `created_at` |
+| `providers` | 统一可插拔存储提供商表（当前仅支持 GitHub） | `id` (主键), `type` (`github`), `name`, `config` (JSON 格式配置), `status`, `capacity_limit_bytes`, `used_bytes`, `file_count` |
+| `path_providers` | 提供商级别的文件路径映射（支持外部文件 ID） | `path` (主键), `provider_id`, `repo_id`, `size_bytes`, `hash`, `external_id` |
+| `migration_tasks` | 跨仓库/跨存储提供商异步迁移任务追踪 | `id`, `source_path`, `target_path`, `status` (`pending`/`copied`/`verified`/`src_deleted`/`indexed`/`done`/`failed`), `file_size`, `source_repo_id`, `target_repo_id`, `error`, `start_time`, `last_update` |
+| `cache_variants` | 图片缩放变体 URL 跟踪表（用于精准联动清缓存） | `id`, `path`, `variant_url`, `created_at` |
+| `auth_tokens` | 管理端 API 访问令牌与细粒度权限控制 | `token` (主键), `name`, `permissions` (JSON 数组), `path_prefix`, `created_at`, `expires_at`, `last_used_at` |
+| `audit_logs` | 管理操作与安全事件不可篡改审计日志 | `id`, `ts`, `action`, `user_email`, `ip`, `details` (JSON), `created_at` |
+| `system_config` | 系统动态配置表（读写路由、功能开关等） | `key` (主键), `value`, `updated_at` |
 
-```toml
-[vars]
-GITHUB_USER = "your-org"
-GITHUB_REPO = "team-images"
-GITHUB_BRANCH = "main"
-ALLOWED_REFERERS = "https://team-site.com,https://docs.team-site.com"
-ENABLE_SIGNATURE = "true"
-RATE_LIMIT_PER_MIN = "200"
-ADMIN_EMAILS = "admin1@team.com,admin2@team.com"
-```
+### 动态配置管理示例
 
-### 场景三：公开 API 模式
-
-```toml
-[vars]
-GITHUB_USER = "your-username"
-GITHUB_REPO = "public-images"
-GITHUB_BRANCH = "main"
-ALLOWED_REFERERS = ""
-ENABLE_SIGNATURE = "true"
-RATE_LIMIT_PER_MIN = "300"
-CACHE_TTL_SECONDS = "86400"
-```
-
-> 注意：`ALLOWED_REFERERS` 设为空字符串时，只允许空 Referer 的请求（如直接访问、App 请求），拒绝所有带 Referer 的外部引用。
-
----
-
-## 配置校验
-
-系统启动时会自动执行 Zod 配置校验（[src/utils/configCheck.ts](../src/utils/configCheck.ts)），确保关键配置项正确设置。
-
-### 校验项
-
-| 校验项 | 规则 | 说明 |
-|--------|------|------|
-| `GITHUB_USER` | 非空字符串 | GitHub 用户名或组织名 |
-| `GITHUB_REPO` | 非空字符串 | GitHub 仓库名 |
-| `GITHUB_TOKEN` | 非空字符串 | 至少 10 个字符 |
-| `SIGN_SECRET` | 非空字符串 | 至少 16 个字符 |
-| `ENVIRONMENT` | `production` / `development` | 用于控制错误堆栈是否暴露 |
-| `RATE_LIMIT_PER_MIN` | 正整数 | 每分钟请求限制 |
-
-### 校验结果
-
-访问 `/healthz` 端点可查看配置校验结果：
-
-```json
-{
-  "ok": true,
-  "config": "valid",
-  "env_configured": true,
-  "features": {
-    "signature": true,
-    "referer_protection": true
-  }
-}
-```
-
-若 `config` 为 `invalid`，检查 Worker 日志获取具体的校验失败原因。
-
-### 配置优先级
-
-系统配置有多层来源，优先级从高到低：
-
-1. **KV 运行时覆盖**（`kv_config::emergency_lockdown`，仅限熔断场景，即时生效）
-2. **D1 动态配置**（通过管理面板或 SQL 修改，次优先，持久化存储）
-3. **环境变量 Secret**（通过 `wrangler secret put` 设置）
-4. **环境变量 vars**（在 `wrangler.toml` 中设置）
-5. **代码默认值**
-
-> 注意：D1 是主要的持久化配置源，KV 仅在紧急熔断等极少数场景使用。大部分配置应通过 D1 管理。
-
----
-
-## 配置故障排查
-
-### 常见配置问题
-
-| 问题 | 症状 | 解决方法 |
-|------|------|----------|
-| `SIGN_SECRET` 太短 | `/healthz` 返回 `config: invalid` | 使用至少 16 字符的随机字符串 |
-| `GITHUB_TOKEN` 未设置 | 上传返回 401 | 运行 `wrangler secret put GITHUB_TOKEN` |
-| D1 database_id 错误 | 管理面板数据为空 | 检查 `wrangler.toml` 中 `[[d1_databases]]` 的 `database_id` |
-| `ALLOWED_REFERERS` 配置错误 | 所有带 Referer 的请求返回 403 | 检查域名格式，确保不含 `http://` 之外的协议前缀差异 |
-| 环境变量未生效 | 修改后行为不变 | 重新部署：`pnpm exec wrangler deploy --env production` |
-
-### 验证配置的命令
+无需重新部署 Worker 即可通过管理面板或 D1 SQL 调整系统运行时行为：
 
 ```bash
-# 查看当前 Secrets 列表
-npx wrangler secret list
+# 1. 查询当前多存储提供商状态
+pnpm exec wrangler d1 execute img-host --command "SELECT id, type, name, status, used_bytes, capacity_limit_bytes FROM providers;" --env production
 
-# 查看当前 D1 配置（紧急熔断开关）
-npx wrangler d1 execute DB --command "SELECT * FROM system_config WHERE key = 'emergency_lockdown';"
+# 2. 查看当前文件路径与提供商映射
+pnpm exec wrangler d1 execute img-host --command "SELECT path, provider_id, external_id, size_bytes FROM path_providers LIMIT 10;" --env production
 
-# 查看当前路由规则
-npx wrangler d1 execute DB --command "SELECT value FROM system_config WHERE key = 'route_rules';"
+# 3. 检查迁移任务执行进度
+pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, start_time, last_update FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
 
-# 查看当前写仓库
-npx wrangler d1 execute DB --command "SELECT * FROM repos WHERE status = 'active';"
+# 4. 查看缓存变体记录
+pnpm exec wrangler d1 execute img-host --command "SELECT path, variant_url FROM cache_variants LIMIT 10;" --env production
 
-# 健康检查
-curl https://{你的域名}/healthz
+# 5. 查看审计日志
+pnpm exec wrangler d1 execute img-host --command "SELECT ts, action, user_email, ip FROM audit_logs ORDER BY ts DESC LIMIT 10;" --env production
 ```
+
+---
+
+## 配置自检与验证
+
+系统启动时会自动调用 Zod 校验模块（[src/utils/configCheck.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/configCheck.ts)）检查配置合法性：
+
+1. **成对配置检查**：
+   - `TELEGRAM_BOT_TOKEN` 与 `TELEGRAM_CHAT_ID` 必须成对提供。
+   - `CF_ZONE_ID` 与 `CF_API_TOKEN` 必须成对提供。
+2. **密钥长度限制**：`SIGN_SECRET` 必须至少 16 个字符。
+3. **环境与限流**：`ENVIRONMENT` 必须为 `production` 或 `development`，`RATE_LIMIT_PER_MIN` 必须为正整数。
+
+### 部署后验证端点
+
+| 端点 | 验证方法与内容 |
+|---|---|
+| `/healthz` | 检查配置状态：`curl https://{域名}/healthz`，确认 `ok: true`、`config: "valid"` 及各特性开启状态 |
+| `/` | 验证首页渲染正常，`APP_TITLE` / `APP_DESCRIPTION` 正确加载 |
+| `/admin` | 验证管理面板权限与认证（Access / TOTP） |
+| `/{path}` | 验证原图拉取与防盗链规则 |
+| `/{path}?w=300` | 验证图片缩放管线正常，检查响应头中无 `X-Resize-Fallback` 告警头 |
+
+---
+
+## 常见配置故障排查
+
+| 故障症状 | 可能原因 | 解决处置 |
+|---|---|---|
+| `/healthz` 返回 `config: invalid` | `SIGN_SECRET` 不足 16 字符，或 TG/CF 配置未成对 | 执行 `pnpm exec wrangler secret put SIGN_SECRET --env production`，补齐缺失配置 |
+| 缩放响应带 `X-Resize-Fallback: auth` | `RESIZE_API_KEY` 与缩放端 key 不一致 | 重新设置 `RESIZE_API_KEY` Secret 确保与缩放后端匹配 |
+| 缩放响应带 `X-Resize-Fallback: backend` | 缩放 Worker/PHP 服务返回 5xx 或处理超时 | 检查 `IMAGE_RESIZE_WORKER` 绑定或 `RESIZE_PHP_URL` 服务的连通性 |
+| Google Drive 请求返回 401/403 | OAuth Refresh Token 失效或 Client ID/Secret 错误 | 重新生成并在生产环境注入 `GOOGLE_DRIVE_REFRESH_TOKEN` |
+| 管理 API 频繁返回 429 | 管理端请求超出 `ADMIN_RATE_LIMIT_PER_MIN` | 在 `wrangler.toml` 中适当调大 `ADMIN_RATE_LIMIT_PER_MIN`（如 `300`） |
+| 修改配置后线上未生效 | 环境变量或 bindings 修改后未执行部署 | 执行 `pnpm exec wrangler deploy --env production` 重新发布 |

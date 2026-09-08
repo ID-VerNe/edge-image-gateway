@@ -17,12 +17,11 @@ export const refererGuard = async (c: Context<AppEnvironment>, next: Next) => {
   const path = normalized;
 
   const sig = c.req.query('sig');
-  const internalSig = c.req.query('__sig');
-  
+
   // Skip referer check for strictly signed paths, system paths, or requests with a signature
-  if (path === '/healthz' || path === '/' || path.startsWith('/admin') || 
+  if (path === '/healthz' || path === '/' || path.startsWith('/admin') ||
       path.startsWith('/private/') || path.startsWith('/draft/') || path.startsWith('/raw/') ||
-      sig || internalSig) {
+      sig) {
     return await next();
   }
 

@@ -2,42 +2,57 @@ import { Context, Next } from 'hono';
 import { AppEnvironment } from '../types/env';
 import { logger } from '../utils/logger';
 
-// In-memory cache for local rate limiting
+// 本地内存缓存（per-isolate）：作为 KV 的前置快速路径
 const localCache = new Map<string, { count: number; expires: number }>();
 const localBans = new Map<string, number>();
 
 /**
- * Enhanced Rate Limiter (In-memory only — no KV dependency)
- * 1. Local IP-based Limit: Uses in-memory Map for efficiency (per isolate).
- * 2. 404 Penalty: If an IP triggers > 20 "404 Not Found" in a minute, ban in-memory.
+ * 增强版限流器（内存 + KV 混合）
+ * 1. 分类计数：管理 API 与公共图片流量使用独立桶，互不挤占配额
+ * 2. KV 封禁：404 超阈值时跨 isolate 全局封禁（仅阈值触发时写入，写频极低；
+ *    未绑定 KV 时自动降级为 per-isolate 内存封禁）
+ * 3. 404 惩罚不覆盖 /admin 路径，避免管理员误触发自封
  */
 // @lat: [[rateLimit]]
 export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => {
   const ip = c.req.header('CF-Connecting-IP') || 'unknown';
   const path = c.req.path;
 
-  // Skip rate limiting only for health check
+  // 健康检查不限流
   if (path === '/healthz') {
     return await next();
   }
 
-  // Admin API has stricter rate limit to prevent brute force
-  const isAdminApi = path.startsWith('/admin/api');
-  const rateLimit = isAdminApi 
-    ? parseInt((c.env as any).ADMIN_RATE_LIMIT_PER_MIN || '30', 10) 
+  // 管理 API 与管理页面使用更严格的独立限额（默认 120/min，防止批量上传被误杀）
+  const isAdminPath = path.startsWith('/admin');
+  const rateLimit = isAdminPath
+    ? parseInt((c.env as any).ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
     : parseInt(c.env.RATE_LIMIT_PER_MIN || '600', 10);
+  const bucketCategory = isAdminPath ? 'admin' : 'pub';
 
   const now = Date.now();
   const minuteBucket = Math.floor(now / 60000);
 
-  // 1. Check if explicitly banned (in-memory only)
+  // 1. 封禁检查：先查本地，未命中再查 KV（全局封禁）
   const localBanExpiry = localBans.get(ip);
   if (localBanExpiry && localBanExpiry > now) {
     return c.text('Forbidden: Temporarily banned.', 403);
   }
+  if (localBanExpiry) localBans.delete(ip);
 
-  // 2. Local Rate Limit Check (In-memory is much cheaper than KV)
-  const rlKey = `${ip}::${minuteBucket}`;
+  const kv = (c.env as any).REPO_REGISTRY as KVNamespace | undefined;
+  if (kv) {
+    try {
+      const kvBan = await kv.get(`ban::${ip}`);
+      if (kvBan) {
+        localBans.set(ip, now + 300000);
+        return c.text('Forbidden: Temporarily banned.', 403);
+      }
+    } catch { /* KV 不可用时降级为纯内存限流 */ }
+  }
+
+  // 2. 限流计数（分类桶：admin / pub 独立计数，同一 IP 混合访问互不干扰）
+  const rlKey = `${ip}::${bucketCategory}::${minuteBucket}`;
 
   const record = localCache.get(rlKey);
   if (record && record.expires > now) {
@@ -47,20 +62,25 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     record.count++;
   } else {
     localCache.set(rlKey, { count: 1, expires: (minuteBucket + 1) * 60000 });
-    // Cleanup old records occasionally
+    // 顺带清理过期记录与超量的封禁缓存，防止内存无限增长
     if (localCache.size > 1000) {
       for (const [key, val] of localCache.entries()) {
         if (val.expires < now) localCache.delete(key);
       }
     }
+    if (localBans.size > 1000) {
+      for (const [key, val] of localBans.entries()) {
+        if (val < now) localBans.delete(key);
+      }
+    }
   }
 
-  // 3. Execute Request
+  // 3. 执行请求
   await next();
 
   // @lat: [[rateLimit#404 Tracking]]
-  // 4. Post-execution: 404 Tracking (in-memory only)
-  if (c.res.status === 404) {
+  // 4. 404 追踪（admin 路径除外，避免管理员批量操作误触 404 时自封）
+  if (c.res.status === 404 && !isAdminPath) {
     const errorKey = `err404::${ip}::${minuteBucket}`;
 
     const errorRecord = localCache.get(errorKey);
@@ -69,10 +89,15 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
     localCache.set(errorKey, { count: newErrorCount, expires: (minuteBucket + 2) * 60000 });
 
-    // Ban in-memory if threshold exceeded
+    // 超阈值 → 封禁 5 分钟：本地 + KV（跨 isolate 生效）
     if (newErrorCount > 20) {
       logger.error('404_threshold_exceeded', { ip, count: newErrorCount });
-      localBans.set(ip, now + 300000); // 5 minute ban
+      localBans.set(ip, now + 300000);
+      if (kv) {
+        try {
+          await kv.put(`ban::${ip}`, String(now), { expirationTtl: 300 });
+        } catch { /* KV 写失败不影响本地封禁 */ }
+      }
     }
   }
 };

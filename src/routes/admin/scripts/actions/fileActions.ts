@@ -21,7 +21,8 @@ export const FILE_ACTIONS = `
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path })
       });
-      if(!res.ok) throw new Error('Failed to create folder');
+      const data = await res.json().catch(() => ({}));
+      if(!res.ok) throw new Error(data.error || 'Failed to create folder');
       loadFiles(path);
     } catch(e) { alert(e.message); }
     hideLoader();
@@ -34,9 +35,11 @@ export const FILE_ACTIONS = `
     if(!confirm(\`Permanently delete this \${type}?\`)) return;
     showLoader('Deleting...');
     try {
-      const url = '/admin/api/files/' + encodeURIComponent(p) + (type === 'dir' ? '?type=dir' : '');
+      // 目录删除后端强制要求 confirm=true，缺失时返回 400
+      const url = '/admin/api/files/' + encodeURIComponent(p) + (type === 'dir' ? '?type=dir&confirm=true' : '');
       const res = await fetch(url, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Delete failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Delete failed');
       showToast(\`Item deleted\`);
     } catch(e) {
       alert('Delete failed: ' + e.message);
@@ -50,16 +53,25 @@ export const FILE_ACTIONS = `
     if(!confirm(\`Permanently delete \${selectedFiles.size} items?\`)) return;
     showLoader('Deleting...');
     showProgress(true);
+    const total = selectedFiles.size;
+    const failedItems = [];
     let i = 0;
     for (const p of selectedFiles) {
-      updateProgress((i / selectedFiles.size) * 100, \`Deleting \${i+1}/\${selectedFiles.size}\`);
+      updateProgress((i / total) * 100, \`Deleting \${i+1}/\${total}\`);
       try {
-        await fetch('/admin/api/files/' + encodeURIComponent(p), { method: 'DELETE' });
-      } catch(e) {}
+        // 选中集合只存路径，类型从 allFiles 反查；目录删除需 type=dir&confirm=true
+        const isDir = (allFiles || []).some(f => f.path === p && f.type === 'dir');
+        const url = '/admin/api/files/' + encodeURIComponent(p) + (isDir ? '?type=dir&confirm=true' : '');
+        const res = await fetch(url, { method: 'DELETE' });
+        if (!res.ok) failedItems.push(p.split('/').pop());
+      } catch(e) { failedItems.push(p.split('/').pop()); }
       i++;
     }
     showProgress(false);
     hideLoader();
+    if (failedItems.length > 0) {
+      alert(\`Bulk delete finished with \${failedItems.length}/\${total} failure(es):\\n\\n\${failedItems.join(', ')}\`);
+    }
     selectedFiles.clear();
     updateBulkToolbar();
     loadFiles(currentPath);

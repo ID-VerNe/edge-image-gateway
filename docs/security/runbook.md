@@ -1,204 +1,153 @@
-# Edge Image Gateway 事故响应手册 (Runbook)
+# 运维与应急响应手册 (Runbook)
 
-本文档列出常见的系统异常场景及其处置步骤。在发生事故时，请按对应场景的步骤操作。
+本文档列出 Edge Image Gateway 常见系统异常、安全事件与组件故障的标准排查处置步骤。发生事故时请按对应场景操作。
 
 ---
 
-## 场景 1: 疑似被攻击 / 写入异常，需要紧急止血
+## 场景 1: 疑似受到攻击 / 恶意写入，需要紧急止血
 
-- **症状**: 写入激增、审计日志异常、Telegram 告警刷屏。
+- **症状**: 写入请求激增、审计日志出现异常、收到 Telegram 告警。
 - **处置**: 开启紧急熔断 (`EMERGENCY_LOCKDOWN`)。
-  - **操作**:
-    1. **即时生效（推荐）**：通过管理面板一键开启，或直接写入 KV：`npx wrangler kv:key put --binding=REPO_REGISTRY "kv_config::emergency_lockdown" "true" --env production`。
-    2. **备选**：修改 `wrangler.toml` 设置 `EMERGENCY_LOCKDOWN=true` 后重新部署。
-  - **效果**: 所有写操作 (Upload, Mkdir, Delete, Migrate) 被拒，读请求不受影响。
-- **恢复**: 确认威胁排除后，将 `kv_config::emergency_lockdown` 设为 `"false"` 或将环境变量恢复后重新部署。
-- **验证**: 发送一个测试上传请求确认返回 200；检查 `/healthz` 的 `lockdown` 状态。
+  - **即时生效操作**：
+    1. 在管理面板「系统设置」中一键开启「紧急熔断」。
+    2. 或在 `wrangler.toml` 中配置 `EMERGENCY_LOCKDOWN = "true"` 并执行 `pnpm exec wrangler deploy --env production`。
+  - **效果**: 立即拦截所有写操作（Upload, Delete, Migrate），返回 `503 Service Unavailable`；读操作与图片访问完全不受影响。
+- **恢复**: 威胁排除后，将熔断开关设回 `"false"`。
+- **验证**: 发送测试请求确认读写恢复正常；检查 `/healthz` 的 `lockdown` 状态。
 
 ---
 
-## 场景 2: GitHub Token 泄露
+## 场景 2: 图片缩放失败与降级排查 (Resize Fallback)
+
+- **症状**: 图片访问正常但缩放参数（如 `?w=300`）未生效，返回原始尺寸图片，或收到 Telegram 缩放告警。
+- **排查诊断**:
+  检查响应 Header 中的 `X-Resize-Fallback` 字段：
+  
+  | `X-Resize-Fallback` 值 | 故障原因 | 处置步骤 |
+  |---|---|---|
+  | `auth` | 鉴权失败（缩放服务返回 401/403） | 检查 `RESIZE_API_KEY` Secret 是否与 `image-resize-worker` 或 PHP 代理服务配置一致。运行 `pnpm exec wrangler secret put RESIZE_API_KEY --env production` 重新设置 |
+  | `backend` | 缩放服务端内部错误（返回 5xx 或图片尺寸超出后端上限） | 1. 检查外部 PHP 缩放服务端 (`RESIZE_PHP_URL`) 负载与运行状态；<br>2. 若使用 Worker 缩放，排查是否超过免费版 Workers 10ms CPU 限制（建议高清大图切换至 PHP 代理） |
+  | `network` | 网络连接超时或 Fetch 异常 | 检查 `RESIZE_PHP_URL` 服务网络连通性或 `IMAGE_RESIZE_WORKER` 服务绑定配置 |
+
+- **系统降级保护机制**：
+  - 触发缩放失败时，网关会自动退化拉取原图响应客户端，并将缓存头降级为短缓存 `Cache-Control: public, max-age=60`（防止 7 天长缓存固化原图）。
+  - 系统通过 Telegram 触发带 4 小时节流去重的告警通知。
+- **恢复验证**：修复密钥或后端后，重新请求带参数的图片 URL，确认 `X-Resize-Fallback` 响应头消失，图片按指定尺寸缩放。
+
+---
+
+## 场景 3: Google Drive 存储提供商故障 / OAuth 凭证过期
+
+- **症状**: Google Drive 后端存储的图片返回 502/403，日志记录 `Google OAuth token refresh failed: invalid_grant`。
+- **原因分析**:
+  1. Google Cloud Console 中 OAuth Consent Screen 处于 **Testing** 状态（Refresh Token 7 天自动失效）；
+  2. Refresh Token 超过 6 个月未曾使用；
+  3. Google 账号修改密码或撤销了应用授权。
+- **处置步骤**:
+  1. 将 Google Cloud Console 中的 OAuth Consent Screen 发布为 **In Production**（避免 7 天过期限制）。
+  2. 使用 Google OAuth Playground 重新获取长效 Refresh Token。
+  3. 更新生产环境 Secret：
+     ```bash
+     pnpm exec wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --env production
+     ```
+  4. 检查 `GOOGLE_DRIVE_CLIENT_ID` 与 `GOOGLE_DRIVE_CLIENT_SECRET` 是否匹配。
+- **验证**: 访问 Google Drive 存储的图片，确认返回 200 且数据正常。
+
+---
+
+## 场景 4: 存储提供商数据迁移与容量配额管理
+
+- **架构背景**：
+  系统支持 GitHub、Google Drive、S3 等多后端存储，状态定义于 D1 数据库 `providers` / `repos` 表（`active`, `readonly`, `draining`, `archived`），迁移任务追踪于 `migration_tasks` 表。
+- **容量超限预警处置**：
+  1. **标记只读**：当某存储提供商使用量接近上限时，进入管理面板将其状态调整为 `readonly`（或 `draining`），阻止新文件写入。
+  2. **切换写入后端**：在管理面板「路由规则」或通过 API 将新写操作引导至具备空闲容量的后端提供商。
+  3. **发起跨提供商迁移**：
+     - 在管理面板或调用迁移 API 发起异步迁移任务；
+     - 任务执行状态流转：`pending` → `copied` → `verified` → `src_deleted` → `indexed` → `done`；
+     - 系统自动维护 `migration_tasks` 表中的断点游标，支持中断后自动断点续传。
+- **监控迁移进度**：
+  ```bash
+  pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, last_update, error FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
+  ```
+
+---
+
+## 场景 5: 客户端触发 404 IP 自动封禁误伤
+
+- **症状**: 某正常用户或爬虫连续访问不存在资源后，所有请求被拦截并返回 `403 Forbidden: Temporarily banned.`。
+- **原因**: 单 IP 在 1 分钟内触发超过 20 次 404 响应，触发系统防扫描全局封禁（默认封禁 5 分钟）。
+- **处置步骤**:
+  1. **自动解封**：等待 5 分钟后系统将自动解除封禁。
+  2. **手动立即解封**（若绑定了 KV）：
+     ```bash
+     pnpm exec wrangler kv:key delete --binding=REPO_REGISTRY "ban::<用户IP>" --env production
+     ```
+  3. **预防建议**：检查客户端是否存在并发失效链接死循环；管理员批量操作建议在 `/admin/*` 路径下执行（该路径免除 404 封禁）。
+
+---
+
+## 场景 6: GitHub Token 泄露或失效
 
 - **处置**:
-  1. 在 GitHub 后台立即吊销该 Token（Settings → Developer settings → Personal access tokens）。
-  2. 生成新的 Token（Classic 需 `repo` 作用域，Fine-grained 需 `Contents` 读写权限）。
-  3. 更新 Worker Secret：
-     - 如果是默认 Token：`pnpm exec wrangler secret put GITHUB_TOKEN --env production`。
-     - 如果是仓库独立 Token：`pnpm exec wrangler secret put <SECRET_NAME> --env production`。
-- **验证**: 执行一次读写测试，确认无 401/403 错误；检查 `/healthz` 里的 `githubRate` 是否恢复正常。
+  1. 立即登录 GitHub 后台撤销泄露的 Token（**Settings → Developer settings → Personal access tokens**）。
+  2. 重新生成具备 `repo` 作用域或 `Contents: Read & Write` 权限的新 Token。
+  3. 更新 Worker 生产 Secret：
+     ```bash
+     pnpm exec wrangler secret put GITHUB_TOKEN --env production
+     ```
+- **验证**: 发起一次上传与读取测试，检查 `/healthz` 响应确认 `config: "valid"` 且 GitHub Rate 恢复。
 
 ---
 
-## 场景 3: 某 GitHub 仓库故障 (持续 5xx / 不可用)
+## 场景 7: GitHub API Rate Limit 耗尽
 
-- **症状**: 特定仓库的图片访问返回 5xx，`/healthz` 中该仓库 `githubRate` 异常。
-- **处置**: 将该仓库状态改为 `readonly` 或 `archived`，并切换 `current_write` 到健康仓库。
-  - **操作**:
-    - 管理面板：仓库管理 → 编辑 → 状态改为 `readonly`。
-    - 切换写路由：`POST /admin/api/repos/route/write` payload: `{"repo": "healthy-repo-id"}`。
-- **验证**: 新上传确认落到健康仓库；故障仓库的读请求确认走了 R2 缓存或返回 404/降级。
-
----
-
-## 场景 4: 误删文件需要恢复 (靠 Git 历史)
-
-- **症状**: D1/KV 索引存在但物理文件被删，或索引被误删。
+- **症状**: 日志出现 `github_rate_limit` 错误，读写出现 403。
 - **处置**:
-  1. 在本地克隆对应的存储仓库。
-  2. 使用 `git log --all -- <path>` 找到最后一次存在的 commit。
-  3. `git checkout <commit-hash>^ -- <path>` 恢复文件。
-  4. 重新上传或 push 回 GitHub。
-- **恢复后**: 若索引丢失，访问一次图床触发 `backfill` 或在管理面板执行 `Sync`。
-- **验证**: 文件可正常访问。
+  1. 检查是否有全量同步或高频迁移任务正在运行，如有可暂停定时迁移。
+  2. 确认 `CACHE_TTL_SECONDS` 配置生效（建议 7 天以上），确保 R2 变体缓存正常命中，减少对源端 GitHub API 的回源。
+  3. 在多仓库架构中添加新的存储提供商/仓库，并配置独立的 `token_secret_name` 分担 API 配额。
+- **验证**: 等待整点 GitHub 配额重置，通过 `/healthz` 观察配额恢复。
 
 ---
 
-## 场景 5: GitHub Rate Limit 耗尽
+## 场景 8: D1 数据库连接异常
 
-- **症状**: `githubRate` remaining 为 0，读写大面积失败，日志出现大量 `github_rate_limit` 错误。
+- **症状**: 管理面板加载失败，日志出现 `d1_database_error`。
 - **处置**:
-  1. 检查是否有机迁移任务在运行，暂停 Cron 迁移任务：`pnpm exec wrangler cron set migration-resume off --env production`。
-  2. 等待重置时间（GitHub API 速率限制通常每小时重置）。
-  3. 如有多仓库，可临时增加更多 Token 分担负载。
-- **预防**:
-  - 确保 `CACHE_TTL_SECONDS` 配置合理，减少对 GitHub API 的直接请求。
-  - 确保 R2 缓存 (L2) 正常工作，分担 GitHub API 读取压力。
-- **验证**: `/healthz` 的 `githubRate` 恢复。
+  1. 检查 Cloudflare Dashboard 中 D1 数据库状态与配额使用情况。
+  2. 检查 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml) 中 `database_id` 与绑定名称是否配置正确。
+  3. 若数据库表损坏或丢失，重新应用建表脚本：
+     ```bash
+     pnpm exec wrangler d1 execute img-host --file=scripts/schema.sql --env production
+     ```
 
 ---
 
-## 场景 6: D1 数据库不可用
+## 场景 9: R2 缓存存储桶故障
 
-- **症状**: 日志出现大量 `d1_read_failed_fallback_to_kv`。
+- **症状**: 缩放变体生成缓慢，日志出现 `r2_cache_error`。
+- **影响范围**: 仅影响变体缓存层，系统会自动降级回源实时缩放并返回图片，原图访问完全正常。
 - **处置**:
-  - 系统会自动降级到 D1 兜底读取（若 D1 不可用则返回错误），无需人工即时干预。
-  - 评估是否开启 `EMERGENCY_LOCKDOWN` 避免 KV 与 D1 产生更严重的不一致。
-- **恢复**: D1 恢复后，观察日志确认读取重回 D1。如有需要，可手动对比 D1 和 KV 的 `repos` 统计信息。
+  1. 确认 R2 Bucket 状态：`pnpm exec wrangler r2 bucket list`。
+  2. 检查 `CACHE_BUCKET` 绑定配置。
+- **恢复**: R2 恢复后，新请求会自动重新填充缓存。
 
 ---
 
-## 场景 7: R2 缓存故障
+## 场景 10: 生产环境部署失败与紧急回滚
 
-- **症状**: 图片变体（缩放后）加载缓慢或失败，日志出现 `r2_cache_error`。
-- **影响范围**: 仅影响已处理的图片变体，原始图片仍可从 GitHub 直接获取。
-- **处置**:
-  1. 检查 R2 Bucket 是否仍然存在且可访问：`pnpm exec wrangler r2 bucket list`。
-  2. 检查 `CACHE_BUCKET` 绑定是否正确。
-  3. 如 R2 短期不可用，系统会自动降级为直接从 GitHub 拉取原图，用户体验仅影响图片处理变体。
-- **恢复**: R2 恢复后，后续请求会自动重新填充缓存。
+- **排查常见错误**:
+  | 错误信息 | 原因 | 解决办法 |
+  |---|---|---|
+  | `Authentication error` | wrangler 未登录或授权失效 | 运行 `pnpm exec wrangler login` 重新登录 |
+  | `Secret not found` | 依赖的必要 Secret 未设置 | 运行 `pnpm exec wrangler secret list --env production` 检查补齐 |
+  | `Script size exceeded` | 打包体积超出上限 | 检查是否误打包大文件，优化依赖树 |
+- **版本回滚**:
+  ```bash
+  # 查看部署历史
+  pnpm exec wrangler versions list --env production
 
----
-
-## 场景 8: KV 命名空间故障
-
-- **症状**: 路由失效、仓库信息读取失败、404 封禁机制异常。
-- **影响范围**: 多仓库路由可能回退到默认仓库，限流和封禁可能失效。
-- **处置**:
-  1. 检查 KV Namespace 状态：`pnpm exec wrangler kv:namespace list`。
-  2. 确认 `REPO_REGISTRY` 绑定 ID 正确。
-  3. 如 KV 短期不可用，系统会回退到环境变量中的 `GITHUB_USER` / `GITHUB_REPO` 作为兜底。
-- **恢复**: KV 恢复后，功能自动恢复正常。
-
----
-
-## 场景 9: Cron 定时任务失败
-
-- **症状**: 仓库容量统计长期未更新，Telegram 无告警，迁移任务停滞。
-- **处置**:
-  1. 检查 `wrangler.toml` 中 `[triggers]` 配置是否正确。
-  2. 查看 Worker 日志：`pnpm exec wrangler tail --status error`。
-  3. 手动触发一次容量同步：访问 `/admin/api/repos/:id/sync`。
-- **验证**: 管理面板中仓库统计信息是否更新。
-
----
-
-## 场景 10: Worker 部署失败
-
-- **症状**: `pnpm deploy` 报错，Worker 无法更新。
-- **常见原因**:
-  | 错误 | 原因 | 解决方法 |
-  |------|------|----------|
-  | `Authentication error` | wrangler 未登录或 Token 过期 | 运行 `pnpm exec wrangler login` |
-  | `KV namespace not found` | KV ID 不匹配 | 检查 `wrangler.toml` 中的 KV ID |
-  | `Script size exceeded` | Worker 代码超过 3MB 限制 | 检查是否有大文件被打包，使用动态导入 |
-  | `Secret not found` | 引用了未设置的 Secret | 运行 `pnpm exec wrangler secret list` 检查 |
-- **回滚**: 如部署后出现问题，运行 `pnpm exec wrangler rollback` 回退到上一版本。
-
----
-
-## 应急联系与资源
-
-| 资源 | 说明 |
-|------|------|
-| Cloudflare Dashboard | 查看 Workers 日志、KV/D1/R2 状态、Analytics 指标 |
-| GitHub Settings | 管理 Token、查看 API 用量 |
-| Telegram 告警频道 | 实时接收系统告警（如已配置） |
-| Sentry Dashboard | 查看错误追踪和堆栈信息（如已配置） |
-
----
-
-## 场景 11: 突然出现大面积 403
-
-- **症状**: 大量请求返回 403，但 `/healthz` 正常。
-- **处置**:
-  1. 检查 `ALLOWED_REFERERS` 配置是否被错误修改。
-  2. 检查 `ENABLE_SIGNATURE` 是否被意外开启。
-  3. 检查 `EMERGENCY_LOCKDOWN` 是否被误开启。
-  4. 查看 `wrangler tail` 日志确认具体中间件拦截原因。
-- **验证**: 用 `curl` 发送测试请求，逐层排查中间件。
-
----
-
-## 场景 12: 管理面板无法登录
-
-- **症状**: 访问 `/admin` 返回 401 或无限重定向。
-- **处置**:
-  1. **Cloudflare Access 模式**：检查 Access 应用的域名配置是否正确，策略是否包含你的邮箱。
-  2. **TOTP 模式**：检查 `ADMIN_TOTP_SECRET` 是否正确设置，尝试重新生成 TOTP 密钥。
-  3. 检查 `ADMIN_EMAILS` 白名单是否包含你的邮箱。
-  4. 检查 `wrangler tail` 日志中 `adminAuth` 相关的错误信息。
-- **临时绕过**: 在 `wrangler.toml` 中设置 `ADMIN_EMAILS` 包含你的邮箱并重新部署。
-
----
-
-## 场景 13: 图片上传后访问 404
-
-- **症状**: 上传成功返回 URL，但访问该 URL 返回 404。
-- **可能原因**:
-  | 原因 | 排查方法 |
-  |------|----------|
-  | 路径索引未写入 | 检查 D1 `paths` 表是否有该路径记录 |
-  | 路由规则未匹配 | 检查 `route::read_rules` 配置 |
-  | GitHub 仓库中文件不存在 | 直接在 GitHub 仓库中检查文件是否存在 |
-  | 缓存了旧的 404 响应 | 通过管理面板清除缓存 |
-- **处置**:
-  1. 访问 `/healthz` 确认仓库状态正常。
-  2. 在管理面板中执行「同步统计」。
-  3. 如索引丢失，调用 `/admin/api/backfill` 回填路径索引。
-
----
-
-## 场景 14: Cron 触发但未执行
-
-- **症状**: `wrangler.toml` 中配置了 Cron，但容量统计未更新。
-- **处置**:
-  1. 检查 `wrangler.toml` 中 `[triggers]` 配置的 cron 表达式是否正确。
-  2. 检查部署时是否使用了正确的环境（`--env production`）。
-  3. 查看 Worker 日志中的 `cron` 事件：`pnpm exec wrangler tail --search cron`。
-  4. 检查 Cron 触发器的状态：`pnpm exec wrangler cron list --env production`。
-- **验证**: 手动触发一次同步：`POST /admin/api/repos/:id/sync`。
-
----
-
-## 场景 15: 图片处理（Resize）不生效
-
-- **症状**: 添加 `?w=200` 等参数后，图片尺寸未变化。
-- **可能原因**:
-  1. Cloudflare Image Resizing 未启用（需 Pro+ 订阅）。
-  2. 域名未通过 Cloudflare 代理（DNS 设为 DNS Only）。
-  3. 请求经过了其他 CDN 或代理层。
-- **处置**:
-  1. 在 Cloudflare Dashboard → Speed → Optimization 中检查 Image Resizing 是否已启用。
-  2. 确认域名 DNS 的云朵图标为橙色（Proxied）。
-  3. 确认请求直接到达 Workers，未被其他 CDN 拦截。
-- **降级行为**: 如果 Image Resizing 不可用，Worker 会返回原始图片，不会报错。
+  # 回退到稳定版本
+  pnpm exec wrangler rollback --version-id <version-id> --env production
+  ```

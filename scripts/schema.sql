@@ -81,10 +81,10 @@ CREATE TABLE IF NOT EXISTS cache_variants (
 );
 CREATE INDEX IF NOT EXISTS idx_cache_variants_path ON cache_variants(path);
 
--- Storage Providers (Phase 4: pluggable backend architecture)
+-- Storage Providers (GitHub 为唯一后端)
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
-    type TEXT NOT NULL,           -- 'github' | 's3' | 'googledrive' | 'memory'
+    type TEXT NOT NULL,           -- 'github'
     name TEXT NOT NULL,           -- Display name
     config TEXT NOT NULL,         -- JSON: provider-specific settings
     status TEXT NOT NULL DEFAULT 'active',
@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS path_providers (
     repo_id TEXT,                  -- Kept for backward compatibility
     size_bytes INTEGER,
     hash TEXT,
-    external_id TEXT,              -- Provider-specific external file ID (e.g. Google Drive fileId)
+    external_id TEXT,              -- Provider-specific external file ID
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (provider_id) REFERENCES providers(id)
 );

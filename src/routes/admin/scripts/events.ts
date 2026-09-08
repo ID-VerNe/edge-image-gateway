@@ -49,15 +49,16 @@ export const EVENTS = `
     
     showLoader('Uploading...');
     showProgress(true);
-    
+    const failedUploads = [];
+
     for(let i=0; i < files.length; i++) {
       const f = files[i];
       updateProgress((i / files.length) * 100, \`Uploading \${i+1}/\${files.length}: \${f.name}\`);
-      
-      const fd = new FormData(); 
-      fd.append('file', f); 
+
+      const fd = new FormData();
+      fd.append('file', f);
       fd.append('targetDir', currentPath);
-      
+
       try {
         await new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
@@ -69,11 +70,23 @@ export const EVENTS = `
               updateProgress(overallPercent, \`Uploading \${i+1}/\${files.length}: \${f.name} (\${Math.round(filePercent)}%)\`);
             }
           };
-          xhr.onload = () => xhr.status < 400 ? resolve() : reject();
-          xhr.onerror = reject;
+          xhr.onload = () => {
+            if (xhr.status < 400) return resolve();
+            // 解析后端错误信息（如路径前缀拦截、文件类型限制）
+            let msg = 'HTTP ' + xhr.status;
+            try { const d = JSON.parse(xhr.responseText); if (d.error) msg = d.error; } catch(e) {}
+            reject(new Error(msg));
+          };
+          xhr.onerror = () => reject(new Error('Network error'));
           xhr.send(fd);
         });
-      } catch(e) { console.error('Upload failed for', f.name); }
+      } catch(e) {
+        console.error('Upload failed for', f.name, e);
+        failedUploads.push(f.name + ' (' + e.message + ')');
+      }
+    }
+    if (failedUploads.length > 0) {
+      alert(\`Upload finished with \${failedUploads.length}/\${files.length} failure(es):\\n\\n\${failedUploads.join('\\n')}\`);
     }
     
     fi.value = '';

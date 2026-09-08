@@ -111,7 +111,6 @@ export const PARTIALS = {
         <div class="breadcrumbs"><span class="breadcrumb-item current">System Settings</span></div>
         <div class="actions">
           <button class="btn btn-primary" onclick="showAddRepoModal()">Register New Repo</button>
-          <button class="btn" onclick="startBackfill()">Migrate to D1</button>
           <button class="btn" onclick="purgeCache()">Purge Edge Cache</button>
         </div>
       </div>
@@ -466,9 +465,6 @@ export const PARTIALS = {
             <label style="display:block; font-size:0.75rem; color:var(--text-2); font-weight:600; text-transform:uppercase; margin-bottom:0.5rem;">Type</label>
             <select id="providerType" style="width:100%; padding:0.75rem; border:1px solid var(--border); border-radius:var(--radius-sm);" onchange="toggleProviderSettingsHint()">
               <option value="github">GitHub</option>
-              <option value="s3">S3 / R2</option>
-              <option value="googledrive">Google Drive</option>
-              <option value="memory">Memory (Dev)</option>
             </select>
           </div>
           <div>
@@ -498,9 +494,6 @@ export const PARTIALS = {
             <label style="display:block; font-size:0.75rem; color:var(--text-2); font-weight:600; text-transform:uppercase; margin-bottom:0.5rem;">Type</label>
             <select id="editProviderType" style="width:100%; padding:0.75rem; border:1px solid var(--border); border-radius:var(--radius-sm);">
               <option value="github">GitHub</option>
-              <option value="s3">S3 / R2</option>
-              <option value="googledrive">Google Drive</option>
-              <option value="memory">Memory (Dev)</option>
             </select>
           </div>
           <div>

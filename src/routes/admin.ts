@@ -74,11 +74,16 @@ adminApp.post('/api/cache/purge', async (c) => {
 
 // --- Admin UI Entry Point ---
 
+// JSON 值内联进 <script> 时转义 < 为 \u003c，
+// 防止值中包含 </script> 提前闭合标签导致页面破坏/XSS
+const jsonForScript = (v: unknown): string =>
+  JSON.stringify(v).replace(/</g, '\\u003c');
+
 adminApp.get('/', (c) => {
   const user = c.get('user') as any;
   const userEmail = user?.email || 'Admin';
   const appTitle = c.env.APP_TITLE || 'Edge Image Gateway';
-  
+
   return c.html(`
     <!DOCTYPE html>
     <html lang="zh-CN">
@@ -108,8 +113,8 @@ adminApp.get('/', (c) => {
       ${PARTIALS.modals}
 
       <script>
-        window.DEFAULT_GITHUB_USER = ${JSON.stringify(c.env.GITHUB_USER)};
-        window.DEFAULT_GITHUB_REPO = ${JSON.stringify(c.env.GITHUB_REPO)};
+        window.DEFAULT_GITHUB_USER = ${jsonForScript(c.env.GITHUB_USER)};
+        window.DEFAULT_GITHUB_REPO = ${jsonForScript(c.env.GITHUB_REPO)};
         ${SCRIPTS}
       </script>
     </body>

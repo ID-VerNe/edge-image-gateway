@@ -41,8 +41,8 @@ providersApi.post('/', async (c) => {
       return c.json({ error: 'Missing required fields: id, type, name' }, 400);
     }
 
-    // Validate provider type
-    const validTypes = ['github', 's3', 'googledrive', 'memory'];
+    // Validate provider type (GitHub is the only supported backend)
+    const validTypes = ['github'];
     if (!validTypes.includes(type)) {
       return c.json({ error: `Invalid provider type. Must be one of: ${validTypes.join(', ')}` }, 400);
     }

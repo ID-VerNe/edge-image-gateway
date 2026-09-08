@@ -2,118 +2,103 @@
 
 ## Project Overview
 
-**Edge Image Gateway** - A Cloudflare Workers-based image hosting service using GitHub as storage backend, with D1 as primary database, KV for rate limiting/monitoring, and R2 for cache.
+**Edge Image Gateway** is a high-performance, edge-native image gateway and hosting platform built on Cloudflare Workers and Hono. It features a pluggable multi-storage architecture, standalone dual-engine image resizing with resilient origin fallback, pure-JS metadata stripping, D1-first relational persistence, and fine-grained access control.
 
 ## Architecture
 
-- **Storage**: GitHub private repository (main storage)
-- **Database**: Cloudflare D1 (primary, all data operations)
-- **KV**: Only for rate limiting, notification throttling, GitHub API monitoring
-- **Cache**: R2 (L2 image variant cache) + Edge cache (L1)
-- **Framework**: Hono + TypeScript
+- **Pluggable Storage Providers**: Managed by [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) (30s in-memory cache TTL per isolate).
+  - [`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts): Private/public GitHub repository storage via REST API.
+  - [`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts): Google Drive storage with OAuth2 refresh tokens.
+  - [`MemoryProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/memory/MemoryProvider.ts): Fast in-memory storage for testing and temporary storage.
+  - Extensible for S3 / R2 backends.
+- **Image Resizing & Processing**:
+  - `IMAGE_RESIZE_WORKER` (Service Binding to `img-resize-worker`): Pure-JS/Photon resizing for standard images.
+  - `RESIZE_PHP_URL`: External PHP backend proxy with `duplex: 'half'` streaming for large images (20–50MB) to bypass Workers 10ms CPU and 128MB RAM limits.
+  - Resilient Origin Fallback: On failure, returns raw image with `X-Resize-Fallback: auth|backend|network`, 60s short TTL, without caching raw image to R2.
+  - Throttled Telegram Alerts: [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) using KV + memory deduplication across isolates (4-hour window).
+- **Pure-JS Metadata Stripping**:
+  - [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) strips JPEG APPn segments (APP1-APP15 EXIF/GPS) and PNG ancillary chunks (`tEXt`, `zTXt`, `iTXt`, `pHYs`, etc.) at zero cost.
+- **Database (D1 Sole Primary)**:
+  - Cloudflare D1 (SQLite) is the **only primary authoritative store** for all tables: `repos`, `providers`, `paths`, `path_providers`, `auth_tokens`, `audit_logs`, `system_config`, `migration_tasks`, `cache_variants`.
+- **KV Usage (Strictly Restricted)**:
+  - `ban::{ip}` for IP rate limit bans in [`rateLimitGuard`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/rateLimit.ts).
+  - `alert_sent::{key}` for cross-isolate notification throttling in [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts).
+  - `github_rate::{repoId}` for GitHub API rate limit tracking.
+  - **NEVER** write business metadata or file paths to KV.
+- **Cache Hierarchy**:
+  - L1: Cloudflare Workers Cache API (`caches.default`).
+  - L2: Cloudflare R2 object storage (`CACHE_BUCKET`).
+  - L3: Browser HTTP cache (`max-age=604800, immutable`).
+  - L4: In-memory isolate cache (30s TTL for providers and config).
 
-## Deployment
+## Package Manager & Deployment Rules
 
-**IMPORTANT**: Always deploy to production environment:
-
-```bash
-npx wrangler deploy --env production
-```
-
-**Production details:**
-- Worker name: `img-proxy`
-- Domain: `img.yuuverne.site`
-- Environment: production
-
-**DO NOT** use `pnpm run deploy` without `--env production` - it deploys to development by default.
+- **Package Manager**: Strictly use `pnpm` (e.g. `pnpm install`, `pnpm test`, `pnpm typecheck`). Never use npm or yarn.
+- **Production Deployment**:
+  ```bash
+  pnpm exec wrangler deploy --env production
+  ```
+  *(or `pnpm deploy` which executes `wrangler deploy --env production`)*.
+- **DO NOT** run `wrangler deploy` without `--env production` unless targeting preview.
+- **NEVER** commit secrets, API keys, or private tokens to git.
 
 ## Key Principles
 
-### 1. D1-First Architecture
-- All data writes/reads go to D1 first
-- KV is NOT a mirror - only used for specific features
-- Never add KV writes for data storage
+### 1. D1-Only Data Persistence
+- All metadata, paths, providers, tokens, and audit logs MUST be persisted in Cloudflare D1 via [`dbService`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/services/database.ts).
+- KV is NOT a data mirror and is strictly limited to ephemeral rate limits and alert timestamps.
 
-### 2. KV Usage (Limited)
-KV writes are ONLY allowed for:
-- Rate limiting & IP bans (`middleware/rateLimit.ts`)
-- Notification throttling (`utils/notifications.ts`)
-- GitHub API rate monitoring (`services/github.ts`)
+### 2. Provider-Agnostic File Operations
+- All read and write operations must go through [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts).
+- Resolving files for reading uses `registry.resolveForRead(path)` or `dbService.getPathProvider(path)`.
+- Resolving files for writing uses `registry.resolveForWrite(requiredBytes)`.
 
-**DO NOT** write to KV for:
-- File metadata (use D1 `paths` table)
-- Repo metadata (use D1 `repos` table)
-- Auth tokens (use D1 `auth_tokens` table)
-- Audit logs (use D1 `audit_logs` table)
+### 3. Graceful Fallback for Image Processing
+- If resizing fails (auth, backend, network), never 500 or drop connection.
+- Refetch raw origin, attach `X-Resize-Fallback` header, set short 60s cache (`max-age=60`), and trigger [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts).
 
-### 3. Token Path Prefix
-When a token has `pathPrefix` set:
-- Uploads automatically go to that directory
-- Ensures returned URL matches actual file path
-- Prevents ERR_BLOCKED_BY_ORB errors
-
-## Common Tasks
-
-### Add New Feature
-1. Check if it needs data persistence → use D1
-2. Never add KV writes for data storage
-3. Test locally: `pnpm dev`
-4. Deploy: `npx wrangler deploy --env production`
-
-### Debug Issues
-- Check D1 first for data issues
-- KV is only for rate limiting/monitoring
-- Logs: `npx wrangler tail --env production`
-
-### Database Changes
-- Schema: `scripts/schema.sql`
-- Migrations: Update D1 via wrangler
-- Never assume KV has the data
+### 4. Token Path Prefix Security
+- When an API Token defines `pathPrefix`, uploads are automatically scoped and prefixed to that path to prevent unauthorized directory writes.
 
 ## Project Structure
 
 ```
 src/
+├── providers/             # Pluggable Storage Providers
+│   ├── types.ts           # StorageProvider and ProviderResolver interfaces
+│   ├── registry.ts        # ProviderRegistry with 30s cache TTL
+│   ├── github/            # GitHubProvider implementation
+│   ├── googledrive/       # GoogleDriveProvider implementation (OAuth2)
+│   └── memory/            # MemoryProvider implementation
 ├── routes/
-│   ├── image.ts           # Image serving & processing
-│   └── admin/             # Management panel
-│       └── api/           # Admin APIs
+│   ├── image.ts           # Image serving, resizing, fallback, caching
+│   └── admin/             # SPA Dashboard and REST APIs
+│       └── api/           # Files, Repos, Providers, Stats, Upload, Audit
 ├── services/
-│   ├── database.ts        # D1 operations (primary)
-│   ├── github.ts          # GitHub API wrapper
-│   └── repoRouter.ts      # Multi-repo routing
+│   ├── database.ts        # D1 SQL operations (authoritative store)
+│   ├── github.ts          # GitHub REST API client
+│   ├── repoRouter.ts      # Multi-repo compatibility router
+│   ├── cron.ts            # Cron jobs for capacity sync & health
+│   └── repoMigration.ts   # Cross-provider migration engine
 ├── middleware/
-│   ├── rateLimit.ts       # Rate limiting (uses KV)
-│   ├── signature.ts       # HMAC auth
-│   └── adminAuth.ts       # Admin authentication
+│   ├── rateLimit.ts       # Token bucket rate limiting & KV bans
+│   ├── referer.ts         # Referer anti-hotlinking
+│   ├── signature.ts       # HMAC-SHA256 URL signatures & emergency lockdown
+│   └── adminAuth.ts       # Bearer Token & Cloudflare Access authentication
 └── utils/
-    ├── cache.ts           # Cache management
-    └── notifications.ts   # Telegram alerts (uses KV for throttling)
+    ├── imageProcessor.ts  # Pure-JS JPEG APPn / PNG chunk metadata stripping
+    ├── notifications.ts   # Telegram alerts with KV throttling (alertThrottled)
+    ├── configCheck.ts     # Zod runtime config validation
+    ├── cache.ts           # Edge cache variant manager
+    └── r2Cache.ts         # R2 variant caching layer (L2)
 ```
 
-## Critical Files
-
-- `src/routes/admin/api/upload.ts` - File upload with auto pathPrefix
-- `src/services/database.ts` - All D1 operations
-- `src/middleware/rateLimit.ts` - Only allowed KV writes for rate limiting
-- `wrangler.toml` - Environment configs (never commit secrets)
-
-## Testing
+## Common Development Commands
 
 ```bash
-pnpm test        # Run tests
-pnpm typecheck   # Type check
-pnpm dev         # Local development
+pnpm install                                  # Install dependencies
+pnpm dev                                      # Local development server
+pnpm test                                     # Run Vitest test suite
+pnpm typecheck                                # TypeScript type checking
+pnpm exec wrangler deploy --env production    # Deploy to production
 ```
-
-## Security Notes
-
-- Never commit `wrangler.toml` with secrets
-- GitHub token stored as Cloudflare secret
-- Admin emails in environment variables
-- Path prefix enforced at upload time
-
-## Recent Changes
-
-- **2024-06**: Migrated from KV dual-write to D1-only architecture, reduced KV writes by 99%
-- **2024-06**: Fixed token pathPrefix auto-apply to upload directory

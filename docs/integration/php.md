@@ -2,7 +2,7 @@
 
 本文档介绍如何在 PHP 应用中接入 Edge Image Gateway 图床服务。
 
-更多通用信息（认证方式、API 端点、工具集成等）请参考 [接入指南](index.md)。
+更多通用信息（认证方式、API 端点、工具集成等）请参考 [接入指南总览](index.md)。
 
 ---
 
@@ -10,20 +10,22 @@
 
 - [环境要求](#环境要求)
 - [客户端封装](#客户端封装)
-- [上传图片](#上传图片)
-- [删除文件](#删除文件)
-- [生成分享链接](#生成分享链接)
-- [生成签名 URL](#生成签名-url)
-- [批量上传](#批量上传)
-- [完整示例](#完整示例)
+- [常用操作示例](#常用操作示例)
+  - [上传图片与去重](#上传图片与去重)
+  - [移动与重命名文件](#移动与重命名文件)
+  - [删除文件或目录](#删除文件或目录)
+  - [生成签名访问链接](#生成签名访问链接)
+  - [图片实时缩放与处理](#图片实时缩放与处理)
+  - [批量上传本地目录](#批量上传本地目录)
+- [完整客户端代码](#完整客户端代码)
 
 ---
 
 ## 环境要求
 
-- PHP 7.4+（推荐 8.0+）
-- 启用 `curl` 扩展
-- 无需第三方依赖（使用 PHP 内置函数）
+- PHP 7.4+（推荐 PHP 8.0+）
+- 启用 `curl` 与 `json` 扩展
+- 使用 PHP 原生标准库，无须任何第三方 Composer 依赖
 
 ---
 
@@ -38,8 +40,8 @@ class ImageHost
     private string $token;
 
     /**
-     * @param string $baseUrl 图床域名，如 https://img.example.com
-     * @param string $token   API 令牌，在管理面板中生成
+     * @param string $baseUrl 图床域名，如 https://img.yuuverne.site
+     * @param string $token   API 访问令牌，在管理面板 (/admin#main-tokens) 中生成
      */
     public function __construct(string $baseUrl, string $token)
     {
@@ -48,7 +50,7 @@ class ImageHost
     }
 
     /**
-     * 通用 HTTP 请求
+     * 通用 HTTP 请求底层封装
      */
     private function request(string $method, string $path, array $options = []): array
     {
@@ -61,9 +63,9 @@ class ImageHost
 
         $headers = ["Authorization: Bearer {$this->token}"];
 
-        if ($method === 'POST' || $method === 'DELETE') {
+        if ($method === 'POST' || $method === 'PUT') {
             if (isset($options['json'])) {
-                $body = json_encode($options['json']);
+                $body = json_encode($options['json'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                 curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
                 $headers[] = 'Content-Type: application/json';
             } elseif (isset($options['multipart'])) {
@@ -84,7 +86,7 @@ class ImageHost
         curl_close($ch);
 
         if ($error) {
-            throw new \RuntimeException("请求失败: {$error}");
+            throw new \RuntimeException("请求异常: {$error}");
         }
 
         $data = json_decode($response, true);
@@ -100,25 +102,25 @@ class ImageHost
     // ========== 上传 ==========
 
     /**
-     * 上传图片
+     * 上传本地图片
      *
-     * @param string $filePath  本地图片路径
-     * @param string $targetDir 目标目录，如 "blog/2025"
-     *
-     * @return array 包含 fullUrl、path、size、sha256 等字段
+     * @param string $filePath  本地图片绝对/相对路径
+     * @param string $targetDir 存储目标目录（如 "blog/2026"）
+     * @param string $dedupe    去重策略，默认 "reuse"
+     * @return array
      */
-    public function upload(string $filePath, string $targetDir = ''): array
+    public function upload(string $filePath, string $targetDir = '', string $dedupe = 'reuse'): array
     {
         if (!file_exists($filePath)) {
             throw new \InvalidArgumentException("文件不存在: {$filePath}");
         }
 
-        $mimeType = mime_content_type($filePath);
+        $mimeType = mime_content_type($filePath) ?: 'application/octet-stream';
         $fileName = basename($filePath);
 
-        // PHP 5.5+ 使用 CURLFile
         $postFields = [
             'file' => new \CURLFile($filePath, $mimeType, $fileName),
+            'dedupe' => $dedupe,
         ];
 
         if ($targetDir !== '') {
@@ -131,83 +133,105 @@ class ImageHost
     }
 
     /**
-     * 上传文件内容（适用于内存中的图片数据）
-     *
-     * @param string $data       图片二进制数据
-     * @param string $fileName   文件名
-     * @param string $targetDir  目标目录
+     * 上传内存中的图片二进制数据（如 GD 或 Imagick 生成的图片）
      */
-    public function uploadData(string $data, string $fileName, string $targetDir = ''): array
+    public function uploadData(string $data, string $fileName, string $targetDir = '', string $dedupe = 'reuse'): array
     {
-        // 写入临时文件
         $tmpFile = tempnam(sys_get_temp_dir(), 'img_');
         file_put_contents($tmpFile, $data);
 
         try {
-            $result = $this->upload($tmpFile, $targetDir);
+            $result = $this->upload($tmpFile, $targetDir, $dedupe);
             unlink($tmpFile);
             return $result;
         } catch (\Exception $e) {
-            unlink($tmpFile);
+            if (file_exists($tmpFile)) {
+                unlink($tmpFile);
+            }
             throw $e;
         }
     }
 
-    // ========== 删除 ==========
-
-    public function delete(string $path): array
-    {
-        return $this->request('DELETE', '/admin/api/files', [
-            'json' => ['path' => $path],
-        ]);
-    }
-
-    // ========== 分享 ==========
+    // ========== 移动与重命名 ==========
 
     /**
-     * 生成分享链接
-     *
-     * @param string $path    文件路径
-     * @param int    $expires 有效期（秒），默认 86400（24 小时）
+     * 移动文件到新目录
      */
-    public function share(string $path, int $expires = 86400): array
+    public function move(string $path, string $targetDir): array
     {
-        return $this->request('POST', '/admin/api/files/share', [
-            'json' => ['path' => $path, 'expires' => $expires],
+        $encoded = rawurlencode(ltrim($path, '/'));
+        return $this->request('POST', "/admin/api/files/{$encoded}/move", [
+            'json' => ['targetDir' => $targetDir],
         ]);
     }
 
-    // ========== 文件列表 ==========
-
-    public function listFiles(string $path = '/', string $search = '', int $page = 1, int $limit = 50): array
+    /**
+     * 重命名文件
+     */
+    public function rename(string $path, string $newPath): array
     {
-        $query = ['path' => $path, 'page' => $page, 'limit' => $limit];
-        if ($search !== '') {
-            $query['search'] = $search;
-        }
-
-        return $this->request('GET', '/admin/api/files', ['query' => $query]);
+        return $this->request('POST', '/admin/api/files/mutate', [
+            'json' => [
+                'action' => 'rename',
+                'path' => ltrim($path, '/'),
+                'newPath' => ltrim($newPath, '/'),
+            ],
+        ]);
     }
 
-    // ========== 统计 ==========
+    // ========== 删除 ==========
+
+    /**
+     * 删除单个文件
+     */
+    public function deleteFile(string $path): array
+    {
+        $encoded = rawurlencode(ltrim($path, '/'));
+        return $this->request('DELETE', "/admin/api/files/{$encoded}");
+    }
+
+    /**
+     * 递归删除目录（单次最多 50 个文件）
+     */
+    public function deleteDirectory(string $dirPath): array
+    {
+        $encoded = rawurlencode(ltrim($dirPath, '/'));
+        return $this->request('DELETE', "/admin/api/files/{$encoded}?type=dir&confirm=true");
+    }
+
+    // ========== 签名访问链接 ==========
+
+    /**
+     * 服务端 API 生成临时签名访问链接
+     */
+    public function sign(string $path, int $expires = 86400): array
+    {
+        $normalized = '/' . ltrim($path, '/');
+        return $this->request('POST', '/admin/api/files/sign', [
+            'json' => ['path' => $normalized, 'expires' => $expires],
+        ]);
+    }
+
+    // ========== 文件列表与统计 ==========
+
+    public function listFiles(string $prefix = ''): array
+    {
+        $query = [];
+        if ($prefix !== '') {
+            $query['prefix'] = ltrim($prefix, '/');
+        }
+        return $this->request('GET', '/admin/api/files', ['query' => $query]);
+    }
 
     public function stats(): array
     {
         return $this->request('GET', '/admin/api/stats');
     }
 
-    // ========== 签名 URL（静态方法） ==========
+    // ========== 本地离线签名生成（静态方法） ==========
 
     /**
-     * 生成带 HMAC 签名的访问 URL
-     *
-     * 签名算法：HMAC-SHA256，Base64URL 编码（无填充）
-     * 签名消息：{path}|{exp}
-     *
-     * @param string $baseUrl    图床域名
-     * @param string $path       文件路径，以 / 开头
-     * @param string $secret     SIGN_SECRET 密钥
-     * @param int    $expiresIn  有效期（秒）
+     * 本地生成 HMAC-SHA256 签名链接（无需请求后端）
      */
     public static function generateSignedUrl(
         string $baseUrl,
@@ -216,234 +240,144 @@ class ImageHost
         int $expiresIn = 3600
     ): string {
         $exp = time() + $expiresIn;
-        $message = "{$path}|{$exp}";
+        $normalized = '/' . ltrim($path, '/');
+        $message = "{$normalized}|{$exp}";
 
         $sig = hash_hmac('sha256', $message, $secret, true);
+        $base64Url = rtrim(strtr(base64_encode($sig), '+/', '-_'), '=');
 
-        // Base64URL 编码（无填充）
-        $sig = rtrim(strtr(base64_encode($sig), '+/', '-_'), '=');
-
-        return rtrim($baseUrl, '/') . "{$path}?sig={$sig}&exp={$exp}";
+        return rtrim($baseUrl, '/') . "{$normalized}?sig={$base64Url}&exp={$exp}";
     }
 }
 ```
 
 ---
 
-## 上传图片
+## 常用操作示例
+
+### 上传图片与去重
 
 ```php
 <?php
 
 require_once 'ImageHost.php';
 
-$client = new ImageHost('https://img.example.com', '<你的API令牌>');
+$client = new ImageHost('https://img.yuuverne.site', '<你的API令牌>');
 
-// 上传到根目录
-$result = $client->upload('photo.jpg');
-echo "上传成功: {$result['fullUrl']}\n";
+// 1. 上传本地图片到 blog/2026 目录
+$res = $client->upload('cover.jpg', 'blog/2026');
+echo "图片访问地址: " . $res['fullUrl'] . PHP_EOL;
 
-// 上传到指定目录
-$result = $client->upload('photo.jpg', 'blog/2025');
-echo "上传成功: {$result['fullUrl']}\n";
-
-// 检测去重
-if (!empty($result['deduplicated'])) {
-    echo "检测到重复图片，已返回已有链接\n";
+// 2. 检查去重状态
+if (!empty($res['deduplicated'])) {
+    echo "SHA-256 命中，已秒传复用已有图片！" . PHP_EOL;
 }
 
-// 上传内存中的图片（如 GD 生成的图片）
-$image = imagecreatetruecolor(100, 100);
-$red = imagecolorallocate($image, 255, 0, 0);
-imagefill($image, 0, 0, $red);
+// 3. 上传 GD 库绘制的内存图片
+$img = imagecreatetruecolor(200, 200);
+$bgColor = imagecolorallocate($img, 79, 70, 229);
+imagefill($img, 0, 0, $bgColor);
 
 ob_start();
-imagepng($image);
-$data = ob_get_clean();
-imagedestroy($image);
+imagepng($img);
+$rawBytes = ob_get_clean();
+imagedestroy($img);
 
-$result = $client->uploadData($data, 'generated.png');
-echo "上传成功: {$result['fullUrl']}\n";
+$memRes = $client->uploadData($rawBytes, 'indigo_tile.png', 'generated');
+echo "内存图片地址: " . $memRes['fullUrl'] . PHP_EOL;
 ```
 
----
-
-## 删除文件
+### 移动与重命名文件
 
 ```php
-$client->delete('/images/photo.jpg');
+// 移动文件到归档目录
+$client->move('blog/2026/cover.jpg', 'archived/2026');
+
+// 重命名文件
+$client->rename('archived/2026/cover.jpg', 'archived/2026/cover_v2.jpg');
 ```
 
----
-
-## 生成分享链接
+### 删除文件或目录
 
 ```php
-// 24 小时有效
-$result = $client->share('/images/photo.jpg', 86400);
-echo "分享链接: {$result['url']}\n";
+// 删除单文件
+$client->deleteFile('archived/2026/cover_v2.jpg');
 
-// 7 天有效
-$result = $client->share('/images/photo.jpg', 604800);
+// 递归删除整个目录
+$client->deleteDirectory('archived/2026');
 ```
 
----
-
-## 生成签名 URL
-
-当需要访问受保护的图片（`/private/`、`/draft/`、`/raw/` 路径，或全局签名开启时），需要生成带签名的 URL。
+### 生成签名访问链接
 
 ```php
-<?php
+// 方式一：调用图床 API 生成（24 小时有效）
+$signData = $client->sign('private/statement.pdf', 86400);
+echo "服务端签名链接: " . $signData['url'] . PHP_EOL;
 
-$url = ImageHost::generateSignedUrl(
-    'https://img.example.com',
-    '/private/secret.jpg',
-    '<你的SIGN_SECRET>',
-    86400  // 24 小时
-);
-
-echo $url;
-// => https://img.example.com/private/secret.jpg?sig=xxx&exp=1717200000
-```
-
-**签名算法**：HMAC-SHA256，输出 Base64URL 编码（无填充 `=`，`+` 替换为 `-`，`/` 替换为 `_`）。
-
-**签名消息**：`{path}|{exp}`
-
----
-
-## 批量上传
-
-```php
-<?php
-
-function batchUpload(ImageHost $client, string $directory, string $targetDir = '')
-{
-    $extensions = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'svg'];
-    $files = glob($directory . '/*.{' . implode(',', $extensions) . '}', GLOB_BRACE);
-
-    foreach ($files as $filePath) {
-        try {
-            $result = $client->upload($filePath, $targetDir);
-            if (!empty($result['deduplicated'])) {
-                echo "跳过重复: {$filePath} -> {$result['fullUrl']}\n";
-            } else {
-                echo "上传成功: {$filePath} -> {$result['fullUrl']}\n";
-            }
-        } catch (\Exception $e) {
-            echo "上传失败: {$filePath} - {$e->getMessage()}\n";
-        }
-    }
-}
-
-$client = new ImageHost('https://img.example.com', '<你的API令牌>');
-batchUpload($client, './images', 'batch-upload');
-```
-
----
-
-## 完整示例
-
-```php
-<?php
-
-class ImageHost
-{
-    private string $baseUrl;
-    private string $token;
-
-    public function __construct(string $baseUrl, string $token)
-    {
-        $this->baseUrl = rtrim($baseUrl, '/');
-        $this->token = $token;
-    }
-
-    private function request(string $method, string $path, array $options = []): array
-    {
-        $url = $this->baseUrl . $path;
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
-        $headers = ["Authorization: Bearer {$this->token}"];
-
-        if ($method === 'POST' || $method === 'DELETE') {
-            if (isset($options['json'])) {
-                $body = json_encode($options['json']);
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-                $headers[] = 'Content-Type: application/json';
-            } elseif (isset($options['multipart'])) {
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $options['multipart']);
-            }
-        }
-        if (isset($options['query'])) {
-            curl_setopt($ch, CURLOPT_URL, $url . '?' . http_build_query($options['query']));
-        }
-
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-        curl_close($ch);
-
-        if ($error) throw new \RuntimeException("请求失败: {$error}");
-        $data = json_decode($response, true);
-        if ($httpCode >= 400) {
-            throw new \RuntimeException("请求失败 [{$httpCode}]: " . ($data['error'] ?? $response));
-        }
-        return $data ?? [];
-    }
-
-    public function upload(string $filePath, string $targetDir = ''): array
-    {
-        if (!file_exists($filePath)) throw new \InvalidArgumentException("文件不存在: {$filePath}");
-        $postFields = ['file' => new \CURLFile($filePath, mime_content_type($filePath), basename($filePath))];
-        if ($targetDir !== '') $postFields['targetDir'] = $targetDir;
-        return $this->request('POST', '/admin/api/upload', ['multipart' => $postFields]);
-    }
-
-    public function delete(string $path): array
-    {
-        return $this->request('DELETE', '/admin/api/files', ['json' => ['path' => $path]]);
-    }
-
-    public function share(string $path, int $expires = 86400): array
-    {
-        return $this->request('POST', '/admin/api/files/share', [
-            'json' => ['path' => $path, 'expires' => $expires],
-        ]);
-    }
-
-    public static function generateSignedUrl(
-        string $baseUrl,
-        string $path,
-        string $secret,
-        int $expiresIn = 3600
-    ): string {
-        $exp = time() + $expiresIn;
-        $sig = hash_hmac('sha256', "{$path}|{$exp}", $secret, true);
-        $sig = rtrim(strtr(base64_encode($sig), '+/', '-_'), '=');
-        return rtrim($baseUrl, '/') . "{$path}?sig={$sig}&exp={$exp}";
-    }
-}
-
-
-// ========== 使用示例 ==========
-
-$client = new ImageHost('https://img.example.com', '<你的API令牌>');
-
-// 上传图片
-$result = $client->upload('photo.jpg', 'blog/2025');
-echo "上传成功: {$result['fullUrl']}\n";
-
-// 生成签名 URL
-$signedUrl = ImageHost::generateSignedUrl(
-    'https://img.example.com',
-    $result['path'],
+// 方式二：本地离线计算签名
+$offlineUrl = ImageHost::generateSignedUrl(
+    'https://img.yuuverne.site',
+    '/private/statement.pdf',
     '<你的SIGN_SECRET>',
     86400
 );
-echo "签名 URL: {$signedUrl}\n";
+echo "本地离线签名链接: " . $offlineUrl . PHP_EOL;
+```
+
+### 图片实时缩放与处理
+
+```php
+$originUrl = $res['fullUrl'];
+
+// 拼接查询参数：宽 800、高 600、居中裁剪、质量 85
+$thumbUrl = "{$originUrl}?w=800&h=600&fit=cover&q=85";
+echo "缩略图地址: " . $thumbUrl . PHP_EOL;
+```
+
+### 批量上传本地目录
+
+```php
+<?php
+
+function batchUploadDir(ImageHost $client, string $dir, string $targetDir)
+{
+    $validExts = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'svg'];
+    $files = glob(rtrim($dir, '/') . '/*');
+
+    foreach ($files as $file) {
+        if (is_dir($file)) {
+            batchUploadDir($client, $file, $targetDir . '/' . basename($file));
+        } else {
+            $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+            if (in_array($ext, $validExts, true)) {
+                try {
+                    $out = $client->upload($file, $targetDir);
+                    $tag = !empty($out['deduplicated']) ? '[秒传]' : '[上传]';
+                    echo "{$tag} " . basename($file) . " -> " . $out['fullUrl'] . PHP_EOL;
+                } catch (\Exception $e) {
+                    echo "[失败] " . basename($file) . ": " . $e->getMessage() . PHP_EOL;
+                }
+            }
+        }
+    }
+}
+
+$client = new ImageHost('https://img.yuuverne.site', '<你的API令牌>');
+batchUploadDir($client, './photos', 'gallery/2026');
+```
+
+---
+
+## 完整客户端代码
+
+将封装的 `ImageHost` 保存为 `ImageHost.php`，直接在业务代码中包含并调用：
+
+```php
+<?php
+
+require_once 'ImageHost.php';
+
+$client = new ImageHost('https://img.yuuverne.site', 'imgtok_xxxxxxxx');
+$res = $client->upload('avatar.jpg', 'users/1001');
+echo $res['fullUrl'];
 ```

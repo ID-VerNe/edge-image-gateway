@@ -5,7 +5,8 @@ import { Hono } from 'hono';
 import { AppEnvironment } from '../../src/types/env';
 
 describe('adminAuthGuard', () => {
-  const secret = 'test-secret';
+  // SIGN_SECRET 安全校验要求 ≥16 字符，过短将禁用会话 Cookie 认证
+  const secret = 'test-secret-16-chars-min!';
   const adminEmail = 'admin@example.com';
 
   const createTestApp = () => {

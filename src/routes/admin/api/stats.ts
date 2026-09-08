@@ -93,10 +93,21 @@ statsApi.delete('/tokens/:id', async (c) => {
     return c.json({ error: 'Admin access required' }, 403);
   }
 
+  // 支持两种形式：完整 token（gt_xxx...）或列表返回的脱敏 id（gt_abcd12****）
+  // 脱敏 id 取前缀做 LIKE 匹配，避免前端拿脱敏值删除 0 行却报成功
   const id = c.req.param('id');
+  const prefix = id.endsWith('****') ? id.slice(0, -4) : id;
+  if (!/^gt_[0-9a-f]{8,}$/i.test(prefix)) {
+    return c.json({ error: 'Invalid token id' }, 400);
+  }
 
   if (c.env.DB) {
-    await c.env.DB.prepare('DELETE FROM auth_tokens WHERE token = ?').bind(id).run();
+    const { meta } = await c.env.DB.prepare(
+      "DELETE FROM auth_tokens WHERE token = ? OR (token LIKE ? || '%')"
+    ).bind(id, prefix).run();
+    if (!meta.changes) {
+      return c.json({ error: 'Token not found' }, 404);
+    }
   }
 
   return c.json({ success: true });

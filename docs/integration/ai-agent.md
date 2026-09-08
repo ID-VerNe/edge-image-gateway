@@ -1,51 +1,51 @@
 # AI Agent 接入指南
 
-本文档面向 AI Agent（Claude / ChatGPT / Cursor / 自动化脚本等），提供接入 Edge Image Gateway 图床所需的全部信息。单文件自包含，可直接投喂给 Agent 使用。
+本文档面向各类 AI Agent（如 Claude、Cursor、ChatGPT、自动化工作流等），提供接入 Edge Image Gateway 图床服务的完整操作规范与 API 协议。单文件自包含，可直接投喂给 Agent 作为 Tool 或 Action 上下文使用。
 
 ---
 
 ## 接入参数
 
-Agent 需要从管理员处获取以下两个值：
+Agent 需要配置以下两个核心环境变量：
 
 | 参数 | 说明 | 示例 |
 |------|------|------|
-| `BASE_URL` | 图床服务域名 | `https://img.yuuverne.site` |
-| `TOKEN` | API 令牌（管理面板 → API 令牌 页面生成） | `imgtok_xxxxxxxx` |
-
-> 生产环境域名为 `https://img.yuuverne.site`，下文示例均使用此域名。
+| `BASE_URL` | 图床服务基础 URL | `https://img.yuuverne.site` |
+| `TOKEN` | API 访问令牌（在管理面板 `/admin#main-tokens` 生成） | `imgtok_xxxxxxxx` |
 
 ---
 
 ## 认证方式
 
-所有写操作（上传、删除、分享）使用 Bearer Token 认证：
+所有写操作与管理接口统一使用 Bearer Token 认证：
 
-```
+```http
 Authorization: Bearer <TOKEN>
 ```
 
-读取图片（`GET /{path}`）无需认证，除非目标路径启用了防盗链或签名保护。
+公开读取图片（`GET /{path}`）无需携带认证头，除非该路径属于私有受保护路径或开启了签名防盗链。
 
 ---
 
-## 核心操作
+## 核心操作与接口协议
 
 ### 1. 上传图片（最常用）
 
-```
+```http
 POST {BASE_URL}/admin/api/upload
+Authorization: Bearer <TOKEN>
+Content-Type: multipart/form-data
 ```
 
-**请求**：`multipart/form-data`
+**请求体（FormData）：**
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `file` | 是 | 图片文件 |
-| `targetDir` | 否 | 目标目录（不含文件名），如 `blog/2025`。默认传空或不传，上传到根目录 |
-| `dedupe` | 否 | 去重策略，默认 `reuse`（SHA-256 相同直接返回已有链接） |
+| `file` | 是 | 二进制文件对象（支持 png、jpg、jpeg、webp、avif、gif、svg 等） |
+| `targetDir` | 否 | 存储目标目录（不含文件名），如 `agent/drawings`。若留空则上传到根目录 |
+| `dedupe` | 否 | 去重策略，默认 `reuse`（SHA-256 内容哈希一致时直接返回已有链接） |
 
-**curl 示例**：
+**curl 示例：**
 
 ```bash
 curl -X POST "https://img.yuuverne.site/admin/api/upload" \
@@ -54,197 +54,215 @@ curl -X POST "https://img.yuuverne.site/admin/api/upload" \
   -F "targetDir=agent"
 ```
 
-**成功响应（200）**：
+**成功响应（200 OK）：**
 
 ```json
 {
   "url": "https://img.yuuverne.site/agent/photo-a1b2-xyz123.jpg",
   "fullUrl": "https://img.yuuverne.site/agent/photo-a1b2-xyz123.jpg",
   "path": "agent/photo-a1b2-xyz123.jpg",
-  "repo": "repo-main",
+  "repo": "github-main",
   "size": 102400,
-  "sha256": "abc123...",
-  "uploadedAt": "2025-06-01T12:00:00.000Z",
+  "sha256": "abc123456789...",
+  "uploadedAt": "2026-08-28T08:00:00.000Z",
   "deduplicated": false
 }
 ```
 
-**Agent 应注意**：
+**Agent 注意事项：**
+- 携带 `Authorization` 头上传时，响应中的 `url` 与 `fullUrl` 均为完整的外部可访问绝对 URL，Agent 可直接将此 URL 插入 Markdown 或返回给用户。
+- `deduplicated: true` 表示该图片已在图床中存在，系统直接复用了已有文件，无需重复上传。
+- 若令牌配置了 `pathPrefix`（如 `/agent/`），上传将自动限定在该前缀下；若请求指定了 `targetDir`，必须以该前缀开头，否则返回 `403 Forbidden`。
 
-- 带 `Authorization` 头请求时，`url` 字段即为完整可访问 URL，直接返回给用户即可
-- `deduplicated: true` 表示该图片已存在，返回的是已有文件的 URL
-- 文件名会被自动重写为 `{原名}-{hash4位}{时间戳}.{扩展名}`，不保留原始文件名
-- 若令牌配置了 `pathPrefix`，上传会自动落到该前缀目录；`targetDir` 必须位于前缀之内，否则返回 403
+---
 
-### 2. 访问图片 / 图片处理
+### 2. 读取图片与动态图片处理
 
-上传后直接访问返回的 URL，无需认证：
+上传完成后，直接通过公网 URL 读取图片：
 
-```
+```http
 GET {BASE_URL}/{path}
 ```
 
-支持实时图片处理参数（按需拼接在 URL 上）：
+支持在 URL 尾部拼接动态缩放与格式转换参数：
 
 | 参数 | 说明 | 示例 |
 |------|------|------|
-| `w` | 缩放宽度（像素） | `?w=800` |
-| `h` | 缩放高度（像素） | `?h=600` |
-| `q` | 质量 1-100，默认 85 | `?q=75` |
-| `fit` | 缩放模式：`scale-down` / `contain` / `cover` / `crop` / `pad` | `?fit=crop` |
-| `format` | 输出格式：`auto` / `avif` / `webp` / `json` | `?format=webp` |
+| `w` | 缩放目标宽度（像素） | `?w=800` |
+| `h` | 缩放目标高度（像素） | `?h=600` |
+| `q` | 压缩质量（1-100，默认 85） | `?q=75` |
+| `fit` | 缩放裁剪模式（`scale-down` / `contain` / `cover` / `crop` / `pad`） | `?fit=cover` |
 
-**示例**：生成 400x400 裁剪缩略图（WebP）：
-
-```
-https://img.yuuverne.site/agent/photo-a1b2-xyz123.jpg?w=400&h=400&fit=crop&format=webp
-```
-
-### 3. 删除文件
+**示例（生成 400x400 头像缩略图）：**
 
 ```
-DELETE {BASE_URL}/admin/api/files/{path}
+https://img.yuuverne.site/agent/photo-a1b2-xyz123.jpg?w=400&h=400&fit=cover&q=80
 ```
 
-**curl 示例（删除单个文件）**：
+---
 
-```bash
-curl -X DELETE "https://img.yuuverne.site/admin/api/files/agent/photo-a1b2-xyz123.jpg" \
-  -H "Authorization: Bearer <TOKEN>"
-```
+### 3. 删除文件或目录
 
-**删除目录**（需加确认参数）：
+- **删除单个文件**：
+  ```http
+  DELETE {BASE_URL}/admin/api/files/{path}
+  Authorization: Bearer <TOKEN>
+  ```
 
-```bash
-curl -X DELETE "https://img.yuuverne.site/admin/api/files/agent?type=dir&confirm=true" \
-  -H "Authorization: Bearer <TOKEN>"
-```
+  ```bash
+  curl -X DELETE "https://img.yuuverne.site/admin/api/files/agent/photo.jpg" \
+    -H "Authorization: Bearer <TOKEN>"
+  ```
 
-**响应**：
+- **递归删除目录**（需附带 `type=dir&confirm=true`）：
+  ```bash
+  curl -X DELETE "https://img.yuuverne.site/admin/api/files/agent?type=dir&confirm=true" \
+    -H "Authorization: Bearer <TOKEN>"
+  ```
 
-```json
-{ "success": true }
-```
+  **响应：**
+  ```json
+  { "success": true, "deletedCount": 5 }
+  ```
 
-目录删除返回 `{ "success": true, "deletedCount": N }`。目录删除单次最多 100 个文件，超出返回 400。
+---
 
-### 4. 生成临时分享链接
+### 4. 移动与重命名文件
 
-为受保护路径或临时分享生成带签名的 URL：
+- **移动文件到新目录**：
+  ```http
+  POST {BASE_URL}/admin/api/files/{path}/move
+  Authorization: Bearer <TOKEN>
+  Content-Type: application/json
 
-```
-POST {BASE_URL}/admin/api/files/share
+  {
+    "targetDir": "archived/agent"
+  }
+  ```
+
+- **重命名文件**：
+  ```http
+  POST {BASE_URL}/admin/api/files/mutate
+  Authorization: Bearer <TOKEN>
+  Content-Type: application/json
+
+  {
+    "action": "rename",
+    "path": "agent/old-name.jpg",
+    "newPath": "agent/new-name.jpg"
+  }
+  ```
+
+---
+
+### 5. 生成临时签名访问链接
+
+为私有路径或限时分享生成受保护的签名访问链接：
+
+```http
+POST {BASE_URL}/admin/api/files/sign
+Authorization: Bearer <TOKEN>
 Content-Type: application/json
-```
 
-**请求体**：
-
-```json
 {
-  "path": "/agent/photo-a1b2-xyz123.jpg",
+  "path": "/agent/secret.png",
   "expires": 3600
 }
 ```
 
-| 字段 | 必填 | 说明 |
-|------|------|------|
-| `path` | 是 | 文件路径（以 `/` 开头） |
-| `expires` | 否 | 有效期（秒），默认 `86400`（24 小时） |
-
-**响应**：
+**响应：**
 
 ```json
 {
   "success": true,
-  "sig": "abc...",
+  "sig": "5a4b3c2d...",
   "exp": 1717200000,
-  "url": "https://img.yuuverne.site/agent/photo-a1b2-xyz123.jpg?sig=abc...&exp=1717200000"
+  "url": "https://img.yuuverne.site/agent/secret.png?sig=5a4b3c2d...&exp=1717200000"
 }
 ```
 
-`url` 在过期时间前可直接访问，过期后失效。
+---
 
-### 5. 列出文件
+### 6. 列出文件
 
-```
-GET {BASE_URL}/admin/api/files?path=/{目录}&page=1&limit=50
-```
-
-```bash
-curl "https://img.yuuverne.site/admin/api/files?path=/agent&page=1&limit=50" \
-  -H "Authorization: Bearer <TOKEN>"
+```http
+GET {BASE_URL}/admin/api/files?prefix=agent
+Authorization: Bearer <TOKEN>
 ```
 
-支持 `search` 关键词搜索。响应含 `files` 数组、`total`、`hasMore`。
+**响应：**
 
-### 6. 健康检查
-
+```json
+{
+  "files": [
+    {
+      "name": "photo-a1b2-xyz123.jpg",
+      "path": "agent/photo-a1b2-xyz123.jpg",
+      "size": 102400,
+      "sha": "abc123def456"
+    }
+  ]
+}
 ```
+
+---
+
+### 7. 服务健康检查
+
+```http
 GET {BASE_URL}/healthz
 ```
 
-无需认证。接入前可先调用此端点验证服务可用性。
+无需认证。在初始化或诊断故障时，可先调用该端点确认图床服务状态正常。
 
 ---
 
-## 限制与规则
+## 规格限制与校验规则
 
-| 规则 | 值 |
-|------|-----|
-| 单文件大小上限 | 25MB |
-| 允许的格式 | png / jpg / jpeg / gif / webp / avif / svg / bmp / ico / tiff |
-| 文件内容校验 | 魔数（magic bytes）必须与扩展名匹配，伪造扩展名返回 400 |
-| 上传去重 | 默认开启，SHA-256 相同直接返回已有链接（`deduplicated: true`） |
-| 元数据 | 上传时自动剥离图片 EXIF 等元数据 |
-| 速率限制 | 全局共享，超限返回 429 + `Retry-After` 头 |
-| 路径限制 | 禁止路径穿越（`..`），`/private/`、`/draft/`、`/raw/` 需签名访问 |
+| 规则 | 说明 |
+|------|------|
+| **单文件大小上限** | 25MB（超过返回 HTTP 413） |
+| **支持的扩展名** | `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `bmp`, `ico`, `tiff` |
+| **魔数严格匹配** | 文件二进制头（Magic Bytes）必须与文件扩展名一致，伪造格式将返回 400 |
+| **元数据剥离** | 自动剥离 EXIF 隐私元数据 |
+| **路径安全限制** | 严格禁止路径遍历（`..`），非法路径返回 400 |
 
 ---
 
-## 错误处理速查
+## 错误代码与 Agent 决策建议
 
-Agent 收到错误响应时的处理建议：
-
-| HTTP 状态码 | 含义 | Agent 处理方式 |
-|-------------|------|---------------|
-| `400` | 文件缺失 / 扩展名不支持 / 内容与扩展名不符 | 检查文件与扩展名，勿重试原请求 |
-| `401` | Token 无效或缺失 | 提示用户检查 TOKEN，勿重试 |
-| `403` | 签名无效 / 超出令牌 pathPrefix 权限 / 防盗链拦截 | 检查路径是否在令牌权限范围内 |
-| `404` | 文件不存在 | 勿重试 |
-| `413` | 文件超过 25MB | 提示用户压缩或换文件 |
-| `429` | 速率超限 | 读取 `Retry-After` 头，等待后重试 |
-| `500` | 服务端错误（如 GitHub API 失败） | 可重试 1-2 次，间隔递增 |
-| `503` | 系统熔断 | 提示服务暂不可用，勿重试 |
-
-错误响应统一格式：
-
-```json
-{ "error": "错误描述" }
-```
+| HTTP 状态码 | 典型原因 | Agent 处理建议 |
+|-------------|----------|---------------|
+| `400 Bad Request` | 缺少文件、格式不支持、内容与扩展名不符 | 检查输入文件与文件格式，不可盲目重试 |
+| `401 Unauthorized` | 缺少 Token 或 Token 无效 | 提示用户配置正确的 `TOKEN` |
+| `403 Forbidden` | 权限不足或操作路径超出 Token 的 `pathPrefix` | 检查操作路径是否在授权目录内 |
+| `404 Not Found` | 文件或资源不存在 | 确认文件路径是否准确 |
+| `413 Payload Too Large` | 文件超过 25MB 上限 | 建议压缩图片后重试 |
+| `429 Too Many Requests` | 触发速率限制 | 读取 `Retry-After` 响应头，等待相应秒数后重试 |
+| `500 Internal Error` | 上游存储或服务异常 | 采用指数退避策略重试 1-2 次 |
 
 ---
 
-## 最小可用示例
+## 最小可用自检脚本（Python）
 
-一段自检脚本，验证接入是否成功：
+```python
+import requests
 
-```bash
+BASE_URL = "https://img.yuuverne.site"
+TOKEN = "imgtok_xxxxxxxx"
+
 # 1. 健康检查
-curl -s "https://img.yuuverne.site/healthz"
+health = requests.get(f"{BASE_URL}/healthz").json()
+assert health["ok"] is True
 
-# 2. 上传测试图片（用 1x1 像素 PNG 测试）
-printf '\x89\x50\x4E\x47\x0D\x0A\x1A\x0A\x00\x00\x00\x0D\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1F\x15\xC4\x89\x00\x00\x00\x0D\x49\x44\x41\x54\x78\x9C\x62\x00\x01\x00\x00\x05\x00\x01\x0D\x0A\x2D\xB4\x00\x00\x00\x00\x49\x45\x4E\x44\xAE\x42\x60\x82' > test.png
-curl -s -X POST "https://img.yuuverne.site/admin/api/upload" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -F "file=@test.png" \
-  -F "targetDir=agent-test"
-# 预期返回 JSON，取 url 字段即上传后的图片地址
+# 2. 上传 1x1 像素测试图片
+headers = {"Authorization": f"Bearer {TOKEN}"}
+files = {"file": ("test.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82", "image/png")}
+data = {"targetDir": "agent-test"}
+
+resp = requests.post(f"{BASE_URL}/admin/api/upload", headers=headers, files=files, data=data)
+resp.raise_for_status()
+
+result = resp.json()
+print("上传成功，图片访问地址:", result["fullUrl"])
 ```
-
----
-
-## 相关文档
-
-- [接入指南总览](index.md) — 认证方式与各语言客户端
-- [Python / TypeScript / PHP 客户端封装](index.md#各语言接入)
-- [完整 API 参考](../features/api-reference.md) — 全部端点与参数

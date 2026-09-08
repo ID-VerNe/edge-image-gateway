@@ -1,6 +1,6 @@
 import { MiddlewareHandler } from 'hono';
 import { AppEnvironment } from '../types/env';
-import { getCookie, setCookie } from 'hono/cookie';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { dbService } from '../services/database';
 import { generateHMAC, timingSafeEqual } from '../utils/hmac';
 import { normalizePath } from '../utils/path';
@@ -20,15 +20,19 @@ export const checkPathPrefix = (tokenInfo: any, ...paths: (string | undefined | 
   return { ok: true };
 };
 
+// SIGN_SECRET 配置告警只打一次，避免每个请求刷屏
+let secretWarned = false;
+
 // @lat: [[adminAuth]]
 export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next) => {
   const adminEmailsStr = c.env.ADMIN_EMAILS || '';
   const adminEmails = adminEmailsStr.split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
   const secret = c.env.SIGN_SECRET;
-  
+
   const isValidSecret = secret && secret.length >= 16;
-  if (!isValidSecret) {
-    console.warn('WARNING: SIGN_SECRET is not configured properly or too short (<16 chars)');
+  if (!isValidSecret && !secretWarned) {
+    secretWarned = true;
+    console.warn('WARNING: SIGN_SECRET is not configured properly or too short (<16 chars) — session cookie auth disabled');
   }
 
   let tokenInfo: any = null;
@@ -100,6 +104,9 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     authenticatedEmail = cfAccessEmail;
 
     if (isValidSecret) {
+      // 先清除旧版 path='/' 的裸邮箱 Cookie（历史部署残留，会与新签名 Cookie
+      // 同名共存并被后写覆盖，导致回退认证解析出旧值而 401）
+      deleteCookie(c, 'admin_session', { path: '/' });
       const sig = await generateHMAC(`session:${cfAccessEmail}`, secret);
       setCookie(c, 'admin_session', `${cfAccessEmail}.${sig}`, {
         path: '/admin',

@@ -2,378 +2,208 @@
 
 ## 安全架构
 
-Edge Image Gateway 采用多层安全防护体系，覆盖访问控制、传输安全、运行时安全等多个维度。
+Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体系，覆盖流量管控、访问鉴权、数据隔离、传输加密与运行时安全等多个维度。
 
 ```
-                       请求入口
-                           │
-              ┌────────────▼────────────┐
-              │  L1: 速率限制 (IP级)     │
-              │  - 令牌桶算法            │
-              │  - 可配置阈值            │
-              └────────────┬────────────┘
-                           │
-              ┌────────────▼────────────┐
-              │  L2: 防盗链 (Referer)    │
-              │  - 白名单模式            │
-              │  - 可配置允许列表         │
-              │  - 分享链接自动跳过       │
-              └────────────┬────────────┘
-                           │
-              ┌────────────▼────────────────┐
-              │  L3: 签名认证 + 紧急熔断检查  │
-              │  - HMAC-SHA256 签名         │
-              │  - 时间戳防重放（5 分钟窗口） │
-              │  - 熔断开关 → 拒绝写操作     │
-              └────────────┬────────────────┘
-                           │
-              ┌────────────▼────────────┐
-              │  L4: 管理员认证           │
-              │  - Cloudflare Access    │
-              │  - 或 TOTP 双因素        │
-              └────────────┬────────────┘
-                           │
-              ┌────────────▼────────────┐
-              │  L5: 响应安全头          │
-              │  - 防嗅探头 (nosniff)   │
-              └─────────────────────────┘
-```
-
----
-
-## 1. 速率限制
-
-系统对每个 IP 地址实施独立的速率限制，防止滥用。
-
-**实现方式**：令牌桶算法，在 Workers 内存中维护每个 IP 的令牌计数。
-
-**配置**：
-
-```toml
-# wrangler.toml
-[vars]
-RATE_LIMIT_PER_MIN = "100"   # 每分钟每 IP 最大请求数
-```
-
-**行为**：
-- 超限后返回 `HTTP 429 Too Many Requests`
-- 响应包含 `Retry-After` 头，指示客户端何时可重试
-- 限制按 IP 独立计数，不受共享 IP 影响
-
-**设计考量**：
-- Workers 无状态，令牌桶数据存储在实例内存中，不同边缘节点独立计数
-- 这意味着在极端情况下，同一 IP 可能在不同边缘节点获得不同配额
-- 对于大多数场景，这种分布式限流已足够有效
-
----
-
-## 2. 紧急熔断
-
-紧急熔断机制提供了一键关闭所有写操作的能力，用于应对安全事件或异常流量。
-
-**触发方式**：
-
-| 方式 | 操作 | 生效速度 |
-|------|------|----------|
-| 管理面板 | 在系统设置中一键开关 | 即时（更新 KV） |
-| KV 直接操作 | `kv_config::emergency_lockdown = "true"` | 即时 |
-| 环境变量 | `EMERGENCY_LOCKDOWN = "true"` | 下次部署生效 |
-
-**熔断效果**：
-- 所有 `POST`、`PUT`、`DELETE`、`PATCH` 请求返回 `HTTP 503 Service Unavailable`
-- 读操作（`GET`、`HEAD`）不受影响
-- 解除方法：将开关设回 `"false"`
-
-**使用场景**：
-- 检测到异常的大量上传请求
-- GitHub Token 疑似泄露
-- 需要进行紧急维护
-
----
-
-## 3. 防盗链
-
-通过验证请求的 `Referer` 头来防止图片被第三方站点盗用。
-
-**配置**：
-
-```toml
-[vars]
-ALLOWED_REFERERS = "https://example.com,https://blog.example.com"
-```
-
-**规则**：
-
-| 场景 | 行为 |
-|------|------|
-| Referer 在白名单中 | 允许访问 |
-| Referer 不在白名单中 | 返回 403 Forbidden |
-| 空 Referer（直接访问） | 默认允许 |
-| 通配符匹配 | 支持 `https://*.example.com` |
-| 配置为空字符串 `""` | 仅允许空 Referer 请求 |
-| 未配置此变量 | 默认允许所有 |
-
-**分享链接绕过**：带有效 `__share_sig` 签名的请求自动跳过防盗链检查。
-
----
-
-## 4. 签名认证
-
-所有写操作（上传、删除）和分享链接支持 HMAC 签名认证。
-
-### 签名生成
-
-```typescript
-import { createHmac } from "node:crypto";
-
-function generateSignature(
-  secret: string,
-  method: string,
-  path: string,
-  timestamp: number,
-  body?: string
-): string {
-  const message = `${method}\n${path}\n${timestamp}${body ? `\n${body}` : ""}`;
-  return createHmac("sha256", secret).update(message).digest("hex");
-}
-```
-
-### 请求签名
-
-```
-POST /upload
-X-Signature: <hex-encoded-hmac>
-X-Timestamp: 1717200000
-```
-
-### 验证规则
-
-1. 验证 `X-Timestamp` 与当前时间的差距不超过 300 秒（5 分钟容忍窗口）
-2. 使用 `SIGN_SECRET` 和请求参数重新计算签名
-3. 比较计算签名与请求签名的十六进制字符串是否相同（使用恒定时间比较，防止时序攻击）
-4. 验证通过后，将签名参数从请求中移除，继续处理
-
-### 分享链接签名
-
-```
-GET /share/images/photo.jpg?expires=1717200000
-```
-
-签名在 URL 中：重定向到 `/images/photo.jpg?__share_sig=xxx&__share_exp=1717200000`
-
----
-
-## 5. 管理员认证
-
-管理面板采用双认证方案：
-
-### Cloudflare Access (Zero Trust)
-
-- 用户访问 `/admin` 时重定向到 Cloudflare Access 登录页面
-- 登录成功后 Cloudflare 添加 `Cf-Access-Authenticated-User-Email` 请求头
-- Worker 验证该邮箱是否在 `ADMIN_EMAILS` 白名单中
-- 额外的签名验证确保 Access Token 未被篡改
-
-### TOTP 双因素认证
-
-- 适用于无需配置 Zero Trust 的场景
-- 基于时间的一次性密码（RFC 6238）
-- 密钥通过 `ADMIN_TOTP_SECRET` Secret 设置
-- 用户通过 Authenticator App 获取 6 位验证码
-- 每个验证码有效期 30 秒，3 次失败后延迟 1 秒
-
----
-
-## 6. 响应安全
-
-### 响应头清洗
-
-系统自动从上游 GitHub API 响应中移除以下敏感头：
-
-- `x-github-*`（请求 ID、认证信息等）
-- `x-ratelimit-*`（速率限制详情）
-- `set-cookie`（如有）
-- `access-control-allow-origin`（如有）
-
-### 安全响应头
-
-对所有响应添加以下安全头：
-
-```
-Content-Security-Policy: default-src 'self'; ...
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: no-referrer-when-downgrade
+                        请求接入
+                            │
+               ┌────────────▼────────────┐
+               │  L1: 智能限流与 404 封禁  │
+               │  - 双桶隔离 (admin/pub) │
+               │  - 404 探测自动封禁 (5m) │
+               └────────────┬────────────┘
+                            │
+               ┌────────────▼────────────┐
+               │  L2: 防盗链防护 (Referer)│
+               │  - 白名单匹配与通配符   │
+               │  - 签名分享自动跳过     │
+               └────────────┬────────────┘
+                            │
+               ┌────────────▼────────────────┐
+               │  L3: 签名认证与紧急熔断      │
+               │  - HMAC-SHA256 防重放验证   │
+               │  - 熔断开关 → 拦截写操作     │
+               └────────────┬────────────────┘
+                            │
+               ┌────────────▼────────────┐
+               │  L4: 管理端多因素认证    │
+               │  - Cloudflare Access    │
+               │  - 或 TOTP 双因素认证   │
+               └────────────┬────────────┘
+                            │
+               ┌────────────▼────────────┐
+               │  L5: 精细化安全响应头   │
+               │  - 分流 CSP 策略        │
+               │  - SVG 脚本彻底免疫     │
+               │  - HSTS & nosniff       │
+               └─────────────────────────┘
 ```
 
 ---
 
-## 7. GitHub Token 安全
+## 1. 智能速率限制与 404 IP 封禁
 
-- GitHub Token 通过环境变量 Secret 设置，不在代码中硬编码
-- Token 需要最小的必要权限（Contents 读+写，指定仓库）
-- 支持使用 Fine-grained Token，将权限限定到具体仓库
-- 建议定期轮换 Token（每 90 天）
+在 [src/middleware/rateLimit.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/rateLimit.ts) 中实现多维防护：
 
-### Token 泄露响应流程
+### 双桶配额隔离
 
-1. **检测** — 通过审计日志或 GitHub 告警发现异常 API 调用
-2. **熔断** — 开启紧急熔断，阻止进一步写入
-3. **撤销** — 在 GitHub Settings 中立即撤销泄露的 Token
-4. **轮换** — 生成新 Token，通过 `wrangler secret put` 更新
-5. **审计** — 检查审计日志，确认是否有未授权的数据访问
-6. **恢复** — 确认安全后解除熔断
+系统将请求划分为两大类桶，防止管理端操作与公共图片请求互相挤占：
+
+- **管理端桶 (`admin`)**：用于 `/admin/*` 路径及管理 API，受 `ADMIN_RATE_LIMIT_PER_MIN`（默认 `120` 次/分钟）限制。
+- **公共服务桶 (`pub`)**：用于常规图片展示与静态资源，受 `RATE_LIMIT_PER_MIN`（默认 `600` 次/分钟）限制。
+- 超限返回 `HTTP 429 Too Many Requests` 并携带 `Retry-After: 60`。
+
+### 404 扫描攻击自动封禁
+
+为抵御路径遍历与文件探测攻击：
+
+- 系统实时统计单 IP 每分钟产生的 404 响应数量。
+- 当单 IP 在 1 分钟内触发 **超过 20 次 404** 时，判定为恶意探测，自动触发 **5 分钟全局封禁**。
+- 封禁检查优先查询本地内存，若绑定 KV 则同步写入 `ban::<ip>` 跨 Worker isolate 生效，直接返回 `403 Forbidden: Temporarily banned.`。
+- **安全保护**：`/admin` 路径的 404 响应不计入惩罚，防止管理员正常操作或误触路径导致自封。
 
 ---
 
-## 8. 审计日志
+## 2. 防盗链与临时分享签名
 
-所有敏感操作都记录到 D1 审计日志（audit_logs 表），不可篡改。
+在 [src/middleware/referer.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/referer.ts) 中实现：
 
-**记录的操作**：
+- **白名单机制**：通过 `ALLOWED_REFERERS` 配置允许引用的来源域名（支持通配符如 `https://*.example.com`）。
+- **直接访问控制**：配置为空字符串时，仅允许无 Referer 的直接请求（如 App 或命令行）；默认允许空 Referer。
+- **安全跳过机制**：带有合法未过期 `__share_sig` 分享签名的请求，自动豁免 Referer 检查，便于在受限外部平台分享受控图片。
 
-| 操作类型 | 记录内容 |
-|----------|----------|
-| 文件上传 | 文件路径、大小、目标仓库 |
-| 文件删除 | 文件路径、仓库、SHA、操作人 |
-| 目录删除 | 路径、仓库、文件数量 |
-| 仓库变更 | 创建、更新、删除仓库的详细信息 |
-| 配置变更 | 熔断开关、速率限制等变更 |
-| 管理员登录 | 登录时间、认证方式 |
+---
 
-**日志格式**：
+## 3. 请求签名认证与紧急熔断
 
-```json
-{
-  "timestamp": "2025-06-01T12:00:00.000Z",
-  "action": "file_delete",
-  "actor": "admin@example.com",
-  "details": {
-    "path": "/images/photo.jpg",
-    "repo": "main",
-    "sha": "abc123"
-  },
-  "ip": "203.0.113.1",
-  "userAgent": "Mozilla/5.0..."
-}
+在 [src/middleware/signature.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/signature.ts) 中实现：
+
+### 紧急熔断机制 (Emergency Lockdown)
+
+- **一键止血**：当检测到攻击、Token 泄露或异常写流量时，通过管理面板或将 `EMERGENCY_LOCKDOWN` 设为 `true` 开启熔断。
+- **拦截范围**：立即拒绝所有 `POST`、`PUT`、`DELETE`、`PATCH` 写操作与后台迁移任务（返回 `503 Service Unavailable`），读请求不受影响。
+
+### HMAC-SHA256 签名机制
+
+所有敏感写操作（上传、删除）与分享链接支持基于密钥 `SIGN_SECRET` 的 HMAC-SHA256 签名校验：
+
+- **时间戳防重放**：强制检查 `X-Timestamp` 或 `expires` 参数，只允许 5 分钟时间窗口内的请求。
+- **恒定时间比较**：签名比对使用恒定时间比对算法（Constant-time comparison），防止时序攻击（Timing Attack）。
+
+---
+
+## 4. 管理员认证体系
+
+在 [src/middleware/adminAuth.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/adminAuth.ts) 中支持两套认证方案：
+
+### 方案 A：Cloudflare Access (Zero Trust)（推荐）
+
+- 生产环境建议通过 Cloudflare Zero Trust 保护 `/admin` 路径。
+- Worker 校验 Cloudflare 注入的 `Cf-Access-Authenticated-User-Email` 头，并严格匹配 `ADMIN_EMAILS` 白名单。
+- 校验 JWT 签名与有效性，确保请求未经伪造。
+
+### 方案 B：内置 TOTP 双因素认证
+
+- 针对未部署 Zero Trust 的场景，基于 RFC 6238 标准提供 6 位动态验证码校验。
+- 密钥由 `ADMIN_TOTP_SECRET` Secret 保管，支持 Google Authenticator、1Password 等工具扫码绑定。
+- 实施失败延迟策略防爆破。
+
+---
+
+## 5. 精细化响应安全头与 CSP 策略
+
+在 [src/index.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/index.ts) 中，根据响应的 `Content-Type` 与请求路径实施分流策略：
+
+```
+                              响应内容类型判断
+                                     │
+         ┌───────────────────────────┼───────────────────────────┐
+         ▼                           ▼                           ▼
+   /admin 的 HTML              常规门户 HTML               SVG 矢量图片
+         │                           │                           │
+  [放宽 CSP]                  [严格 CSP]                  [完全禁用脚本]
+  - unsafe-inline 脚本/样式   - 仅 self 脚本              - default-src 'none'
+  - Google Fonts / CF 埋点    - 禁止 unsafe-inline 脚本   - style-src 'unsafe-inline'
+  - X-Frame-Options: DENY     - X-Frame-Options: DENY     - 杜绝 SVG XSS 载荷
 ```
 
-**保留策略**：审计日志持久化存储在 D1 中，可通过管理面板查看和导出。当前未设置自动过期，建议定期归档清理旧日志。
+### 具体策略配置
+
+1. **管理端 HTML (`/admin/*`)**：
+   ```http
+   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'
+   X-Frame-Options: DENY
+   ```
+2. **门户首页 HTML**：
+   ```http
+   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; base-uri 'self'
+   X-Frame-Options: DENY
+   ```
+3. **SVG 矢量图片 (`image/svg+xml`)**：
+   ```http
+   Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+   ```
+   > **优势**：彻底杜绝攻击者上传包含 `<script>` 的恶意 SVG 文件实施存储型 XSS，同时保留浏览器原生渲染与内联样式展示，无需降级为附件下载。
+4. **点击劫持防护**：`X-Frame-Options: DENY` 仅作用于 HTML 页面，图片与媒体响应不包含此头，避免破坏正常网页通过 `<iframe>` 或 `<object>` 嵌入图片的场景。
+5. **基础传输安全**：
+   ```http
+   Strict-Transport-Security: max-age=31536000; includeSubDomains
+   X-Content-Type-Options: nosniff
+   Referrer-Policy: strict-origin-when-cross-origin
+   Permissions-Policy: camera=(), microphone=(), geolocation=()
+   ```
 
 ---
 
-## 9. 最佳实践
+## 6. Telegram 安全告警与节流机制
 
-### 日常运维
+在 [src/utils/notifications.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) 中实现：
 
-- 保持依赖更新，及时修复已知漏洞
-- 定期审查 WAF 规则和 IP 白名单
-- 关注 Cloudflare 安全公告和 GitHub 安全通告
-- 使用强密码管理器管理所有密钥
-- 为 GitHub 账号启用双因素认证
-
-### 安全加固
-
-- 生产环境始终启用 `ENABLE_SIGNATURE=true`
-- 配置 `ALLOWED_REFERERS` 为精确域名列表
-- 使用 Cloudflare Access 而非 TOTP 作为管理认证（安全性更高）
-- GitHub Token 使用 Fine-grained 权限，仅限必要仓库
-- 定期审查审计日志，关注异常操作模式
-
-### 应急响应
-
-详细应急响应流程见 [事故手册](runbook.md)。以下为快速参考：
-
-1. 发现异常 → 立即开启紧急熔断
-2. 审查审计日志，确定影响范围
-3. 轮换泄露的密钥
-4. 分析根因，修复漏洞
-5. 确认安全后解除熔断
-6. 撰写事后报告，改进安全措施
+- **4 小时窗口节流 (`alertThrottled`)**：系统将告警时间戳写入本地内存与 KV，确保同类型的安全事件（如图片缩放鉴权失败、后端宕机、网络故障等）在 4 小时内只向 Telegram Bot 发送一次告警，避免在流量高峰或持续故障时产生告警风暴。
+- **异步非阻塞**：通过 `ctx.waitUntil` 异步发送告警，不增加用户请求的响应时延。
 
 ---
 
-## 10. 安全 FAQ
+## 7. 密钥安全与轮换矩阵
 
-**Q: 是否支持 IP 白名单？**
-A: 原生不支持，但可通过 Cloudflare WAF 规则在域名级别实现 IP 白名单。
+所有密钥必须通过 `pnpm exec wrangler secret put` 写入 Cloudflare 密钥库：
 
-**Q: 上传的文件是否会被扫描？**
-A: 系统不包含病毒扫描功能。建议在客户端上传前进行文件检查，或使用 Cloudflare WAF 的托管规则。
-
-**Q: 分享链接是否安全？**
-A: 分享链接使用 HMAC-SHA256 签名，包含过期时间。签名验证使用恒定时间比较，防止时序攻击。但分享链接本身不加密，任何人拿到链接均可访问。
-
-**Q: 如何防止 GitHub Token 在日志中泄露？**
-A: Token 通过 Cloudflare Secrets 管理，Worker 运行时的环境变量不会出现在用户可见的日志中。同时系统自动清洗上游 GitHub API 响应中的敏感头。
-
----
-
-## 11. 安全配置清单
-
-### 初次部署
-
-- [ ] GitHub Token 使用 Fine-grained 权限，仅限必要仓库
-- [ ] `SIGN_SECRET` 使用强随机字符串（至少 32 字节），建议使用 `openssl rand -hex 32` 生成
-- [ ] 已配置防盗链白名单 `ALLOWED_REFERERS`
-- [ ] 生产环境已启用签名认证 `ENABLE_SIGNATURE=true`
-- [ ] 已配置合理的速率限制 `RATE_LIMIT_PER_MIN`
-- [ ] 管理面板已启用认证（Cloudflare Access 或 TOTP）
-- [ ] 自定义域名已启用 HTTPS（Cloudflare 代理模式）
-- [ ] 删除了代码中的任何测试密钥或凭证
-- [ ] `.dev.vars` 和 `.env` 文件已加入 `.gitignore`
-- [ ] 已确认 `ENVIRONMENT=production` 以隐藏错误堆栈
-
-### 持续运维
-
-| 任务 | 频率 | 说明 |
-|------|------|------|
-| 轮换 GitHub Token | 每 90 天 | 在 GitHub Settings 中重新生成 |
-| 轮换 SIGN_SECRET | 每 180 天 | 更新后需重新生成所有分享链接 |
-| 审查审计日志 | 每周 | 关注异常操作和未授权访问 |
-| 审查管理面板登录记录 | 每周 | 确认无不认识的 IP 登录 |
-| 更新依赖 | 每月 | `pnpm update` 更新 wrangler、hono 等 |
-| 监控 API 用量 | 持续 | 避免 GitHub API 超限 |
-| 审查 WAF 规则 | 每季度 | 更新 IP 白名单和速率限制规则 |
-
-### 密钥管理
-
-| 密钥 | 存储位置 | 轮换影响 |
-|------|----------|----------|
-| `GITHUB_TOKEN` | Cloudflare Secret | 需更新所有仓库的 Token 引用 |
-| `SIGN_SECRET` | Cloudflare Secret | 所有分享链接和签名 URL 失效 |
-| `ADMIN_TOTP_SECRET` | Cloudflare Secret | 需重新配置 Authenticator App |
-| `CF_API_TOKEN` | Cloudflare Secret | 缓存清除功能暂时不可用 |
-| `TELEGRAM_BOT_TOKEN` | Cloudflare Secret | 告警通知暂时不可用 |
+| 密钥名称 | 用途 | 泄漏影响 | 轮换周期建议 |
+|---|---|---|---|
+| `GITHUB_TOKEN` | GitHub API 读写凭证 | 存储仓库可能被读取或修改 | 90 天 |
+| `SIGN_SECRET` | HMAC 签名密钥 | 上传签名被伪造，分享链接可被未授权生成 | 180 天 |
+| `RESIZE_API_KEY` | 图片缩放服务通信密钥 | 缩放服务端被未授权调用 | 180 天 |
+| `GOOGLE_DRIVE_CLIENT_SECRET` | Google Drive OAuth 密钥 | Google Drive 文件被未授权访问 | 180 天 |
+| `GOOGLE_DRIVE_REFRESH_TOKEN` | Google Drive 长期刷新令牌 | Google Drive 授权被劫持 | 90 天 |
+| `ADMIN_TOTP_SECRET` | 管理面板 TOTP 种子密钥 | 管理端双因素认证被绕过 | 每年或管理员变更时 |
+| `CF_API_TOKEN` | Cloudflare API (Purge Cache) | 攻击者可频繁清空边缘缓存 | 180 天 |
+| `TELEGRAM_BOT_TOKEN` | Telegram Bot 凭证 | 告警信息可能被窃听或伪造 | 180 天 |
 
 ---
 
-## 12. 安全架构决策记录 (ADR)
+## 8. 不可篡改审计日志
 
-### ADR-001: 选择 HMAC-SHA256 而非 JWT
+所有敏感管理操作均通过 [src/routes/admin/api/audit.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/api/audit.ts) 持久化至 D1 数据库 `audit_logs` 表：
 
-- **决策**: 使用 HMAC-SHA256 签名而非 JWT
-- **理由**: 
-  - 签名参数直接附加在 URL 上，无需额外的 Header 或 Cookie
-  - 签名生成和验证逻辑简单，减少依赖
-  - 过期时间由 `exp` 参数显式控制
-- **影响**: 签名不包含用户身份信息，仅用于防篡改和过期控制
+- **记录事件**：文件删除、目录批量清理、仓库/提供商增删改、Token 生成与撤销、动态配置变更、管理面板登录。
+- **记录元数据**：操作时间戳、操作员邮箱、客户端 IP、操作类型（Action）、详情 JSON。
 
-### ADR-002: D1 主存储 + KV 有限缓存
+---
 
-- **决策**: D1 作为唯一主存储，KV 仅用于速率限制、通知节流和 GitHub API 监控
-- **理由**:
-  - D1 提供强一致性事务，避免 KV 最终一致性问题
-  - 移除 KV 数据存储后，系统复杂度大幅降低
-  - 仅保留 KV 的不可变用途（限流计数器、节流标记、监控指标）
-  - 文件元数据、仓库配置、认证令牌、审计日志全部集中到 D1
-- **影响**: 需要确保 D1 的查询性能满足请求时延要求
+## 9. 架构决策记录 (ADR)
 
-### ADR-003: 紧急熔断通过 KV 动态配置
+### ADR-001: 采用 HMAC-SHA256 替代 JWT
+- **决策**：使用 HMAC-SHA256 对 URL 参数与写请求计算数字签名。
+- **理由**：算法简单、执行速度极快、占用边缘 CPU 极低，且签名参数可直接通过 query 携带，完美兼容图片临时分享。
 
-- **决策**: 紧急熔断开关通过 KV 而非仅环境变量控制
-- **理由**:
-  - KV 修改即时生效，无需重新部署
-  - 管理面板可以一键开关
-  - 环境变量作为兜底，KV 不可用时仍可生效
-- **影响**: 需要检查两个来源（KV 和环境变量），优先级为 KV > 环境变量
+### ADR-002: D1 作为唯一主数据源，KV 弃用元数据存储
+- **决策**：D1 数据库作为核心元数据（仓库、提供商、路径映射、审计日志）的单一真实源，`REPO_REGISTRY` KV 绑定弃用。
+- **理由**：D1 提供标准 SQL 与强一致性事务，彻底消除 KV 最终一致性带来的元数据不一致问题。
+
+### ADR-003: 404 IP 自动封禁与双桶限流
+- **决策**：区分 `admin` 与 `pub` 限流桶，并在检测到 1 分钟内 20 次 404 探测时实施 5 分钟 IP 自动封禁。
+- **理由**：有效防御扫描器与目录爆破工具，同时避免管理员后台批量操作误伤。
+
+### ADR-004: CSP 按内容分流与 SVG 脚本防御
+- **决策**：对 HTML（管理页 vs 门户）与 SVG 实施差异化 CSP，SVG 设置 `default-src 'none'`。
+- **理由**：彻底防御 SVG 存储型 XSS，同时保证浏览器直接浏览体验，并对管理面板提供必要的内联执行能力。

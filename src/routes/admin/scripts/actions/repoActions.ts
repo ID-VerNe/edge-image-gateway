@@ -49,11 +49,12 @@ export const REPO_ACTIONS = `
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ repo: repoId })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to switch write target');
       await loadRepos(data);
       await loadFiles('');
       showToast('Write target switched to ' + repoId);
-    } catch(e) { alert('Failed to switch write target'); }
+    } catch(e) { alert(e.message); }
     hideLoader();
   }
 
@@ -130,9 +131,13 @@ export const REPO_ACTIONS = `
   async function purgeCache() {
     if(!confirm('Purge all edge cache?')) return;
     showLoader('Purging...');
-    await fetch('/admin/api/cache/purge', { method: 'POST' });
+    try {
+      const res = await fetch('/admin/api/cache/purge', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Purge failed');
+      showToast(data.message || 'Cache purge requested');
+    } catch(e) { alert('Cache purge failed: ' + e.message); }
     hideLoader();
-    showToast('Cache purge requested');
   }
 
   async function syncRepo(rawId) {
@@ -147,19 +152,6 @@ export const REPO_ACTIONS = `
       await loadRepos(data);
       await loadStats();
       showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`);
-    } catch(e) { alert(e.message); }
-    hideLoader();
-  }
-
-  async function startBackfill() {
-    if(!confirm('Start backfilling data from KV to D1? This may take some time.')) return;
-    showLoader('Migrating data to D1...');
-    try {
-      const res = await fetch('/admin/api/backfill/start', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Backfill failed');
-
-      alert('Migration complete!\\nRepos: ' + data.results.repos + '\\nPaths: ' + data.results.paths + '\\nTokens: ' + data.results.tokens);
     } catch(e) { alert(e.message); }
     hideLoader();
   }

@@ -21,22 +21,6 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
     return await next();
   }
 
-  // 1.5. Whitelist Internal Loopback (Image Resizing)
-  // This allows the Worker to fetch itself for resizing purposes.
-  // The __sig must be valid for the path with expiry.
-  const isInternal = reqUrl.searchParams.get('__internal_loopback') === 'true';
-  const internalSig = reqUrl.searchParams.get('__sig');
-  const internalExp = reqUrl.searchParams.get('__exp');
-  if (isInternal && internalSig && internalExp) {
-    const expTs = parseInt(internalExp, 10);
-    if (!isNaN(expTs) && Date.now() / 1000 < expTs) {
-      const expectedInternalSig = await generateHMAC(`${path}:${internalExp}`, c.env.SIGN_SECRET);
-      if (timingSafeEqual(internalSig, expectedInternalSig)) {
-        return await next();
-      }
-    }
-  }
-
   // 2. Emergency Lockdown Switch
   const isLockdown = c.env.EMERGENCY_LOCKDOWN === 'true';
   if (isLockdown) {

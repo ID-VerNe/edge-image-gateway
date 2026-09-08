@@ -89,12 +89,13 @@ describe('signatureGuard', () => {
     expect(result.type).toBe('next');
   });
 
-  it('带合法 __internal_loopback 签名 → 跳过中间件', async () => {
+  it('__internal_loopback 参数已废弃 → 即使带合法内部签名也不再绕过（死代码已删除）', async () => {
     const path = '/image.jpg';
     const internalSig = await generateHMAC(path, SECRET);
     const c = createMockContext(path, { __internal_loopback: 'true', __sig: internalSig });
     const result = await signatureGuard(c, next) as any;
-    expect(result.type).toBe('next');
+    // ENABLE_SIGNATURE=true 时无有效 exp/sig → 必须走正常签名校验并拒绝
+    expect(result.status).toBe(403);
   });
 
   it('伪造 __internal_loopback 签名 → 不应被跳过', async () => {
