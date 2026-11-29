@@ -2,7 +2,7 @@
 
 ## 现象
 
-14 个被 Git 跟踪的 Markdown 文件里，**143 处**链接使用 `file:///c:/Users/VerNe/Downloads/Documents/image-proxy/...`：
+14 个被 Git 跟踪的 Markdown 文件里，**141 处**链接使用 `file:///c:/Users/VerNe/Downloads/Documents/image-proxy/...`：
 
 | 文件 | 处数 |
 |------|------|
@@ -31,11 +31,11 @@
 
 ## 归类
 
-按链接目标的性质分三类（合计 143）：
+按链接目标的性质分三类（合计 141）：
 
 | 类别 | 处数 | 处理 |
 |------|------|------|
-| 目标是被跟踪的文件或目录 | 130 | 换成从当前 md 所在目录出发的相对路径（`docs/index.md` → `../USAGE.md`、`docs/deployment/configuration.md` → `../../wrangler.toml.example`） |
+| 目标是被跟踪的文件或目录 | 128 | 换成从当前 md 所在目录出发的相对路径（`docs/index.md` → `../USAGE.md`、`docs/deployment/configuration.md` → `../../wrangler.toml.example`） |
 | 目标是 `wrangler.toml`（被 `.gitignore` 排除） | 5 | 摘掉链接、保留代码格式：`wrangler.toml`。该文件在 GitHub 上不存在，链过去必然 404；同段落已有指向 `wrangler.toml.example` 的有效链接 |
 | 目标文件根本不存在 | 8 | 摘掉链接、保留代码格式。`src/providers/googledrive/GoogleDriveProvider.ts` 与 `src/providers/memory/MemoryProvider.ts` 从未实现，属**独立问题**（删文档还是补实现另议），本 issue 只保证链接不再骗人 |
 
@@ -70,7 +70,7 @@
 
 ## 验证
 
-1. `pnpm check:docs` —— 修复前 144 problems（143 绝对路径 + 1 既有死链），修复后 **0**。
+1. `pnpm check:docs` —— 修复前 142 problems（141 绝对路径 + 1 既有死链），修复后 **0 problems / 240 links / 30 files**。
 2. 抽查各层目录的相对路径深度：根目录（`README.md` → `src/...`）、一层（`docs/index.md` → `../USAGE.md`）、两层（`docs/deployment/configuration.md` → `../../wrangler.toml.example`）。
 3. 反向验证脚本不是恒绿：手动造一条绝对路径 + 一条指向不存在文件的相对链接，确认 exit 1 并报出两条。
 4. `pnpm typecheck && pnpm test` 仍 52 通过。
