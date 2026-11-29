@@ -99,7 +99,12 @@ async function ensureWebpDecInit(): Promise<void> {
     webpModulePromise = initEmscriptenModule(
       webpDecFactory as (opts: Record<string, unknown>) => unknown,
       WEBP_DEC_WASM as unknown as WebAssembly.Module,
-    );
+    ).catch((e: any) => {
+      // Don't cache a rejected promise: one transient init failure would
+      // otherwise poison every later request in this isolate.
+      webpModulePromise = null;
+      throw e;
+    });
   }
   await webpModulePromise;
 }

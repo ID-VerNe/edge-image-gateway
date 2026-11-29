@@ -122,6 +122,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   const quality = reqUrl.searchParams.get('q');
   const fit = reqUrl.searchParams.get('fit') as any;
   const isResizing = !!(width || height || quality || fit);
+  // 带变换参数但格式本身不可缩放（gif/svg/avif）：原图直出，给 1 天中等缓存
+  const resizeSkipped = isImage && isResizing && !isResizable;
 
   const cacheUrlStr = buildCacheUrl(reqUrl);
   const cacheKey = new Request(cacheUrlStr, { method: 'GET' });
@@ -165,8 +167,10 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // 降级响应只回源不进缓存，避免 immutable 长缓存把原图固化
     let resizeFallback: 'auth' | 'backend' | 'network' | null = null;
     // 输入格式不被后端支持（415）或超出解码上限（413）：同样回原图，但与故障
-    // 不同——重试结果永远一样，所以给长缓存并允许写边缘/R2，避免每次回源重算。
+    // 不同——重试结果永远一样，所以给 1 天缓存（不写 R2）避免每次回源重算。
     let resizeUnsupported = false;
+    // service binding 分支已经把源图读进内存，回原图时可直接复用，省一次 GitHub egress
+    let originBytesCache: Uint8Array | null = null;
     const ghPath = path.replace(/^\/+/, '');
 
     if (isImage && isResizing && isResizable) {
@@ -220,6 +224,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
           } else {
             // Service Binding 分支：需要完整 body（服务绑定 fetch 的流式 body 支持不稳定）
             const originBytes = new Uint8Array(await originResp.arrayBuffer());
+            originBytesCache = originBytes;
             finalResponse = await c.env.IMAGE_RESIZE_WORKER.fetch(resizeUrl.toString(), {
               method: 'POST',
               headers: {
@@ -235,16 +240,21 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
           if (!finalResponse.ok) {
             const backend = usePhpBackend ? 'php' : 'worker';
             const isAuthErr = finalResponse.status === 401 || finalResponse.status === 403;
-            // 413/415 = 该输入格式后端解不了（如超出 WebP 解码上限的图）。
-            // 结果确定，重试无意义：回原图 + 长缓存，且不告警。
-            const isUnsupported = finalResponse.status === 413 || finalResponse.status === 415;
+            // 413/415 只有在 worker 后端才是"输入本身解不了"（格式不支持 / 超解码上限）。
+            // PHP 后端此时只会收到 jpg/png：415 更可能是 GD/代理异常，413 更可能是宿主机
+            // nginx 的 client_max_body_size —— 两者都是故障，必须保留 60s + 告警。
+            const isUnsupported =
+              !usePhpBackend && (finalResponse.status === 413 || finalResponse.status === 415);
             logger.warn('resize_worker_failed', {
               path, status: finalResponse.status, backend,
             });
 
             if (isUnsupported) {
               resizeUnsupported = true;
-              finalResponse = await refetchOrigin();
+              // 源图已在内存时直接复用，避免为大图再回源拉一遍
+              finalResponse = originBytesCache
+                ? new Response(originBytesCache, { status: 200, headers: originResp.headers })
+                : await refetchOrigin();
             } else {
               // 401/403 = RESIZE_API_KEY 未配/错配（配置错误），其余视为后端故障。
               // 降级回原图是静默的（图能看但体积/格式退化），不发告警几乎无法察觉，
@@ -299,10 +309,15 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       responseHeaders.set('Cache-Control', 'public, max-age=60');
       responseHeaders.set('X-Resize-Fallback', resizeFallback);
     } else if (resizeUnsupported) {
-      // 格式/尺寸超出后端能力：结果确定，给 1 天长缓存（可进边缘与 R2），
-      // 既不反复回源重算，也能在能力升级后自愈
+      // 格式/尺寸超出后端能力：结果确定，给 1 天缓存（可进边缘）避免反复回源重算。
+      // 注意不能写 R2：R2 变体是 immutable + 7 天，且命中时不看 cachedAt 直接续期，
+      // 会把原图长期固化在缩略图 key 上，后续能力升级也无法自愈。
       responseHeaders.set('Cache-Control', 'public, max-age=86400');
       responseHeaders.set('X-Resize-Fallback', 'unsupported');
+    } else if (resizeSkipped) {
+      // gif/svg/avif 等不可缩放格式：同样只给 1 天，避免未来支持后仍被 immutable 钉住
+      responseHeaders.set('Cache-Control', 'public, max-age=86400');
+      responseHeaders.set('X-Resize-Skipped', 'unsupported-input');
     } else {
       responseHeaders.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, immutable`);
     }
@@ -331,12 +346,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     responseHeaders.set('X-Content-Type-Options', 'nosniff');
     responseHeaders.set(
       'X-Cache',
-      resizeFallback ? 'FALLBACK' : resizeUnsupported ? 'UNSUPPORTED' : 'MISS',
+      resizeFallback ? 'FALLBACK' : resizeUnsupported ? 'UNSUPPORTED' : resizeSkipped ? 'SKIP' : 'MISS',
     );
-    if (isImage && isResizing && !isResizable) {
-      // gif / svg / avif 等非缩放格式：原图直出，长缓存由下方 immutable 分支负责
-      responseHeaders.set('X-Resize-Skipped', 'unsupported-input');
-    }
 
     // SVG 不再强制 attachment 下载（脚本执行已由全局中间件的 SVG 专用 CSP 阻断，
     // Content-Disposition 会破坏浏览器直接打开 SVG 与 iframe/object 嵌入场景）
@@ -346,8 +357,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       const buffer = await finalResponse.arrayBuffer();
       responseBody = buffer;
 
-      // 降级响应不写 R2：key 修复后下一个请求即可重新走缩放链路
-      if (!resizeFallback) {
+      // 降级 / 不支持 / 跳过缩放 都不写 R2：R2 变体是 immutable + 7 天且不自动过期，
+      // 一旦写入原图就会长期占用缩略图 key，能力升级后也无法自愈
+      if (!resizeFallback && !resizeUnsupported && !resizeSkipped) {
         c.executionCtx.waitUntil((async () => {
           try {
             await r2Cache.put(c.env, r2Key, buffer, detectedMime);
@@ -367,8 +379,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     if (!resizeFallback) {
       c.executionCtx.waitUntil(cache.put(cacheKey, outputResponse.clone()));
       const hasTransformParams = TRANSFORM_PARAMS.some(k => reqUrl.searchParams.get(k) !== null);
-      // 未真正生成变体（格式/尺寸超出能力）时不登记，避免后台把原图当成缩略图
-      if (hasTransformParams && !resizeUnsupported) {
+      // 变体 URL 必须登记：边缘条目只能靠 D1 的 variant_url 精确删除，
+      // 不登记会让 unsupported/原图直出的条目在重传后陈旧最长 24h
+      if (hasTransformParams) {
         c.executionCtx.waitUntil(recordCacheVariant(ghPath, cacheUrlStr, c.env));
       }
     }

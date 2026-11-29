@@ -36,9 +36,10 @@ const UNSHARP_MAX_PX = 8_000_000;
 
 /**
  * WebP input ceiling. libwebp decodes into its own heap and then copies the
- * RGBA frame out, so peak ≈ 2×width×height×4. Measured on the workerd-style
- * module: 8MP → ~68MB, 12MP → ~104MB, 24MP → OOM. 8MP keeps resize + encode
- * inside the 128MB limit.
+ * RGBA frame out, so peak ≈ 2×width×height×4, and the heap never shrinks back.
+ * Measured on the same wasm module: 8MP → dec 351ms / heap 46MB / RGBA 30MB
+ * (peak ≈77MB); 12MP → dec 534ms / heap 60MB / RGBA 46MB (peak ≈106MB);
+ * 24MP → heap 113MB + RGBA 92MB (OOM). 8MP keeps resize + encode inside 128MB.
  */
 const MAX_WEBP_INPUT_PIXELS = 8_000_000;
 
@@ -100,12 +101,15 @@ app.post('/resize', async (c) => {
       decoded = await decodeWebpImage(bytes);
     }
     else throw new ResizeValidationError('unsupported input format', 415);
+
+    // Dims are only known after decode; keep the bound check inside this
+    // try/catch so an oversized JPEG/PNG returns 413 instead of an uncaught
+    // ResizeValidationError surfacing as 500.
+    assertInputWithinBounds(decoded.width, decoded.height);
   } catch (e: any) {
     const status = e instanceof ResizeValidationError ? e.status : 422;
     return jsonError(c, e?.message || 'decode failed', status);
   }
-
-  assertInputWithinBounds(decoded.width, decoded.height);
 
   // 3. Compute target dims
   const fit: FitMode = (req.fit as FitMode) || 'cover';
