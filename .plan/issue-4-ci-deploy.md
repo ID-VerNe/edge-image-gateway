@@ -68,7 +68,7 @@ workflow 关键步骤：
 |--------|------|
 | `CLOUDFLARE_API_TOKEN` | 当前为空 |
 | `CLOUDFLARE_ACCOUNT_ID` | 当前为空 |
-| `RESIZE_API_KEY` | 当前为空；真实值在 `php/resize.php` 里那段共享密钥（也可从旧 worker 的 secret 里取），**不是**仓库工作区那份 `wrangler.toml`（它现在已是模板副本，只有占位符） |
+| `RESIZE_API_KEY` | 当前为空；真实值在 `workers/image-resize-worker/php/resize.php` 里那段共享密钥（也可从旧 worker 的 secret 里取），**不是**仓库工作区那份 `wrangler.toml`（它现在已是模板副本，只有占位符） |
 
 在此之前 master 的 Deploy job 会显示「skipped」并给出缺项清单，配好后自动恢复；也可以手动 `workflow_dispatch` 立刻触发一次，不必等下次 push。
 
