@@ -101,39 +101,103 @@ curl -X POST https://你的域名/admin/api/upload \
 
 ## 图片实时缩放与处理
 
-Edge Image Gateway 采用先进的双引擎缩放架构：
-1. **独立缩放 Worker（[`IMAGE_RESIZE_WORKER`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts)）**：通过 Service Binding 调用独立部署的纯 JS 缩放 Worker，高效处理常规尺寸图片。
-2. **PHP 流式代理后端（`RESIZE_PHP_URL`）**：针对 20MB~50MB 的超大原始图，网关支持使用半双工流式转发（`duplex: 'half'`）至外部 PHP 缩放后端，彻底突破 Workers 10ms CPU 时间与 128MB 内存限制。
+网关内置两套零依赖缩放后端，按 **URL 扩展名**与**是否配置 PHP 后端**自动分流：
+
+| 扩展名 | 实际后端 | 说明 |
+|--------|----------|------|
+| `.webp` | `IMAGE_RESIZE_WORKER`（Service Binding） | PHP/GD 侧不具备 WebP 解码能力，WebP 强制走 Workers WASM 管线 |
+| `.jpg` / `.jpeg` / `.png` | `RESIZE_PHP_URL`（若已配置），否则 `IMAGE_RESIZE_WORKER` | 配置了 PHP 后端时，JPEG/PNG 优先走 PHP |
+
+> 分流看的是**扩展名**，不是文件真实内容。把 WebP 存成 `.jpg` 会被送去 PHP，PHP 解码失败后走 `backend` 降级并告警；反之把 JPEG 存成 `.webp` 会在 worker 侧 415。上传时网关会校验「扩展名与魔数是否一致」，正常通过上传接口的图片不会错位。
+
+两套后端对参数的解释一致，差异只在默认质量与 `q` 越界处理（见下表）。
 
 ### 支持的处理参数
 
 | 参数 | 类型 | 说明 | 示例 |
 |------|------|------|------|
-| `w` | 整数 | 目标宽度（像素） | `?w=400` |
-| `h` | 整数 | 目标高度（像素） | `?h=300` |
-| `fit` | 字符串 | 缩放模式：`cover`、`contain`、`scale-down`、`crop`、`pad` | `?fit=cover` |
-| `format` | 字符串 | 输出格式：`webp`、`avif`、`jpeg`、`png` | `?format=webp` |
-| `q` | 整数 | 图片质量（1~100） | `?q=80` |
+| `w` | 整数 | 目标宽度（px），1–8000 | `?w=400` |
+| `h` | 整数 | 目标高度（px），1–8000 | `?h=300` |
+| `fit` | 字符串 | `cover`（默认）、`contain`、`inside`、`fill` | `?w=400&h=300&fit=contain` |
+| `q` | 整数 | WebP 质量 1–100；worker 默认 **75**，PHP 默认 **80**。越界时 PHP 会 clamp 到 1–100，worker 不 clamp | `?w=400&q=80` |
+
+约束与易错点：
+
+- **必须至少给 `w` 或 `h`**，且取值需在 1–8000。只给 `q`/`fit`、给 `w=0`、或超过 8000，后端会返回 422；网关把它归入 `X-Resize-Fallback: backend`（60s 缓存 + 4h 节流告警），**不是静默回原图**——看到这类告警先检查调用方拼的参数。
+- **缩放成功时输出恒为 WebP**，不存在 `format` 参数。传 `format=webp` 之类不会报错，但会被忽略，也不参与缓存键。
+- 除 `w`/`h`/`q`/`fit` 与访问控制参数（`sig`、`exp`）外，其余参数一律忽略，同样不进缓存键——同一张图带不同 `format=` 会命中同一份缓存。
+- 缩放变体的缓存键只由 `w` / `h` / `q` / `fit` 组成。
+
+### fit 语义
+
+| 取值 | 行为 | 是否裁剪 |
+|------|------|----------|
+| `cover` | 等比放大/缩小到**覆盖** `w×h` 框 | 否，输出尺寸可能大于 `w×h` |
+| `contain` | 等比缩放到**装进** `w×h` 框 | 否 |
+| `inside` | 与 `contain` 完全等价 | 否 |
+| `fill` | 直接拉伸到 `w×h`，忽略原始比例 | 否（会变形） |
+
+> `cover` 这个名字容易误解：本实现只做等比缩放、**不做裁剪**。需要严格 `w×h` 且可接受变形用 `fill`；需要严格 `w×h` 且等比裁切，请在客户端裁剪或在展示层用 CSS `object-fit: cover`。
+>
+> 另外，**没有"只缩不放"的限制**：`w`/`h` 大于原图时会等比放大。`srcset` 里不要声明超过原图宽度的候选项。
+
+### 输入格式支持矩阵
+
+| 格式 | 能否缩放 | 上限 | 备注 |
+|------|----------|------|------|
+| JPEG / PNG | ✅ | 24MP 且单边 ≤8000px | MP = 百万像素（24MP ≈ 2400 万像素） |
+| WebP | ✅ | **8MP** 且单边 ≤8000px | 上限更低是因为 libwebp 解码峰值约为 RGBA 的 2 倍；动态 WebP 只取**首帧**；alpha 保留 |
+| GIF / SVG / AVIF | ❌ | — | 带变换参数时原图直出，`X-Resize-Skipped: unsupported-input`，缓存 1 天 |
+
+超出上限不会 500：WebP 在解码前先从文件头读出尺寸、超限直接返回 413；JPEG/PNG 在解码完成后校验尺寸，同样返回 413。网关拿到 413 后按"这个输入后端处理不了"降级（见下一节 `unsupported`）。极端大的 JPEG 可能在解码阶段就被 128MB 内存上限打断，此时表现为 422 或 `network` 降级而非 413。
+
+> 细节：JPEG/PNG 超 24MP 时，若该请求走的是 PHP 后端，PHP 的 413 会被判为**后端故障**（60s + 告警），因为对 PHP 链路来说 413 也可能来自宿主机上传限制；只有 worker 返回的 413/415 才按 `unsupported` 处理。
 
 ### 缩放请求示例
 
 ```text
-https://你的域名/photos/example-a1b2c3.jpg?w=800&h=600&fit=cover&format=webp&q=85
+https://你的域名/photos/example-a1b2c3.jpg?w=800&q=85
+https://你的域名/photos/example-a1b2c3.png?w=400&h=300&fit=contain
+```
+
+响应式 `srcset` 用法：
+
+```html
+<img
+  src="https://你的域名/photos/example.jpg?w=1200"
+  srcset="https://你的域名/photos/example.jpg?w=480 480w,
+          https://你的域名/photos/example.jpg?w=960 960w,
+          https://你的域名/photos/example.jpg?w=1440 1440w"
+  sizes="(max-width: 600px) 480px, 960px"
+  alt="示例">
 ```
 
 ---
 
 ## 缩放降级与监控告警
 
-网关具备高可用的弹性容灾与自愈能力：
+缩放失败不会 500、也不会裂图：网关一律回退到源存储的原图。按失败原因分四类，缓存策略与告警行为不同。
 
-### 1. 原图无缝降级（Fallback）
-若缩放后端因网络抖动、鉴权配置错误或服务未就绪而失败，网关将**自动流式重新拉取源存储的原图返回给客户端**，保证页面不出现裂图。
-- 响应头中携带标识：`X-Resize-Fallback: auth|backend|network`
-- 响应头中缓存标记：`X-Cache: FALLBACK`
-- 采用短缓存 TTL：`Cache-Control: public, max-age=60`（**且绝对不写入 R2 变体缓存**，防止在后端恢复后被长缓存固化原图）
+### 响应头与缓存策略
 
-### 2. 跨 Isolate 节流告警（[`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts)）
+| 场景 | 响应头 | `Cache-Control` | 写 R2 | 告警 |
+|------|--------|-----------------|-------|------|
+| 缩放成功 | `X-Cache: MISS`（首次）/ `HIT`（边缘）/ `R2-HIT`（R2 变体） | `public, max-age=<CACHE_TTL_SECONDS>, s-maxage=<同左>, immutable`（默认 604800） | ✅ | — |
+| 后端鉴权失败 | `X-Resize-Fallback: auth`、`X-Cache: FALLBACK` | `public, max-age=60` | ❌ | ✅ 4h 节流 |
+| 后端故障 / 网络异常 | `X-Resize-Fallback: backend` / `network`、`X-Cache: FALLBACK` | `public, max-age=60` | ❌ | ✅ 4h 节流 |
+| 输入超出后端能力（worker 的 413/415） | `X-Resize-Fallback: unsupported`、`X-Cache: UNSUPPORTED` | `public, max-age=86400` | ❌ | ❌ |
+| 格式本身不可缩放（gif/svg/avif 带参数） | `X-Resize-Skipped: unsupported-input`、`X-Cache: SKIP` | `public, max-age=86400` | ❌ | ❌ |
+
+> `X-Cache: UNSUPPORTED` / `SKIP` 只出现在**未命中**的那一次。响应进了边缘缓存后，再次访问会显示 `X-Cache: HIT`，但 `X-Resize-Fallback: unsupported` 或 `X-Resize-Skipped` 仍会保留，据此仍可判断"这是原图而不是缩略图"。
+
+设计要点：
+
+- **故障类降级只给 60 秒**：后端恢复后下一个请求立刻重试，避免把临时故障钉成 7 天静态原图。
+- **不支持类只给 1 天**：结果是确定的（这张图在这个尺寸下就是缩不了），重试无意义，但也不写成 `immutable`，以便重新上传或后端能力升级后自愈。
+- **降级 / 不支持 / 跳过都不写 R2**：R2 变体是 `immutable` + 7 天且不自动过期，写入会把原图长期钉在缩略图 key 上。
+- 只有 `auth` / `backend` / `network` 触发告警；`unsupported` 与 `skipped` 属预期行为，不打扰运维。
+
+### 跨 Isolate 节流告警（[`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts)）
 当触发降级或 5xx 错误时，网关通过 KV 与内存混合去重机制向管理员 Telegram 频道发送告警（默认 4 小时内同一类错误仅告警一次，避免告警风暴）。
 
 ---
@@ -356,7 +420,9 @@ async function uploadImage(filePath: string, domain: string, token: string) {
 ## 常见问题
 
 **Q: 为什么缩放请求返回了未缩放的原图？**  
-A: 当缩放后端不可用、网络超时或密钥未配置时，网关会执行弹性降级策略，返回原图并附带 `X-Resize-Fallback` 响应头与 60s 短缓存。请检查 `IMAGE_RESIZE_WORKER` 绑定或 `RESIZE_PHP_URL` / `RESIZE_API_KEY` 配置。
+A: 先看响应头区分两类原因：
+- `X-Resize-Fallback: auth | backend | network` + `X-Cache: FALLBACK`（60s）：后端不可用、网络超时或密钥未配置。检查 `IMAGE_RESIZE_WORKER` 绑定、`RESIZE_PHP_URL` / `RESIZE_API_KEY` 配置。
+- `X-Resize-Fallback: unsupported`（1 天）或 `X-Resize-Skipped: unsupported-input`：输入超出后端能力（如 >8MP 的 WebP、gif/svg/avif）。这类不是故障，重试无意义，见上文「输入格式支持矩阵」。
 
 **Q: 上传图片后 EXIF 信息丢失了？**  
 A: 这是网关的安全特性。所有上传的 JPEG 和 PNG 图片都会自动经过纯 JS 模块 [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 进行隐私脱敏，剥离 GPS 和设备参数。

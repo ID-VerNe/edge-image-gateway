@@ -58,8 +58,8 @@
 | **可插拔存储** | 多 Provider 架构 | 支持 [`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)、[`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts) (OAuth2)、[`MemoryProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/memory/MemoryProvider.ts)，可扩展 S3 |
 | **存储调度** | [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) | 统一提供者注册中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
 | **权威存储** | D1 唯一主数据库 | 使用 Cloudflare D1 (SQLite) 存储所有仓库、提供者、路径映射、令牌、配置与审计日志，**KV 不再承载业务元数据** |
-| **图片缩放** | 弹性双引擎 Resizing | 优先使用 `IMAGE_RESIZE_WORKER` (Service Binding) 或 `RESIZE_PHP_URL` (PHP 半双工流式处理大图)，绕过 Workers CPU 与内存限制 |
-| **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network`，短 60s 缓存防固化），并通过 [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) 发送 Telegram 节流告警 |
+| **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。两套后端均不依赖付费 Image Resizing |
+| **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network\|unsupported`，故障类 60s 短缓存防固化），并通过 [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) 发送 Telegram 节流告警 |
 | **隐私安全** | 纯 JS 元数据剥离 | [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 在边缘无依赖剥离 JPEG APPn (APP1-APP15) 及 PNG 辅助元数据 Chunks |
 | **访问控制** | 多层防御 | Referer 防盗链、HMAC 签名认证、IP 令牌桶限流与 404 惩罚封禁、紧急熔断开关 |
 | **访问控制** | 细粒度 API 令牌 | 支持创建指定权限（读/写/删）、路径前缀限制及有效期的 API 访问令牌 |
