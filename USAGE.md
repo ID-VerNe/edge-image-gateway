@@ -122,7 +122,7 @@ curl -X POST https://你的域名/admin/api/upload \
 约束与易错点：
 
 - **必须至少给 `w` 或 `h`**。只给 `q` 或 `fit` 会被后端以 422 拒绝，随后按降级逻辑返回原图（见下一节）。
-- **输出恒为 WebP**，不存在 `format` 参数。传 `format=webp` 之类不会报错，但会被忽略，也不参与缓存键。
+- **缩放成功时输出恒为 WebP**，不存在 `format` 参数。传 `format=webp` 之类不会报错，但会被忽略，也不参与缓存键。
 - 未列出的参数一律忽略，同样不进缓存键——同一张图带不同 `format=` 会命中同一份缓存。
 - 缩放变体的缓存键只由 `w` / `h` / `q` / `fit` 组成。
 
@@ -145,7 +145,7 @@ curl -X POST https://你的域名/admin/api/upload \
 | WebP | ✅ | **8MP** 且单边 ≤8000px | 上限更低是因为 libwebp 解码峰值约为 RGBA 的 2 倍；动态 WebP 只取**首帧**；alpha 保留 |
 | GIF / SVG / AVIF | ❌ | — | 带变换参数时原图直出，`X-Resize-Skipped: unsupported-input`，缓存 1 天 |
 
-超出上限不会 500：worker 会先从文件头读出尺寸，超限直接返回 413，由网关按"这个输入后端处理不了"降级（见下一节 `unsupported`）。
+超出上限不会 500：WebP 在解码前先从文件头读出尺寸、超限直接返回 413；JPEG/PNG 在解码完成后校验尺寸，同样返回 413。网关拿到 413 后按"这个输入后端处理不了"降级（见下一节 `unsupported`）。
 
 > 细节：JPEG/PNG 超 24MP 时，若该请求走的是 PHP 后端，PHP 的 413 会被判为**后端故障**（60s + 告警），因为对 PHP 链路来说 413 也可能来自宿主机上传限制；只有 worker 返回的 413/415 才按 `unsupported` 处理。
 
