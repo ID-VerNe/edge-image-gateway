@@ -23,9 +23,9 @@
 | 痛点 | 传统方案 | Edge Image Gateway |
 |------|----------|-------------------|
 | **存储成本** | 云对象存储按月付费，外网流量费用高昂 | 支持 GitHub 私有仓库、Google Drive、S3 等多后端存储，低成本甚至零额外存储开销 |
-| **存储扩展** | 厂商锁定，多存储迁移困难 | 可插拔架构（[`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts)），统一读写接口与跨存储热迁移 |
-| **图片处理** | 依赖高昂的云厂商付费处理服务，或受限于 Workers 10ms CPU 限制 | 独立 [`IMAGE_RESIZE_WORKER`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts) Service Binding + `RESIZE_PHP_URL` PHP 流式代理，配合原图降级与节流告警 |
-| **隐私脱敏** | 原始 EXIF、地理位置信息随图泄露 | 纯 JS 零依赖元数据剥离（[`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts)），毫秒级移除 JPEG APPn / PNG 敏感 Chunks |
+| **存储扩展** | 厂商锁定，多存储迁移困难 | 可插拔架构（[`ProviderRegistry`](src/providers/registry.ts)），统一读写接口与跨存储热迁移 |
+| **图片处理** | 依赖高昂的云厂商付费处理服务，或受限于 Workers 10ms CPU 限制 | 独立 [`IMAGE_RESIZE_WORKER`](src/routes/image.ts) Service Binding + `RESIZE_PHP_URL` PHP 流式代理，配合原图降级与节流告警 |
+| **隐私脱敏** | 原始 EXIF、地理位置信息随图泄露 | 纯 JS 零依赖元数据剥离（[`stripMetadata`](src/utils/imageProcessor.ts)），毫秒级移除 JPEG APPn / PNG 敏感 Chunks |
 | **访问速度** | 单地域服务器，跨区域高延迟 | Cloudflare 全球边缘网络就近响应 + L1 Edge / L2 R2 / L3 Browser 多级缓存联动 |
 | **安全防护** | 需额外配置 WAF、鉴权服务、防盗链 | 内置多层防护：令牌桶限流与 404 封禁、Referer 防盗链、HMAC 签名、一键熔断 |
 | **元数据一致性** | KV 最终一致性与写限额难以支撑复杂状态 | **D1 作为唯一主数据库**，KV 严格退居为限流、告警节流与 GitHub 配额辅助 |
@@ -55,12 +55,12 @@
 
 | 类别 | 特性 | 说明 |
 |------|------|------|
-| **可插拔存储** | 多 Provider 架构 | 支持 [`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)、[`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts) (OAuth2)、[`MemoryProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/memory/MemoryProvider.ts)，可扩展 S3 |
-| **存储调度** | [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) | 统一提供者注册中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
+| **可插拔存储** | 多 Provider 架构 | 支持 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` (OAuth2)、`MemoryProvider`，可扩展 S3 |
+| **存储调度** | [`ProviderRegistry`](src/providers/registry.ts) | 统一提供者注册中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
 | **权威存储** | D1 唯一主数据库 | 使用 Cloudflare D1 (SQLite) 存储所有仓库、提供者、路径映射、令牌、配置与审计日志，**KV 不再承载业务元数据** |
 | **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。两套后端均不依赖付费 Image Resizing |
-| **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network\|unsupported`，故障类 60s 短缓存防固化），并通过 [`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) 发送 Telegram 节流告警 |
-| **隐私安全** | 纯 JS 元数据剥离 | [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 在边缘无依赖剥离 JPEG APPn (APP1-APP15) 及 PNG 辅助元数据 Chunks |
+| **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network\|unsupported`，故障类 60s 短缓存防固化），并通过 [`alertThrottled`](src/utils/notifications.ts) 发送 Telegram 节流告警 |
+| **隐私安全** | 纯 JS 元数据剥离 | [`stripMetadata`](src/utils/imageProcessor.ts) 在边缘无依赖剥离 JPEG APPn (APP1-APP15) 及 PNG 辅助元数据 Chunks |
 | **访问控制** | 多层防御 | Referer 防盗链、HMAC 签名认证、IP 令牌桶限流与 404 惩罚封禁、紧急熔断开关 |
 | **访问控制** | 细粒度 API 令牌 | 支持创建指定权限（读/写/删）、路径前缀限制及有效期的 API 访问令牌 |
 | **管理面板** | Web SPA 管理后台 | 内置管理后台，支持文件树浏览、图片上传、批量管理、跨存储迁移、Token 管理与审计日志 |
@@ -113,7 +113,7 @@
 └─────────────────────┘   └───────────────────────┘   └───────────────────────┘
 ```
 
-详细架构说明见 [docs/architecture/overview.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/architecture/overview.md)（系统全景图）和 [docs/architecture/details.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/architecture/details.md)（模块实现细节）。
+详细架构说明见 [docs/architecture/overview.md](docs/architecture/overview.md)（系统全景图）和 [docs/architecture/details.md](docs/architecture/details.md)（模块实现细节）。
 
 ---
 
@@ -169,7 +169,7 @@ pnpm dev
 pnpm exec wrangler deploy --env production
 ```
 
-详细部署指南见 [docs/deployment/deployment.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/deployment/deployment.md)。
+详细部署指南见 [docs/deployment/deployment.md](docs/deployment/deployment.md)。
 
 ---
 
@@ -244,13 +244,13 @@ edge-image-gateway/
 | `RATE_LIMIT_PER_MIN`| 否 | 明文 Vars | 公共接口每分钟每 IP 最大请求数，默认 `600` |
 | `ALLOWED_REFERERS` | 否 | 明文 Vars | 防盗链 Referer 允许域名列表（逗号分隔） |
 
-完整配置说明详见 [docs/deployment/configuration.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/deployment/configuration.md)。
+完整配置说明详见 [docs/deployment/configuration.md](docs/deployment/configuration.md)。
 
 ---
 
 ## API 总览
 
-详细 API 说明文档见 [docs/features/api-reference.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/features/api-reference.md)。
+详细 API 说明文档见 [docs/features/api-reference.md](docs/features/api-reference.md)。
 
 ---
 
@@ -264,7 +264,7 @@ edge-image-gateway/
 - **审计追溯**：完整记录所有文件变更、配置调整等管理操作
 - **缓存控制**：全局或按路径清除 Cloudflare 边缘缓存与 R2 变体
 
-详细说明见 [docs/features/admin-panel.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/features/admin-panel.md)。
+详细说明见 [docs/features/admin-panel.md](docs/features/admin-panel.md)。
 
 ---
 
@@ -322,8 +322,8 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 | [Cloudflare KV](https://developers.cloudflare.com/kv/) | 键值存储：**仅用于 IP 封禁与告警节流** |
 | [Hono](https://hono.dev/) | 高性能轻量级 Web 框架 |
 | [TypeScript](https://www.typescriptlang.org/) | 严谨的类型系统与类型安全保证 |
-| [Service Binding / PHP Resizer](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts) | 独立缩放 Worker 与 PHP 流式大图缩放集群 |
-| [Pure-JS Image Processor](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) | 边缘纯 JS 零依赖 JPEG/PNG EXIF 与元数据剥离 |
+| [Service Binding / PHP Resizer](src/routes/image.ts) | 独立缩放 Worker 与 PHP 流式大图缩放集群 |
+| [Pure-JS Image Processor](src/utils/imageProcessor.ts) | 边缘纯 JS 零依赖 JPEG/PNG EXIF 与元数据剥离 |
 | [Zod](https://zod.dev/) | 环境变量运行时校验与配置防呆 |
 | [Vitest](https://vitest.dev/) | 自动化测试框架 |
 | [pnpm](https://pnpm.io/) | 快速、节省磁盘空间的包管理器 |
@@ -334,19 +334,19 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 
 | 文档 | 说明 |
 |------|------|
-| [文档导航](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/index.md) | 全站文档索引与快速导航 |
-| [使用指南](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/USAGE.md) | 基础使用、图片处理参数、签名生成、PicGo/Typora 接入 |
-| [架构总览](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/architecture/overview.md) | 系统全景图、可插拔 Provider 架构、双引擎缩放、请求生命周期 |
-| [架构详解](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/architecture/details.md) | 模块设计细节、D1 表结构、KV 限定用途、降级处理与数据流 |
-| [管理面板](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/features/admin-panel.md) | 管理后台功能操作与认证说明 |
-| [配置说明](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/deployment/configuration.md) | 完整环境变量与资源绑定参考 |
-| [部署指南](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/deployment/deployment.md) | 从零初始化 D1 并部署到生产环境 |
-| [API 参考](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/features/api-reference.md) | 核心图片接口与管理员 REST API 详解 |
-| [安全指南](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/security/security.md) | 深度防御体系、防盗链与鉴权细节 |
-| [多仓库管理](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/features/multi-repo.md) | 存储源水平扩展、容量分配与跨库迁移 |
-| [开发指南](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/development/development.md) | 本地开发、测试运行与代码贡献 |
-| [接入指南](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/integration/index.md) | Python / TypeScript / PHP 客户端集成 |
-| [事故手册](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/security/runbook.md) | 故障排查、应急响应与运维 Runbook |
+| [文档导航](docs/index.md) | 全站文档索引与快速导航 |
+| [使用指南](USAGE.md) | 基础使用、图片处理参数、签名生成、PicGo/Typora 接入 |
+| [架构总览](docs/architecture/overview.md) | 系统全景图、可插拔 Provider 架构、双引擎缩放、请求生命周期 |
+| [架构详解](docs/architecture/details.md) | 模块设计细节、D1 表结构、KV 限定用途、降级处理与数据流 |
+| [管理面板](docs/features/admin-panel.md) | 管理后台功能操作与认证说明 |
+| [配置说明](docs/deployment/configuration.md) | 完整环境变量与资源绑定参考 |
+| [部署指南](docs/deployment/deployment.md) | 从零初始化 D1 并部署到生产环境 |
+| [API 参考](docs/features/api-reference.md) | 核心图片接口与管理员 REST API 详解 |
+| [安全指南](docs/security/security.md) | 深度防御体系、防盗链与鉴权细节 |
+| [多仓库管理](docs/features/multi-repo.md) | 存储源水平扩展、容量分配与跨库迁移 |
+| [开发指南](docs/development/development.md) | 本地开发、测试运行与代码贡献 |
+| [接入指南](docs/integration/index.md) | Python / TypeScript / PHP 客户端集成 |
+| [事故手册](docs/security/runbook.md) | 故障排查、应急响应与运维 Runbook |
 
 ---
 
@@ -355,13 +355,13 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 <details>
 <summary><strong>支持哪些存储后端？</strong></summary>
 
-原生支持 GitHub 私有仓库（[`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)）、Google Drive（[`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts)），并提供内存存储（[`MemoryProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/memory/MemoryProvider.ts)）与 S3 扩展接口，由 [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) 统一调度。
+原生支持 GitHub 私有仓库（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)）、Google Drive（`GoogleDriveProvider`），并提供内存存储（`MemoryProvider`）与 S3 扩展接口，由 [`ProviderRegistry`](src/providers/registry.ts) 统一调度。
 </details>
 
 <details>
 <summary><strong>图片缩放是否需要开通 Cloudflare 昂贵的 Image Resizing 订阅？</strong></summary>
 
-**不需要。** 项目采用了独立的纯 JS 缩放 Worker（[`IMAGE_RESIZE_WORKER`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts)）或外部 PHP 流式代理后端（`RESIZE_PHP_URL`），彻底摆脱了 Cloudflare 官方付费 Image Resizing 的依赖。若缩放服务发生故障，系统会自动优雅降级为原图输出并发送节流告警。
+**不需要。** 项目采用了独立的纯 JS 缩放 Worker（[`IMAGE_RESIZE_WORKER`](src/routes/image.ts)）或外部 PHP 流式代理后端（`RESIZE_PHP_URL`），彻底摆脱了 Cloudflare 官方付费 Image Resizing 的依赖。若缩放服务发生故障，系统会自动优雅降级为原图输出并发送节流告警。
 </details>
 
 <details>
@@ -373,7 +373,7 @@ D1 提供标准的 SQL 事务支持与高一致性，完全满足多仓库元数
 <details>
 <summary><strong>图片上传时如何保护隐私？</strong></summary>
 
-系统在图片上传时会自动通过纯 JS 模块 [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 对 JPEG 和 PNG 图片进行元数据清洗，剥离包含地理位置、拍摄器材参数在内的 EXIF / APPn 段以及 PNG 文本注释块。
+系统在图片上传时会自动通过纯 JS 模块 [`stripMetadata`](src/utils/imageProcessor.ts) 对 JPEG 和 PNG 图片进行元数据清洗，剥离包含地理位置、拍摄器材参数在内的 EXIF / APPn 段以及 PNG 文本注释块。
 </details>
 
 ---
@@ -389,4 +389,4 @@ D1 提供标准的 SQL 事务支持与高一致性，完全满足多仓库元数
 
 ## License
 
-[MIT](LICENSE)
+MIT（见 `package.json` 的 `license` 字段；仓库暂未包含独立的 LICENSE 正文文件）

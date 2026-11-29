@@ -46,6 +46,11 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # 文档链接必须能在 GitHub 上解析：拦住 file:///c:/... 之类的本机绝对路径，
+      # 以及指向被 .gitignore 排除文件的相对链接（本地存在、仓库里没有）
+      - name: Docs links
+        run: pnpm check:docs
+
       - name: Test
         run: pnpm test
 

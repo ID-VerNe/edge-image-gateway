@@ -65,28 +65,28 @@ graph TD
 
 除 `/healthz` 健康检查端点外，每个 HTTP 请求依次穿过以下全局中间件：
 
-1. **Rate Limiter（令牌桶速率限制与 404 惩罚封禁）**（[`src/middleware/rateLimit.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/rateLimit.ts)）
+1. **Rate Limiter（令牌桶速率限制与 404 惩罚封禁）**（[`src/middleware/rateLimit.ts`](../../src/middleware/rateLimit.ts)）
    - 内存（快速路径）+ KV（全局持久化）双层限流机制。
    - 区分公共图片流量与管理接口流量（独立配额，避免管理员被误杀）。
    - **404 惩罚机制**：当同一 IP 触发过多 404 时，自动在 KV 中写入 `ban::{ip}` 进行 5 分钟全局封禁。
 
-2. **Referer Guard（防盗链）**（[`src/middleware/referer.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/referer.ts)）
+2. **Referer Guard（防盗链）**（[`src/middleware/referer.ts`](../../src/middleware/referer.ts)）
    - 校验请求的 `Referer` / `Origin` 是否匹配 `ALLOWED_REFERERS` 白名单。
    - 智能结合 `Sec-Fetch-Dest: image` 放行浏览器直接打开的正常请求，阻断自动化爬虫盗链。
    - 携带有效 HMAC 签名的请求或临时分享链接自动放行。
 
-3. **Signature Guard（签名校验与紧急熔断）**（[`src/middleware/signature.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/signature.ts)）
+3. **Signature Guard（签名校验与紧急熔断）**（[`src/middleware/signature.ts`](../../src/middleware/signature.ts)）
    - **紧急熔断**：当 `EMERGENCY_LOCKDOWN=true` 开启时，拒绝所有未携带合法签名的写请求与敏感请求。
    - **分级路径防御**：针对 `/private/`、`/draft/`、`/raw/` 等敏感前缀强制校验 `sig=HMAC-SHA256(path|exp)`。
 
-4. **Admin Auth（管理面板鉴权）**（[`src/middleware/adminAuth.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/adminAuth.ts)）
+4. **Admin Auth（管理面板鉴权）**（[`src/middleware/adminAuth.ts`](../../src/middleware/adminAuth.ts)）
    - 针对 `/admin` 路径支持 Bearer API Token（由 D1 `auth_tokens` 校验）、Cloudflare Access (`Cf-Access-Authenticated-User-Email`) 及 Session Cookie。
 
 ---
 
 ### 3.2 可插拔路由调度与寻址
 
-路由调度由 [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) 统一管理：
+路由调度由 [`ProviderRegistry`](../../src/providers/registry.ts) 统一管理：
 
 ```mermaid
 flowchart TD
@@ -114,7 +114,7 @@ flowchart TD
 
 ### 3.3 图片缩放处理与弹性降级链路
 
-网关彻底废弃了已淘汰的 `cf.image` 本地回环方案，重构为**独立双引擎处理 + 原图无缝降级 + 节流告警**体系（[`src/routes/image.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts)）：
+网关彻底废弃了已淘汰的 `cf.image` 本地回环方案，重构为**独立双引擎处理 + 原图无缝降级 + 节流告警**体系（[`src/routes/image.ts`](../../src/routes/image.ts)）：
 
 ```mermaid
 sequenceDiagram
@@ -166,7 +166,7 @@ sequenceDiagram
 
 ### 4.1 StorageProvider 接口体系
 
-所有存储源统一实现 [`StorageProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/types.ts) 接口：
+所有存储源统一实现 [`StorageProvider`](../../src/providers/types.ts) 接口：
 
 ```typescript
 export interface StorageProvider {
@@ -180,13 +180,13 @@ export interface StorageProvider {
 }
 ```
 
-- **[`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控，是当前唯一的存储后端。
+- **[`GitHubProvider`](../../src/providers/github/GitHubProvider.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控，是当前唯一的存储后端。
 
 ---
 
 ### 4.2 纯 JS 零依赖元数据脱敏
 
-在图片上传阶段，系统调用 [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 对图片执行纯内存字节清洗：
+在图片上传阶段，系统调用 [`stripMetadata`](../../src/utils/imageProcessor.ts) 对图片执行纯内存字节清洗：
 
 - **JPEG 脱敏**：解析 JPEG Segment 标记，安全跳过 `0xE1`~`0xEF`（`APP1`~`APP15`，包含 EXIF、XMP、IPTC、GPS 定位等信息），完整保留 `0xE0` (`JFIF`) 与扫描数据。
 - **PNG 脱敏**：解析 PNG Chunks，剥离 `tEXt`、`zTXt`、`iTXt`、`pHYs`、`tIME`、`iCCP`、`eXIf` 等注释与环境元数据。

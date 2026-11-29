@@ -141,7 +141,7 @@ edge-image-gateway/
 
 ### 2. 安全响应头分流机制 (CSP)
 
-在 [src/index.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/index.ts) 中对不同内容类型实施精细化 CSP 策略：
+在 [src/index.ts](../../src/index.ts) 中对不同内容类型实施精细化 CSP 策略：
 
 - **管理端 HTML (`/admin/*`)**：
   `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'`
@@ -157,7 +157,7 @@ edge-image-gateway/
 
 ### 3. 限流与 404 封禁算法
 
-在 [src/middleware/rateLimit.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/rateLimit.ts) 中实现：
+在 [src/middleware/rateLimit.ts](../../src/middleware/rateLimit.ts) 中实现：
 
 1. **双桶限流**：
    - 管理端流量 (`/admin/*`) 使用 `admin` 独立计数桶，阈值由 `ADMIN_RATE_LIMIT_PER_MIN`（默认 120）控制；
@@ -172,7 +172,7 @@ edge-image-gateway/
 
 ## 环境变量与类型定义
 
-核心 Bindings 声明于 [src/types/env.d.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/types/env.d.ts)：
+核心 Bindings 声明于 [src/types/env.d.ts](../../src/types/env.d.ts)：
 
 ```typescript
 export interface Bindings {
@@ -244,7 +244,7 @@ export type AppEnvironment = {
 
 ## 数据库 Schema 与迁移
 
-建表脚本位于 [scripts/schema.sql](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql)，包含 9 张核心表：
+建表脚本位于 [scripts/schema.sql](../../scripts/schema.sql)，包含 9 张核心表：
 
 1. `repos`：GitHub 仓库池管理与配额限制
 2. `paths`：URL 路径到 GitHub 仓库的热映射

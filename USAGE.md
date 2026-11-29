@@ -32,7 +32,7 @@
 | 功能模块 | 说明 |
 |----------|------|
 | **文件浏览** | 树形目录导航、列表/网格切换、实时搜索、多格式预览、批量选择 |
-| **存储管理** | 管理 [`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)、[`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts) 等存储源，监控容量与读写状态 |
+| **存储管理** | 管理 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` 等存储源，监控容量与读写状态 |
 | **跨存储迁移** | 可视化任务触发，支持从旧仓库向新仓库后台异步迁移文件并自动更新 D1 索引 |
 | **API 令牌** | 创建带权限（读/写/删）、路径前缀限制及有效期的 Bearer Token |
 | **审计日志** | 查看所有敏感操作（文件上传、删除、移动、配置变更）的详细记录 |
@@ -44,7 +44,7 @@
 
 ### 1. 纯 JS 零依赖元数据脱敏
 
-当图片上传时，网关会自动在边缘执行纯 JS 元数据清洗（[`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts)）：
+当图片上传时，网关会自动在边缘执行纯 JS 元数据清洗（[`stripMetadata`](src/utils/imageProcessor.ts)）：
 - **JPEG**: 自动识别并剥离包含拍摄器材、GPS 地理坐标等隐私信息的 `APP1`~`APP15`（EXIF）段，仅保留 `APP0` (JFIF) 和图像内容。
 - **PNG**: 自动过滤 `tEXt`、`zTXt`、`iTXt`、`pHYs`、`tIME`、`iCCP`、`eXIf` 等注释与辅助 Chunks。
 - 全程在 Workers 内存中快速完成，零外部依赖且不损失画质。
@@ -197,7 +197,7 @@ https://你的域名/photos/example-a1b2c3.png?w=400&h=300&fit=contain
 - **降级 / 不支持 / 跳过都不写 R2**：R2 变体是 `immutable` + 7 天且不自动过期，写入会把原图长期钉在缩略图 key 上。
 - 只有 `auth` / `backend` / `network` 触发告警；`unsupported` 与 `skipped` 属预期行为，不打扰运维。
 
-### 跨 Isolate 节流告警（[`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts)）
+### 跨 Isolate 节流告警（[`alertThrottled`](src/utils/notifications.ts)）
 当触发降级或 5xx 错误时，网关通过 KV 与内存混合去重机制向管理员 Telegram 频道发送告警（默认 4 小时内同一类错误仅告警一次，避免告警风暴）。
 
 ---
@@ -410,7 +410,7 @@ async function uploadImage(filePath: string, domain: string, token: string) {
 
 ## 多存储与多仓库调度
 
-网关由 [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) 统一管理各存储提供者（[`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)、[`GoogleDriveProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/googledrive/GoogleDriveProvider.ts) 等）：
+网关由 [`ProviderRegistry`](src/providers/registry.ts) 统一管理各存储提供者（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` 等）：
 - **自动分流**：写入时优先选取当前活跃且容量充裕的 Provider，当达到容量阈值时自动切换写目标。
 - **路径寻址**：D1 维护毫秒级路径索引（`paths` / `path_providers` 表），读取时自动精准定位到所在存储源。
 - **内存加速**：Provider 配置在 Worker Isolate 内存中缓存 30 秒，极大降低数据库查询开销。
@@ -425,7 +425,7 @@ A: 先看响应头区分两类原因：
 - `X-Resize-Fallback: unsupported`（1 天）或 `X-Resize-Skipped: unsupported-input`：输入超出后端能力（如 >8MP 的 WebP、gif/svg/avif）。这类不是故障，重试无意义，见上文「输入格式支持矩阵」。
 
 **Q: 上传图片后 EXIF 信息丢失了？**  
-A: 这是网关的安全特性。所有上传的 JPEG 和 PNG 图片都会自动经过纯 JS 模块 [`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 进行隐私脱敏，剥离 GPS 和设备参数。
+A: 这是网关的安全特性。所有上传的 JPEG 和 PNG 图片都会自动经过纯 JS 模块 [`stripMetadata`](src/utils/imageProcessor.ts) 进行隐私脱敏，剥离 GPS 和设备参数。
 
 **Q: 如何部署到生产环境？**  
 A: 执行标准化生产部署命令：`pnpm exec wrangler deploy --env production`。
