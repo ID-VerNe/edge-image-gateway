@@ -13,7 +13,7 @@ export interface Env {
   RESIZE_API_KEY?: string;
 }
 
-export type InputFormat = 'jpeg' | 'png';
+export type InputFormat = 'jpeg' | 'png' | 'webp';
 
 export type FitMode = 'cover' | 'contain' | 'fill' | 'inside';
 
