@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# PR 上来新推送取消旧运行；master 不取消，避免两次部署交错
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     name: Typecheck & Test
@@ -42,10 +47,49 @@ jobs:
       - name: Test
         run: pnpm test
 
-  deploy:
-    name: Deploy
+  # 部署前置检查：仓库没配齐 Secrets 时**跳过**而不是让 master 变红。
+  # 之前 Deploy 恒红的一部分原因就是密钥缺失时直接 exit 1；现在把缺失项列成告警，
+  # 配好之后下一次 master push 自动恢复部署，不需要再改 workflow。
+  preflight:
+    name: Deploy Preflight
     needs: verify
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check required secrets
+        id: check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
+        run: |
+          set -uo pipefail
+          missing=()
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID RESIZE_API_KEY; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            list=$(printf '%s, ' "${missing[@]}"); list=${list%, }
+            {
+              echo "### Deploy 已跳过"
+              echo ""
+              echo "缺少仓库 Secrets：${list}"
+              echo ""
+              echo "在 Settings → Secrets and variables → Actions 补齐后，下一次 master push 会自动部署。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Deploy skipped::missing repository secrets: ${list}"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy
+    needs: [verify, preflight]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,9 +118,11 @@ jobs:
           fi
           # 只替换赋值行，避免动到模板注释里的示例；并转义 sed 替换端的 & | \
           ESCAPED=$(printf '%s' "$RESIZE_API_KEY" | sed 's/[&|\\]/\\&/g')
-          sed -E "s|^RESIZE_API_KEY = \".*\"$|RESIZE_API_KEY = \"${ESCAPED}\"|" \
+          sed -E "s|^[[:space:]]*RESIZE_API_KEY = \".*\"[[:space:]]*\$|RESIZE_API_KEY = \"${ESCAPED}\"|" \
             wrangler.ci.toml > wrangler.toml
-          if grep -qE '^RESIZE_API_KEY = "__RESIZE_API_KEY__"' wrangler.toml; then
+          # 兜底检查不依赖行首锚点：模板只要还残留占位符就失败，
+          # 避免缩进/行尾注释漂移时 sed 与 guard 一起静默失效、占位符被部署上线。
+          if grep -q '__RESIZE_API_KEY__' wrangler.toml; then
             echo "::error::placeholder __RESIZE_API_KEY__ still present after injection"
             exit 1
           fi

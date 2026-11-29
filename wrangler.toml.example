@@ -41,10 +41,6 @@ binding = "DB"
 database_name = "YOUR_DATABASE_NAME"
 database_id = "YOUR_DATABASE_ID"
 
-[env.preview]
-name = "img-proxy-preview"
-vars = { ALLOWED_REFERERS = "preview.yourdomain.com" }
-
 [env.production]
 name = "img-proxy"
 compatibility_flags = ["nodejs_compat"]

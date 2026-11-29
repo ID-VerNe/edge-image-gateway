@@ -33,20 +33,35 @@ workflow 关键步骤：
 - run: pnpm test
 ```
 
-部署 job 额外做：
+部署前多一个 preflight job（缺 Secrets 就跳过部署，不让 master 变红），部署 job 里：
 
 ```yaml
-- name: Inject secrets
+- name: Generate wrangler.toml from template
   env:
     RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
   run: |
-    test -n "$RESIZE_API_KEY" || { echo "missing RESIZE_API_KEY secret"; exit 1; }
-    sed "s|__RESIZE_API_KEY__|$RESIZE_API_KEY|g" wrangler.ci.toml > wrangler.toml
+    set -euo pipefail
+    if [ -z "${RESIZE_API_KEY:-}" ]; then
+      echo "::error::RESIZE_API_KEY secret is not configured"; exit 1
+    fi
+    ESCAPED=$(printf '%s' "$RESIZE_API_KEY" | sed 's/[&|\\]/\\&/g')
+    sed -E "s|^[[:space:]]*RESIZE_API_KEY = \".*\"[[:space:]]*\$|RESIZE_API_KEY = \"${ESCAPED}\"|" \
+      wrangler.ci.toml > wrangler.toml
+    # 兜底不带行首锚点，模板漂移时不会静默部署占位符
+    grep -q '__RESIZE_API_KEY__' wrangler.toml && { echo "::error::placeholder remains"; exit 1; } || true
 ```
 
 ## 需要人工完成的前置（一次性）
 
-在仓库 Settings → Secrets 里新增 `RESIZE_API_KEY`（值 = 当前 `wrangler.toml` 里的那个）。已有 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 保持不变。
+在仓库 Settings → Secrets and variables → Actions 里配齐三个：
+
+| Secret | 状态 |
+|--------|------|
+| `CLOUDFLARE_API_TOKEN` | 当前为空 |
+| `CLOUDFLARE_ACCOUNT_ID` | 当前为空 |
+| `RESIZE_API_KEY` | 当前为空（值 = 本地 `wrangler.toml` 里那个） |
+
+在此之前 master 的 Deploy job 会显示「skipped」并给出缺项清单，配好后自动恢复。
 
 ## 副作用（需在 PR 说明）
 
