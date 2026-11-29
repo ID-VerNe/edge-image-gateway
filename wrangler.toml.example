@@ -1,3 +1,9 @@
+# 本地开发模板：复制为 wrangler.toml（该文件名已被 .gitignore 排除），填入自己的
+# D1 / R2 / Service Binding 与密钥后使用。
+#
+# GitHub Actions 不使用本文件，而是仓库根部的 wrangler.ci.toml（无密钥的 CI 模板，
+# 部署前由 workflow 注入 Secrets）。两个文件的结构需要保持一致。
+
 name = "edge-image-gateway"
 main = "src/index.ts"
 compatibility_date = "2024-05-31"

@@ -1,4 +1,8 @@
-name: Deploy Worker
+name: CI
+
+# PR：只做验证，不部署。原来在 PR 上跑 `deploy --env preview`，但 wrangler.toml 被
+# .gitignore 排除，checkout 后没有配置，导致每个 PR 都挂一个假红。
+# master push：验证通过后，用可提交的 wrangler.ci.toml + Secrets 注入生成配置再部署。
 
 on:
   push:
@@ -6,38 +10,78 @@ on:
       - master
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  verify:
+    name: Typecheck & Test
     runs-on: ubuntu-latest
-    name: Deploy
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Setup Node
-        uses: actions/setup-node@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: pnpm
 
-      - name: Install pnpm
-        run: npm install -g pnpm@10.27.0
-          
-      - name: Install Dependencies
-        run: pnpm install
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
-      # Uncomment below when tests are implemented
-      # - name: Run Tests
-      #   run: pnpm test
+      # vitest 的 @cloudflare/vitest-pool-workers 需要仓库根部的 wrangler 配置
+      - name: Provide wrangler config for tests
+        run: cp wrangler.ci.toml wrangler.toml
 
-      - name: Deploy to preview
-        if: github.event_name == 'pull_request'
-        uses: cloudflare/wrangler-action@v3
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+  deploy:
+    name: Deploy
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --env preview
+          version: 10.27.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # 模板里的 __RESIZE_API_KEY__ 必须被真实值替换，否则部署上去会让缩放后端 401
+      - name: Generate wrangler.toml from template
+        env:
+          RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RESIZE_API_KEY:-}" ]; then
+            echo "::error::RESIZE_API_KEY secret is not configured"
+            exit 1
+          fi
+          # 只替换赋值行，避免动到模板注释里的示例；并转义 sed 替换端的 & | \
+          ESCAPED=$(printf '%s' "$RESIZE_API_KEY" | sed 's/[&|\\]/\\&/g')
+          sed -E "s|^RESIZE_API_KEY = \".*\"$|RESIZE_API_KEY = \"${ESCAPED}\"|" \
+            wrangler.ci.toml > wrangler.toml
+          if grep -qE '^RESIZE_API_KEY = "__RESIZE_API_KEY__"' wrangler.toml; then
+            echo "::error::placeholder __RESIZE_API_KEY__ still present after injection"
+            exit 1
+          fi
 
       - name: Deploy to production
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
