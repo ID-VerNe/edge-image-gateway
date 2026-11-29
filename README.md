@@ -284,16 +284,31 @@ Edge Image Gateway 采用深度防御体系：
 | **L4** | 管理面板鉴权 | 支持 Bearer API Token / Cloudflare Access / Session Cookie |
 | **L5** | 数据脱敏与响应安全 | 纯 JS 剥离 EXIF/元数据，清洗敏感响应头并配置严格的 CSP/nosniff |
 
-详细安全设计见 [docs/security/security.md](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/security/security.md)。
+详细安全设计见 [docs/security/security.md](docs/security/security.md)。
 
 ---
 
 ## CI/CD
 
-项目内置 GitHub Actions 自动化工作流（[deploy.yml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/.github/workflows/deploy.yml)）：
+项目内置 GitHub Actions 工作流（[deploy.yml](.github/workflows/deploy.yml)），分三段 `verify` / `preflight` / `deploy`：
 
-- **推送到 `master`/`main`**：自动通过 `pnpm exec wrangler deploy --env production` 部署至生产环境
-- **Pull Request**：自动触发测试、类型检查并部署至预览环境 (`--env preview`)
+| 触发 | 行为 |
+|------|------|
+| Pull Request | 只做 `pnpm typecheck` + `pnpm test`，**不部署**（没有预览环境） |
+| push 到 `master` | 先跑同一套验证，`preflight` 检查 Secrets，通过后用 [`wrangler.ci.toml`](wrangler.ci.toml) + Secrets 注入生成 `wrangler.toml`，再 `wrangler deploy --env production` |
+| 手动 `workflow_dispatch` | 同上（配好 Secrets 后想立刻部署一次，不必造空提交） |
+
+CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
+
+| Secret | 用途 |
+|--------|------|
+| `CLOUDFLARE_API_TOKEN` | wrangler 部署凭据 |
+| `CLOUDFLARE_ACCOUNT_ID` | 目标账号 |
+| `RESIZE_API_KEY` | 注入到 `wrangler.ci.toml` 的 `RESIZE_API_KEY` 占位符 |
+
+三者缺任意一个时 Deploy job 会**跳过**并在 Actions 摘要里列出缺失项（不会让 master 变红）；补齐后下一次推送自动开始部署。
+
+> 本地开发用的 `wrangler.toml` 已被 `.gitignore` 排除，仓库里只有无密钥的 `wrangler.ci.toml` 模板。
 
 ---
 

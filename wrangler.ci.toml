@@ -1,0 +1,74 @@
+# CI 专用配置模板（可提交）。
+#
+# 用途：GitHub Actions 里 `cp wrangler.ci.toml wrangler.toml`，让 wrangler 与
+# vitest 的 cloudflare pool 都有配置可用；部署前再由 workflow 把密钥注入替换
+# 占位符。本文件**不允许**出现任何真实密钥。
+#
+# 密钥注入（见 .github/workflows/deploy.yml）：只替换 `RESIZE_API_KEY = "..."` 这一整行，
+# 模板注释里的示例不会被误改，也不会把真实密钥写进注释。
+#
+# 本地开发请用自己那份 wrangler.toml（已被 .gitignore 排除），不要改这个模板。
+
+name = "picbed-cf-github"
+main = "src/index.ts"
+compatibility_date = "2024-05-31"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "img-host"
+database_id = "bcb02006-6177-4cda-9d09-2513b3392e2b"
+
+[vars]
+ENVIRONMENT = "development"
+GITHUB_USER = "ID-VerNe"
+GITHUB_REPO = "picbed-storage"
+GITHUB_BRANCH = "main"
+APP_TITLE = "VerNe's Image Host"
+APP_DESCRIPTION = "Ready to serve images from private storage."
+EMERGENCY_LOCKDOWN = "false"
+ADMIN_EMAILS = "yuu_seeing@foxmail.com"
+ALLOWED_REFERERS = "likesyou.org,yuuverne.site,yuuverne.eu.org,text.yuuverne.site"
+CACHE_TTL_SECONDS = "604800"
+ENABLE_SIGNATURE = "true"
+RATE_LIMIT_PER_MIN = "600"
+RESIZE_PHP_URL = "https://resize-proxy.yuuverne.site/resize"
+RESIZE_API_KEY = "__RESIZE_API_KEY__"
+
+[env.production]
+name = "img-proxy"
+compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "img.yuuverne.site", custom_domain = true }]
+d1_databases = [
+  { binding = "DB", database_name = "img-host", database_id = "bcb02006-6177-4cda-9d09-2513b3392e2b" }
+]
+r2_buckets = [
+  { binding = "CACHE_BUCKET", bucket_name = "img-host-cache" }
+]
+# Service binding to the standalone image-resize-worker (pure-JS resize,
+# replaces paid Cloudflare Image Resizing which 502s when not subscribed).
+services = [
+  { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
+]
+
+# analytics_engine_datasets = [
+#   { binding = "ANALYTICS_ENGINE", dataset = "IMG_PROXY_METRICS" }
+# ]
+[env.production.vars]
+GITHUB_USER = "ID-VerNe"
+GITHUB_REPO = "picbed-storage"
+GITHUB_BRANCH = "main"
+APP_TITLE = "VerNe's Image Host"
+APP_DESCRIPTION = "Ready to serve images from private storage."
+EMERGENCY_LOCKDOWN = "false"
+ADMIN_EMAILS = "yuu_seeing@foxmail.com"
+ALLOWED_REFERERS = "likesyou.org,yuuverne.site,yuuverne.eu.org,text.yuuverne.site"
+CACHE_TTL_SECONDS = "604800"
+ENABLE_SIGNATURE = "true"
+RATE_LIMIT_PER_MIN = "600"
+RESIZE_PHP_URL = "https://resize-proxy.yuuverne.site/resize"
+RESIZE_API_KEY = "__RESIZE_API_KEY__"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
