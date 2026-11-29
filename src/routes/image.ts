@@ -112,7 +112,11 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
 
 
   const isImage = /\.(jpg|jpeg|png|webp|avif|gif|svg)$/i.test(path);
-
+  // Only these formats can actually be decoded by the resize backends.
+  // avif/gif/svg used to be sent to the backend too, which answered 415 and
+  // pushed the request into the 60s fallback path — pure waste on every hit.
+  const isResizable = /\.(jpe?g|png|webp)$/i.test(path);
+  const isWebp = /\.webp$/i.test(path);
   const width = reqUrl.searchParams.get('w');
   const height = reqUrl.searchParams.get('h');
   const quality = reqUrl.searchParams.get('q');
@@ -160,9 +164,12 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // resize 降级原因（auth=鉴权失败 / backend=后端故障 / network=网络异常）；
     // 降级响应只回源不进缓存，避免 immutable 长缓存把原图固化
     let resizeFallback: 'auth' | 'backend' | 'network' | null = null;
+    // 输入格式不被后端支持（415）或超出解码上限（413）：同样回原图，但与故障
+    // 不同——重试结果永远一样，所以给长缓存并允许写边缘/R2，避免每次回源重算。
+    let resizeUnsupported = false;
     const ghPath = path.replace(/^\/+/, '');
 
-    if (isImage && isResizing) {
+    if (isImage && isResizing && isResizable) {
       repo = await resolveForRead(ghPath, c.env, (p) => c.executionCtx.waitUntil(p));
       const originResp = await fetchFromGitHub(ghPath, repo, undefined, c.env, c.executionCtx);
 
@@ -185,10 +192,13 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
         if (fit) resizeUrl.searchParams.set('fit', fit);
 
         try {
-          if (c.env.RESIZE_PHP_URL) {
+          // PHP/GD 后端不支持 WebP 解码（415），WebP 一律走 Workers WASM 管线。
+          // 顺序：WebP → service binding；其余格式 → PHP（若配置）。
+          const usePhpBackend = !!c.env.RESIZE_PHP_URL && !isWebp;
+          if (usePhpBackend) {
             // PHP 分支：直接把源响应流式转发给缩放服务，避免大图整体读入内存
             //（24MP 原图可达 20-50MB，双份 buffer 会逼近 Workers 128MB 限制）
-            const phpUrl = new URL(c.env.RESIZE_PHP_URL);
+            const phpUrl = new URL(c.env.RESIZE_PHP_URL as string);
             if (width) phpUrl.searchParams.set('w', width);
             if (height) phpUrl.searchParams.set('h', height);
             if (quality) phpUrl.searchParams.set('q', quality);
@@ -223,31 +233,39 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
           }
 
           if (!finalResponse.ok) {
-            const backend = c.env.RESIZE_PHP_URL ? 'php' : 'worker';
+            const backend = usePhpBackend ? 'php' : 'worker';
             const isAuthErr = finalResponse.status === 401 || finalResponse.status === 403;
+            // 413/415 = 该输入格式后端解不了（如超出 WebP 解码上限的图）。
+            // 结果确定，重试无意义：回原图 + 长缓存，且不告警。
+            const isUnsupported = finalResponse.status === 413 || finalResponse.status === 415;
             logger.warn('resize_worker_failed', {
               path, status: finalResponse.status, backend,
             });
 
-            // 401/403 = RESIZE_API_KEY 未配/错配（配置错误），其余视为后端故障。
-            // 降级回原图是静默的（图能看但体积/格式退化），不发告警几乎无法察觉，
-            // 用 KV+内存节流保证同类错误只告警一次（4h 窗口）
-            const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            c.executionCtx.waitUntil(alertThrottled(
-              isAuthErr ? 'resize_auth_error' : 'resize_backend_error',
-              `⚠️ <b>Resize ${isAuthErr ? 'Auth Failed' : 'Backend Error'}</b>\n` +
-              `Backend: <code>${esc(backend)}</code>\n` +
-              `Status: <b>${finalResponse.status}</b>\n` +
-              `Path: <code>${esc(path)}</code>\n` +
-              (isAuthErr ? 'Action: check RESIZE_API_KEY secret vs resize-proxy key' : 'Action: check resize-proxy availability'),
-              c.env, 4
-            ));
+            if (isUnsupported) {
+              resizeUnsupported = true;
+              finalResponse = await refetchOrigin();
+            } else {
+              // 401/403 = RESIZE_API_KEY 未配/错配（配置错误），其余视为后端故障。
+              // 降级回原图是静默的（图能看但体积/格式退化），不发告警几乎无法察觉，
+              // 用 KV+内存节流保证同类错误只告警一次（4h 窗口）
+              const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              c.executionCtx.waitUntil(alertThrottled(
+                isAuthErr ? 'resize_auth_error' : 'resize_backend_error',
+                `⚠️ <b>Resize ${isAuthErr ? 'Auth Failed' : 'Backend Error'}</b>\n` +
+                `Backend: <code>${esc(backend)}</code>\n` +
+                `Status: <b>${finalResponse.status}</b>\n` +
+                `Path: <code>${esc(path)}</code>\n` +
+                (isAuthErr ? 'Action: check RESIZE_API_KEY secret vs resize-proxy key' : 'Action: check resize-proxy availability'),
+                c.env, 4
+              ));
 
-            resizeFallback = isAuthErr ? 'auth' : 'backend';
-            finalResponse = await refetchOrigin();
+              resizeFallback = isAuthErr ? 'auth' : 'backend';
+              finalResponse = await refetchOrigin();
+            }
           }
         } catch (e: any) {
-          const backend = c.env.RESIZE_PHP_URL ? 'php' : 'worker';
+          const backend = (c.env.RESIZE_PHP_URL && !isWebp) ? 'php' : 'worker';
           logger.error('resize_worker_error', { path, error: e.message, backend });
           c.executionCtx.waitUntil(alertThrottled(
             'resize_backend_error',
@@ -280,6 +298,11 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     if (resizeFallback) {
       responseHeaders.set('Cache-Control', 'public, max-age=60');
       responseHeaders.set('X-Resize-Fallback', resizeFallback);
+    } else if (resizeUnsupported) {
+      // 格式/尺寸超出后端能力：结果确定，给 1 天长缓存（可进边缘与 R2），
+      // 既不反复回源重算，也能在能力升级后自愈
+      responseHeaders.set('Cache-Control', 'public, max-age=86400');
+      responseHeaders.set('X-Resize-Fallback', 'unsupported');
     } else {
       responseHeaders.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, immutable`);
     }
@@ -306,7 +329,14 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       detectedMime = currentType;
     }
     responseHeaders.set('X-Content-Type-Options', 'nosniff');
-    responseHeaders.set('X-Cache', resizeFallback ? 'FALLBACK' : 'MISS');
+    responseHeaders.set(
+      'X-Cache',
+      resizeFallback ? 'FALLBACK' : resizeUnsupported ? 'UNSUPPORTED' : 'MISS',
+    );
+    if (isImage && isResizing && !isResizable) {
+      // gif / svg / avif 等非缩放格式：原图直出，长缓存由下方 immutable 分支负责
+      responseHeaders.set('X-Resize-Skipped', 'unsupported-input');
+    }
 
     // SVG 不再强制 attachment 下载（脚本执行已由全局中间件的 SVG 专用 CSP 阻断，
     // Content-Disposition 会破坏浏览器直接打开 SVG 与 iframe/object 嵌入场景）
@@ -337,7 +367,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     if (!resizeFallback) {
       c.executionCtx.waitUntil(cache.put(cacheKey, outputResponse.clone()));
       const hasTransformParams = TRANSFORM_PARAMS.some(k => reqUrl.searchParams.get(k) !== null);
-      if (hasTransformParams) {
+      // 未真正生成变体（格式/尺寸超出能力）时不登记，避免后台把原图当成缩略图
+      if (hasTransformParams && !resizeUnsupported) {
         c.executionCtx.waitUntil(recordCacheVariant(ghPath, cacheUrlStr, c.env));
       }
     }

@@ -22,9 +22,10 @@
  */
 import { Hono } from 'hono';
 import type { Env, ResizeRequest, InputFormat, FitMode, ResizeFilter } from './types';
-import { detectFormat, toBytes, computeTarget, assertInputWithinBounds, ResizeValidationError } from './utils';
+import { detectFormat, toBytes, computeTarget, assertInputWithinBounds, readWebpDimensions, ResizeValidationError } from './utils';
 import { decodeJpegImage } from './decode/jpeg';
 import { decodePngImage } from './decode/png';
+import { decodeWebpImage } from './decode/webp';
 import { resize } from './resize';
 import { encodeWebpImage } from './encode/webp';
 
@@ -32,6 +33,14 @@ const app = new Hono<{ Bindings: Env }>();
 
 /** 8 megapixels — threshold above which unsharp mask is skipped. */
 const UNSHARP_MAX_PX = 8_000_000;
+
+/**
+ * WebP input ceiling. libwebp decodes into its own heap and then copies the
+ * RGBA frame out, so peak ≈ 2×width×height×4. Measured on the workerd-style
+ * module: 8MP → ~68MB, 12MP → ~104MB, 24MP → OOM. 8MP keeps resize + encode
+ * inside the 128MB limit.
+ */
+const MAX_WEBP_INPUT_PIXELS = 8_000_000;
 
 app.get('/health', (c) => c.text('ok'));
 
@@ -66,16 +75,30 @@ app.post('/resize', async (c) => {
 
   const bytes = toBytes(req.image as any);
 
-  // 1. Format detection
-  const fmt: InputFormat = req.format || detectFormat(bytes) || (() => {
-    throw new ResizeValidationError('unsupported input format', 415);
-  })();
+  // 1. Format detection. Must not throw outside the try/catch: an uncaught
+  // ResizeValidationError escapes Hono and surfaces as a bare 500 instead of
+  // the intended 415, which hides "unsupported input" from callers.
+  const detected = req.format || detectFormat(bytes);
+  if (!detected) {
+    return jsonError(c, 'unsupported input format', 415);
+  }
+  const fmt: InputFormat = detected;
 
   // 2. Decode (async — WASM decoders)
   let decoded;
   try {
     if (fmt === 'jpeg') decoded = await decodeJpegImage(bytes);
     else if (fmt === 'png') decoded = await decodePngImage(bytes);
+    else if (fmt === 'webp') {
+      // Pre-flight: libwebp allocates the full RGBA frame while decoding, and
+      // its output is copied out of the wasm heap, so peak ≈ 2× RGBA. Reject
+      // oversized input from the header before decoding, otherwise a 24MP+
+      // WebP OOMs the isolate mid-decode instead of returning a clean 413.
+      const dims = readWebpDimensions(bytes);
+      if (!dims) throw new ResizeValidationError('invalid webp header', 415);
+      assertInputWithinBounds(dims.width, dims.height, MAX_WEBP_INPUT_PIXELS);
+      decoded = await decodeWebpImage(bytes);
+    }
     else throw new ResizeValidationError('unsupported input format', 415);
   } catch (e: any) {
     const status = e instanceof ResizeValidationError ? e.status : 422;

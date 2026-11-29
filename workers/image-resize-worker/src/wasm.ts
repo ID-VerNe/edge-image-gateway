@@ -81,6 +81,52 @@ export async function decodeJpeg(bytes: Uint8Array): Promise<DecodedImage> {
   };
 }
 
+// --- WebP decoder (libwebp — emscripten module factory) ---
+//
+// Same wiring as the JPEG decoder. libwebp copies the decoded RGBA frame out
+// of the wasm heap (verified: returned buffer !== HEAPU8.buffer), so peak
+// memory is heap + copy ≈ 2× the RGBA frame. That is why the caller caps WebP
+// input well below the JPEG/PNG 24MP ceiling (see MAX_WEBP_INPUT_PIXELS in
+// index.ts).
+
+import webpDecFactory from '@jsquash/webp/codec/dec/webp_dec.js';
+import WEBP_DEC_WASM from '@jsquash/webp/codec/dec/webp_dec.wasm';
+
+let webpModulePromise: Promise<any> | null = null;
+
+async function ensureWebpDecInit(): Promise<void> {
+  if (!webpModulePromise) {
+    webpModulePromise = initEmscriptenModule(
+      webpDecFactory as (opts: Record<string, unknown>) => unknown,
+      WEBP_DEC_WASM as unknown as WebAssembly.Module,
+    );
+  }
+  await webpModulePromise;
+}
+
+export async function decodeWebp(bytes: Uint8Array): Promise<DecodedImage> {
+  await ensureWebpDecInit();
+  const mod = await webpModulePromise;
+  if (!mod) throw new ResizeValidationError('webp decoder not initialised', 500);
+
+  let img;
+  try {
+    img = mod.decode(bytes);
+  } catch (e: any) {
+    throw new ResizeValidationError(`webp decode failed: ${e?.message || String(e)}`, 422);
+  }
+
+  if (!img || !img.width || !img.height || !img.data) {
+    throw new ResizeValidationError('webp decode returned empty image', 422);
+  }
+
+  return {
+    data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength),
+    width: img.width,
+    height: img.height,
+  };
+}
+
 // --- PNG decoder (squoosh_png — wasm-bindgen module) ---
 
 import { decode as pngDecode, initSync as pngInitSync } from '@jsquash/png/codec/pkg/squoosh_png.js';
