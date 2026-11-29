@@ -50,9 +50,12 @@ export const refererGuard = async (c: Context<AppEnvironment>, next: Next) => {
   try {
     const url = new URL(target);
     const hostname = url.hostname.toLowerCase();
-    
-    const isAllowed = allowedDomains.some(domain => 
-      hostname === domain || hostname.endsWith(`.${domain}`)
+    // host 带端口（如 localhost:5173）。白名单项本身带端口时必须用它比，
+    // 否则 http://localhost:5173 的 hostname 只有 "localhost"，永远匹配不上 "localhost:5173"。
+    const host = url.host.toLowerCase();
+
+    const isAllowed = allowedDomains.some(domain =>
+      hostname === domain || hostname.endsWith(`.${domain}`) || host === domain
     );
 
     if (!isAllowed) {

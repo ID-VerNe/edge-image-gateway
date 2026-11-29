@@ -160,4 +160,42 @@ describe('signatureGuard', () => {
     expect(result.status).toBe(403);
     expect(result.msg).toContain('Emergency Lockdown Active');
   });
+  // ========== 白名单来源信任（含端口） ==========
+  it('白名单带端口 + Referer 同端口 → 视为可信来源放行', async () => {
+    const c = createMockContext('/marin/a.jpg', {},
+      { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'yuuverne.site,localhost:5173' },
+      { referer: 'http://localhost:5173/' }
+    );
+    const result = await signatureGuard(c, next) as any;
+    expect(result.type).toBe('next');
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('白名单带端口 + 端口不同 → 不可信，未签名拒绝', async () => {
+    const c = createMockContext('/marin/a.jpg', {},
+      { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'yuuverne.site,localhost:5173' },
+      { referer: 'http://localhost:5174/' }
+    );
+    const result = await signatureGuard(c, next) as any;
+    expect(result.status).toBe(403);
+    expect(result.msg).toContain('signature required');
+  });
+
+  it('白名单裸域名 + Referer 带端口 → hostname 命中放行', async () => {
+    const c = createMockContext('/marin/a.jpg', {},
+      { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'yuuverne.site' },
+      { referer: 'https://yuuverne.site:8443/' }
+    );
+    const result = await signatureGuard(c, next) as any;
+    expect(result.type).toBe('next');
+  });
+
+  it('白名单大写域名 + Referer 小写 → 放行', async () => {
+    const c = createMockContext('/marin/a.jpg', {},
+      { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'YuuVerne.Site' },
+      { referer: 'https://yuuverne.site/' }
+    );
+    const result = await signatureGuard(c, next) as any;
+    expect(result.type).toBe('next');
+  });
 });

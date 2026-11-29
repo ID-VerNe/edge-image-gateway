@@ -32,14 +32,18 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const referer = c.req.header('Referer');
   const origin = c.req.header('Origin');
   const fetchDest = c.req.header('Sec-Fetch-Dest'); // "image" for <img>
-  const allowedReferers = (c.env.ALLOWED_REFERERS || '').split(',').map(d => d.trim()).filter(Boolean);
+  const allowedReferers = (c.env.ALLOWED_REFERERS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean);
 
   const checkDomain = (urlStr: string | undefined) => {
     if (!urlStr) return false;
     try {
       const url = new URL(urlStr);
-      return allowedReferers.some(domain => 
-        url.hostname === domain || url.hostname.endsWith('.' + domain)
+      const hostname = url.hostname.toLowerCase();
+      // host 带端口（如 localhost:5173）。白名单项本身带端口时必须用它比，
+      // 否则 hostname 只有 "localhost"，永远匹配不上 "localhost:5173"。
+      const host = url.host.toLowerCase();
+      return allowedReferers.some(domain =>
+        hostname === domain || hostname.endsWith('.' + domain) || host === domain
       );
     } catch { return false; }
   };
