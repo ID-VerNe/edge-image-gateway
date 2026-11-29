@@ -8,7 +8,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy --env production",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:docs": "node scripts/check-docs-links.mjs"
   },
   "keywords": ["cloudflare-workers", "image-hosting", "image-gateway", "github-storage", "edge-computing", "image-resizing", "picbed", "hono", "typescript", "d1", "r2", "kv"],
   "author": "Edge Image Gateway Contributors",

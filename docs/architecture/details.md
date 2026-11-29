@@ -1,6 +1,6 @@
 # 系统架构（模块实现细节）
 
-> 本文档深入剖析 Edge Image Gateway 的模块级设计、可插拔存储 Provider 接口、双引擎图片缩放与降级、纯 JS 元数据脱敏算法、D1 关系型数据模型及核心业务数据流。若需了解全景架构图与生命周期，请先参阅 [架构总览](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/docs/architecture/overview.md)。
+> 本文档深入剖析 Edge Image Gateway 的模块级设计、可插拔存储 Provider 接口、双引擎图片缩放与降级、纯 JS 元数据脱敏算法、D1 关系型数据模型及核心业务数据流。若需了解全景架构图与生命周期，请先参阅 [架构总览](overview.md)。
 
 ---
 
@@ -47,7 +47,7 @@
 
 ## 2. 可插拔存储架构 (Pluggable Storage Providers)
 
-### 2.1 存储接口契约 ([`src/providers/types.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/types.ts))
+### 2.1 存储接口契约 ([`src/providers/types.ts`](../../src/providers/types.ts))
 
 所有后端存储实现统一遵循 `StorageProvider` 与 `ProviderResolver` 接口：
 
@@ -68,7 +68,7 @@ export interface ProviderResolver {
 }
 ```
 
-### 2.2 ProviderRegistry 调度中心 ([`src/providers/registry.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts))
+### 2.2 ProviderRegistry 调度中心 ([`src/providers/registry.ts`](../../src/providers/registry.ts))
 
 - **加载与缓存**：在 Worker 启动或首次请求时从 D1 `providers` 与 `repos` 表加载配置，在 Worker Isolate 内存中保持 **30 秒 TTL 缓存**，并发请求通过 Promise 去重。
 - **读取解析 (`resolveForRead`)**：
@@ -82,7 +82,7 @@ export interface ProviderResolver {
 
 ### 2.3 Provider 具体实现
 
-1. **[`GitHubProvider`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)**
+1. **[`GitHubProvider`](../../src/providers/github/GitHubProvider.ts)**
    - 通过 GitHub REST API v3 操作私有仓库。
    - 文件写入使用 PUT Contents API（Base64 编码，超过 1MB 使用 Git Data Blob API）。
    - 文件读取使用 Raw Accept Header，并自动监控 `X-RateLimit-Remaining`。
@@ -91,7 +91,7 @@ export interface ProviderResolver {
 
 ## 3. 双引擎图片缩放与弹性降级架构
 
-网关彻底摒弃了依赖 Cloudflare 官方付费 Image Resizing 的 `cf.image` 本地回环方案，重构为**独立 Service Binding + 外部 PHP 流式代理 + 弹性原图降级**架构（[`src/routes/image.ts`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/image.ts)）。
+网关彻底摒弃了依赖 Cloudflare 官方付费 Image Resizing 的 `cf.image` 本地回环方案，重构为**独立 Service Binding + 外部 PHP 流式代理 + 弹性原图降级**架构（[`src/routes/image.ts`](../../src/routes/image.ts)）。
 
 ### 3.1 双引擎缩放策略
 
@@ -120,7 +120,7 @@ flowchart TD
   - `X-Resize-Fallback: auth | backend | network`（明确标注降级原因）
   - `X-Cache: FALLBACK`
   - `Cache-Control: public, max-age=60`（**短 60 秒缓存，绝对不写入 R2 变体缓存**，防止在后端恢复后被 7 天长缓存固化原图）。
-- **跨 Isolate 节流告警 ([`alertThrottled`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts))**：
+- **跨 Isolate 节流告警 ([`alertThrottled`](../../src/utils/notifications.ts))**：
   - 异步向管理员 Telegram 发送结构化 HTML 告警。
   - 基于 KV + 内存记录时间戳，同一错误类型在 4 小时内只告警一次，防止洪峰时打满 Telegram API。
 
@@ -128,7 +128,7 @@ flowchart TD
 
 ## 4. 纯 JS 零依赖元数据脱敏算法
 
-在图片上传全链路中，[`stripMetadata`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/imageProcessor.ts) 在 Worker 边缘对图像 ArrayBuffer 进行快速流式解析与脱敏：
+在图片上传全链路中，[`stripMetadata`](../../src/utils/imageProcessor.ts) 在 Worker 边缘对图像 ArrayBuffer 进行快速流式解析与脱敏：
 
 ### 4.1 JPEG Segment 过滤算法
 
@@ -152,7 +152,7 @@ flowchart TD
 
 系统彻底废除了 KV 存储元数据的旧机制，所有关系数据与索引统一由 **Cloudflare D1 (SQLite)** 强一致持久化。
 
-### 5.1 D1 表结构详解 ([`scripts/schema.sql`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql))
+### 5.1 D1 表结构详解 ([`scripts/schema.sql`](../../scripts/schema.sql))
 
 ```sql
 -- 1. 存储提供者注册表

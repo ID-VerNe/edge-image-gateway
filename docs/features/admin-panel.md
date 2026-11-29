@@ -189,8 +189,8 @@ https://{你的域名}/admin
 
 | 模块 | 源码文件 | 实现说明 |
 |------|----------|----------|
-| **HTML 骨架** | [src/routes/admin/partials.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/partials.ts) | 模块化 HTML Partial 模板生成 |
-| **样式体系** | [src/routes/admin/styles.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/styles.ts) | 原生 CSS 变量设计系统（支持响应式与自适应布局） |
-| **状态与路由** | [src/routes/admin/scripts/](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/scripts/) | 纯原生 JS，Hash 路由监听与全局响应式状态分发 |
-| **操作动作层** | [src/routes/admin/scripts/actions/](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/scripts/actions/) | 解耦的 `fileActions`、`providerActions`、`repoActions`、`tokenActions` 与 `shareActions` |
-| **持久化层** | [scripts/schema.sql](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql) | D1 数据库支撑的 `providers`, `path_providers`, `repos`, `paths`, `auth_tokens`, `audit_logs` |
+| **HTML 骨架** | [src/routes/admin/partials.ts](../../src/routes/admin/partials.ts) | 模块化 HTML Partial 模板生成 |
+| **样式体系** | [src/routes/admin/styles.ts](../../src/routes/admin/styles.ts) | 原生 CSS 变量设计系统（支持响应式与自适应布局） |
+| **状态与路由** | [src/routes/admin/scripts/](../../src/routes/admin/scripts/) | 纯原生 JS，Hash 路由监听与全局响应式状态分发 |
+| **操作动作层** | [src/routes/admin/scripts/actions/](../../src/routes/admin/scripts/actions/) | 解耦的 `fileActions`、`providerActions`、`repoActions`、`tokenActions` 与 `shareActions` |
+| **持久化层** | [scripts/schema.sql](../../scripts/schema.sql) | D1 数据库支撑的 `providers`, `path_providers`, `repos`, `paths`, `auth_tokens`, `audit_logs` |

@@ -116,7 +116,7 @@
 - **症状**: 管理面板加载失败，日志出现 `d1_database_error`。
 - **处置**:
   1. 检查 Cloudflare Dashboard 中 D1 数据库状态与配额使用情况。
-  2. 检查 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml) 中 `database_id` 与绑定名称是否配置正确。
+  2. 检查 `wrangler.toml` 中 `database_id` 与绑定名称是否配置正确。
   3. 若数据库表损坏或丢失，重新应用建表脚本：
      ```bash
      pnpm exec wrangler d1 execute img-host --file=scripts/schema.sql --env production

@@ -4,7 +4,7 @@
 
 Edge Image Gateway 的配置分为三个层次：
 
-1. **环境变量 / Secrets** — 在 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml) 或 Cloudflare Dashboard / CLI 中配置
+1. **环境变量 / Secrets** — 在 `wrangler.toml` 或 Cloudflare Dashboard / CLI 中配置
 2. **D1 动态配置** — 通过管理面板或直接操作 D1 数据库的运行时配置（元数据与路由配置的唯一真实来源）
 3. **wrangler 配置** — Workers 部署配置文件，包含 D1 数据库、R2 缓存桶、服务绑定（Service Bindings）及环境隔离
 
@@ -58,7 +58,7 @@ Edge Image Gateway 的配置分为三个层次：
 
 ## 在 wrangler.toml 中配置
 
-参考项目的 [wrangler.toml.example](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml.example) 与实际配置文件 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml)：
+参考项目的 [wrangler.toml.example](../../wrangler.toml.example) 与实际配置文件 `wrangler.toml`：
 
 ```toml
 name = "picbed-cf-github"
@@ -170,7 +170,7 @@ pnpm exec wrangler secret list --env production
 
 ## 数据库架构与 D1 动态配置
 
-项目所有元数据、多后端提供商注册、文件路径索引、变体缓存及审计日志均由 Cloudflare D1 关系型数据库统一存储（定义于 [scripts/schema.sql](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql)）。
+项目所有元数据、多后端提供商注册、文件路径索引、变体缓存及审计日志均由 Cloudflare D1 关系型数据库统一存储（定义于 [scripts/schema.sql](../../scripts/schema.sql)）。
 
 ### D1 数据表说明
 
@@ -211,7 +211,7 @@ pnpm exec wrangler d1 execute img-host --command "SELECT ts, action, user_email,
 
 ## 配置自检与验证
 
-系统启动时会自动调用 Zod 校验模块（[src/utils/configCheck.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/configCheck.ts)）检查配置合法性：
+系统启动时会自动调用 Zod 校验模块（[src/utils/configCheck.ts](../../src/utils/configCheck.ts)）检查配置合法性：
 
 1. **成对配置检查**：
    - `TELEGRAM_BOT_TOKEN` 与 `TELEGRAM_CHAT_ID` 必须成对提供。

@@ -38,7 +38,7 @@ pnpm exec wrangler d1 create img-host
 # database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 ```
 
-将输出的 `database_id` 填入 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml) 的 `[[d1_databases]]` 中。
+将输出的 `database_id` 填入 `wrangler.toml` 的 `[[d1_databases]]` 中。
 
 > [!NOTE]
 > **关于 KV 命名空间**：旧版本使用的 `REPO_REGISTRY` KV 绑定已**弃用 (DEPRECATED)**。所有元数据、配置和路径索引均已迁移至 D1 数据库。生产环境无需创建元数据 KV。
@@ -58,7 +58,7 @@ pnpm exec wrangler r2 bucket create img-host-cache
 项目支持免付费 Cloudflare Image Resizing 方案：
 
 1. **方案 A：独立纯 JS 缩放 Worker（默认推荐）**
-   - 项目内置 [workers/image-resize-worker](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/workers/image-resize-worker)。
+   - 项目内置 [workers/image-resize-worker](../../workers/image-resize-worker/)。
    - 在主项目中配置 Service Binding：
      ```toml
      services = [
@@ -66,7 +66,7 @@ pnpm exec wrangler r2 bucket create img-host-cache
      ]
      ```
 2. **方案 B：外部 PHP / libvips 缩放代理（适用于 24MP+ 高清大图）**
-   - 部署 PHP 缩放服务端（如 [workers/resize-proxy](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/workers/resize-proxy)），在 `wrangler.toml` 中配置 `RESIZE_PHP_URL = "https://resize-proxy.example.com/resize"`。
+   - 部署 PHP 缩放服务端（如 [workers/resize-proxy](../../workers/resize-proxy/)），在 `wrangler.toml` 中配置 `RESIZE_PHP_URL = "https://resize-proxy.example.com/resize"`。
    - 配置通信鉴权 Secret：`pnpm exec wrangler secret put RESIZE_API_KEY --env production`。
 
 ---
@@ -87,7 +87,7 @@ pnpm install
 copy wrangler.toml.example wrangler.toml
 ```
 
-编辑 [wrangler.toml](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/wrangler.toml)，配置 D1 数据库 ID、R2 缓存桶名称、自定义域名及基础环境变量。
+编辑 `wrangler.toml`，配置 D1 数据库 ID、R2 缓存桶名称、自定义域名及基础环境变量。
 
 ### 3. 配置 Secrets
 
@@ -116,7 +116,7 @@ pnpm exec wrangler secret put SENTRY_DSN --env production
 
 ### 4. 初始化 D1 数据库 Schema
 
-在首次部署前，必须执行建表脚本 [scripts/schema.sql](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/scripts/schema.sql)：
+在首次部署前，必须执行建表脚本 [scripts/schema.sql](../../scripts/schema.sql)：
 
 ```bash
 pnpm exec wrangler d1 execute img-host --file=scripts/schema.sql --env production
@@ -149,7 +149,7 @@ curl -I https://{你的域名}/
 
 ## 存储提供商与高级配置
 
-当前仅支持 GitHub 作为存储后端，配置方式见上文「GitHub 仓库配置」。系统通过 [`ProviderRegistry`](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/registry.ts) 统一调度读取与写入。
+当前仅支持 GitHub 作为存储后端，配置方式见上文「GitHub 仓库配置」。系统通过 [`ProviderRegistry`](../../src/providers/registry.ts) 统一调度读取与写入。
 
 ---
 

@@ -43,7 +43,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 1. 智能速率限制与 404 IP 封禁
 
-在 [src/middleware/rateLimit.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/rateLimit.ts) 中实现多维防护：
+在 [src/middleware/rateLimit.ts](../../src/middleware/rateLimit.ts) 中实现多维防护：
 
 ### 双桶配额隔离
 
@@ -66,7 +66,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 2. 防盗链与临时分享签名
 
-在 [src/middleware/referer.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/referer.ts) 中实现：
+在 [src/middleware/referer.ts](../../src/middleware/referer.ts) 中实现：
 
 - **白名单机制**：通过 `ALLOWED_REFERERS` 配置允许引用的来源域名（支持通配符如 `https://*.example.com`）。
 - **直接访问控制**：配置为空字符串时，仅允许无 Referer 的直接请求（如 App 或命令行）；默认允许空 Referer。
@@ -76,7 +76,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 3. 请求签名认证与紧急熔断
 
-在 [src/middleware/signature.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/signature.ts) 中实现：
+在 [src/middleware/signature.ts](../../src/middleware/signature.ts) 中实现：
 
 ### 紧急熔断机制 (Emergency Lockdown)
 
@@ -94,7 +94,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 4. 管理员认证体系
 
-在 [src/middleware/adminAuth.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/middleware/adminAuth.ts) 中支持两套认证方案：
+在 [src/middleware/adminAuth.ts](../../src/middleware/adminAuth.ts) 中支持两套认证方案：
 
 ### 方案 A：Cloudflare Access (Zero Trust)（推荐）
 
@@ -112,7 +112,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 5. 精细化响应安全头与 CSP 策略
 
-在 [src/index.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/index.ts) 中，根据响应的 `Content-Type` 与请求路径实施分流策略：
+在 [src/index.ts](../../src/index.ts) 中，根据响应的 `Content-Type` 与请求路径实施分流策略：
 
 ```
                               响应内容类型判断
@@ -157,7 +157,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 6. Telegram 安全告警与节流机制
 
-在 [src/utils/notifications.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/utils/notifications.ts) 中实现：
+在 [src/utils/notifications.ts](../../src/utils/notifications.ts) 中实现：
 
 - **4 小时窗口节流 (`alertThrottled`)**：系统将告警时间戳写入本地内存与 KV，确保同类型的安全事件（如图片缩放鉴权失败、后端宕机、网络故障等）在 4 小时内只向 Telegram Bot 发送一次告警，避免在流量高峰或持续故障时产生告警风暴。
 - **异步非阻塞**：通过 `ctx.waitUntil` 异步发送告警，不增加用户请求的响应时延。
@@ -183,7 +183,7 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 8. 不可篡改审计日志
 
-所有敏感管理操作均通过 [src/routes/admin/api/audit.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/api/audit.ts) 持久化至 D1 数据库 `audit_logs` 表：
+所有敏感管理操作均通过 [src/routes/admin/api/audit.ts](../../src/routes/admin/api/audit.ts) 持久化至 D1 数据库 `audit_logs` 表：
 
 - **记录事件**：文件删除、目录批量清理、仓库/提供商增删改、Token 生成与撤销、动态配置变更、管理面板登录。
 - **记录元数据**：操作时间戳、操作员邮箱、客户端 IP、操作类型（Action）、详情 JSON。

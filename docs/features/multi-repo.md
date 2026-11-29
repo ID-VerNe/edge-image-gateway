@@ -86,11 +86,11 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 ## 支持的存储提供商（Storage Providers）
 
-所有存储驱动均实现统一的 `StorageProvider` 接口（定义见 [src/providers/types.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/types.ts)），业务层与网关无感知底层差异。当前仅支持 GitHub 存储后端。
+所有存储驱动均实现统一的 `StorageProvider` 接口（定义见 [src/providers/types.ts](../../src/providers/types.ts)），业务层与网关无感知底层差异。当前仅支持 GitHub 存储后端。
 
 ### 1. GitHub 存储提供商 (`github`)
 
-- **驱动实现**：[src/providers/github/GitHubProvider.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/providers/github/GitHubProvider.ts)
+- **驱动实现**：[src/providers/github/GitHubProvider.ts](../../src/providers/github/GitHubProvider.ts)
 - **原理**：通过 GitHub REST API（Contents API / Git Data API）将文件以 Base64 编码提交到指定分支。
 - **配置示例**：
   ```json
@@ -154,7 +154,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 ## 文件迁移与重命名引擎
 
-系统内置了基于任务状态机的异步文件移动/重命名引擎（[src/routes/admin/api/files/mutate.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/routes/admin/api/files/mutate.ts)），确保大文件迁移与重命名操作的可靠性与幂等性。
+系统内置了基于任务状态机的异步文件移动/重命名引擎（[src/routes/admin/api/files/mutate.ts](../../src/routes/admin/api/files/mutate.ts)），确保大文件迁移与重命名操作的可靠性与幂等性。
 
 ### 迁移任务状态机 (`migration_tasks`)
 
@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 ## 跨仓库全量迁移（Repo Migration）
 
-当单个 GitHub 仓库容量达到上限或需要整理归档时，可使用内置的跨仓库迁移服务（[src/services/repoMigration.ts](file:///c:/Users/VerNe/Downloads/Documents/image-proxy/src/services/repoMigration.ts)）：
+当单个 GitHub 仓库容量达到上限或需要整理归档时，可使用内置的跨仓库迁移服务（[src/services/repoMigration.ts](../../src/services/repoMigration.ts)）：
 
 1. **发起迁移**：在管理面板中选择源仓库与目标仓库，或调用 `POST /admin/api/repos/:id/migrate`。
 2. **状态流转**：源仓库自动标记为 `draining`（可读不可写），目标仓库接收新文件。
