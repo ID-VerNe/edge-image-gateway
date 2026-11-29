@@ -9,6 +9,8 @@ on:
     branches:
       - master
   pull_request:
+  # 配好 Secrets 后想立刻验一次部署，不必造空提交
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -53,7 +55,7 @@ jobs:
   preflight:
     name: Deploy Preflight
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     outputs:
       ready: ${{ steps.check.outputs.ready }}
@@ -89,7 +91,7 @@ jobs:
   deploy:
     name: Deploy
     needs: [verify, preflight]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.preflight.outputs.ready == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' && needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +116,19 @@ jobs:
           set -euo pipefail
           if [ -z "${RESIZE_API_KEY:-}" ]; then
             echo "::error::RESIZE_API_KEY secret is not configured"
+            exit 1
+          fi
+          # 密钥最终要写进 TOML 基本字符串（双引号内），含引号/反斜杠会造出非法配置，
+          # 那时报错会指向“配置解析失败”而不是“密钥格式不对”，所以提前拦。
+          if printf '%s' "$RESIZE_API_KEY" | grep -qE '[^A-Za-z0-9._~+/=:-]'; then
+            echo "::error::RESIZE_API_KEY contains characters unsafe in a TOML basic string (allowed: A-Za-z0-9._~+/=:-)"
+            exit 1
+          fi
+          # 模板必须正好有两处赋值（顶层 [vars] 与 [env.production.vars]）；
+          # 少一处时 sed 不会报错，兜底 grep 也找不到占位符，会静默部署出没有 key 的配置。
+          assign_lines=$(grep -cE '^[[:space:]]*RESIZE_API_KEY[[:space:]]*=' wrangler.ci.toml || true)
+          if [ "${assign_lines:-0}" -ne 2 ]; then
+            echo "::error::wrangler.ci.toml should have exactly 2 RESIZE_API_KEY assignment lines, found ${assign_lines:-0}"
             exit 1
           fi
           # 只替换赋值行，避免动到模板注释里的示例；并转义 sed 替换端的 & | \
