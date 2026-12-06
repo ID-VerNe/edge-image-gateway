@@ -10,12 +10,17 @@
 #
 # 二进制文件必须显式标 binary（等价于 -text -diff），否则上面的
 # eol 规则会把它们当文本处理，破坏字节内容。
-# 当前仓库没有已跟踪的二进制文件，此白名单是为 workers/ 下的测试图片
-# 以及未来可能提交的字体/wasm/压缩包预留的。
+#
+# 白名单分两部分：
+#   1. src/utils/mime.ts 的 MIME 表声明支持的二进制格式 —— 网关既然认这些
+#      类型，仓库就有理由接纳这类文件，必须覆盖，否则 CI 的换行符守卫会拦住
+#      合法提交（守卫会把「未声明的二进制」判成违规，见 deploy.yml）。
+#   2. 字体的 woff/ttf、wasm、归档包等构建产物，MIME 表不涉及但同样会被
+#      eol 转换破坏。
 
 * text=auto eol=lf
 
-# 图片
+# 图片（mime.ts L3-L12）
 *.png   binary
 *.jpg   binary
 *.jpeg  binary
@@ -23,6 +28,22 @@
 *.avif  binary
 *.gif   binary
 *.ico   binary
+# bmp / tiff 对应 mime.ts L11-L12。.tif 是 .tiff 的常见别名，mime.ts 未单列
+# （参照 L18 对 mov/mp4 同样做别名处理）。
+# 注意：.gitattributes **不支持行尾注释**，`*.bmp binary # xxx` 会让整行解析失败，
+# 属性静默退回 text=auto。注释一律单独成行。
+*.bmp   binary
+*.tiff  binary
+*.tif   binary
+
+# 视频（mime.ts L15-L18）
+*.mp4   binary
+*.webm  binary
+*.ogg   binary
+*.mov   binary
+
+# 文档（mime.ts L22）
+*.pdf   binary
 
 # 字体 / 二进制产物
 *.woff  binary
@@ -46,3 +67,8 @@
 *.yaml   text eol=lf
 *.toml   text eol=lf
 *.sql    text eol=lf
+*.php    text eol=lf
+# svg 是 XML 文本，mime.ts L9 声明为 image/svg+xml —— 刻意**不**标 binary，
+# 写在这里是为了防止有人看到 "image/" 前缀就顺手把它加进上面的二进制段。
+*.svg    text eol=lf
+
