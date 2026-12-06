@@ -76,15 +76,15 @@ describe('clamp 后 key / URL / 后端参数一致 (#11)', () => {
     const keyRaw = r2Cache.generateKey('/a.jpg', toSearchParams(norm('w=1')));
     const keyClamped = r2Cache.generateKey('/a.jpg', toSearchParams(norm('w=16')));
     expect(keyRaw).toBe(keyClamped);
-    expect(keyRaw).toBe('v2//a.jpg?w=16');
+    expect(keyRaw).toBe('v2/a.jpg?w=16');
   });
 
   it('非法参数不进入 R2 key', () => {
     // w=abc 全量丢弃 → 退化为无变换的原图 key
-    expect(r2Cache.generateKey('/a.jpg', toSearchParams(norm('w=abc')))).toBe('v2//a.jpg');
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(norm('w=abc')))).toBe('v2/a.jpg');
     // 混合场景：只剩 q=1
     expect(r2Cache.generateKey('/a.jpg', toSearchParams(norm('w=abc&q=0&fit=bogus')))).toBe(
-      'v2//a.jpg?q=1',
+      'v2/a.jpg?q=1',
     );
   });
 
