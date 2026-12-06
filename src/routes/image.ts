@@ -352,23 +352,30 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // SVG 不再强制 attachment 下载（脚本执行已由全局中间件的 SVG 专用 CSP 阻断，
     // Content-Disposition 会破坏浏览器直接打开 SVG 与 iframe/object 嵌入场景）
 
+    // 只有真正生成了缩放变体的响应才需要把整图读进内存（写 R2 变体必须拿到完整字节）。
+    // 原图直出 / 降级回源 / 后端不支持 / 格式跳过 全都保留 finalResponse.body 流式转发：
+    // 一是原图写 R2 纯属重复占用（原图在 GitHub，L1 也会缓存），二是 20–50MB 大图
+    // 整块 arrayBuffer() 会逼近 Workers 128MB 内存上限，与 PHP 分支 duplex: 'half'
+    // 的流式设计矛盾。
+    // 注：resizeSkipped = isImage && isResizing && !isResizable，与 isResizable 互斥，
+    // 这里显式排除只是为了让条件与「不允许写 R2」的白名单字面一致。
+    const isResizeVariant =
+      isImage && isResizing && isResizable && !resizeFallback && !resizeUnsupported && !resizeSkipped;
+
     let responseBody: any = finalResponse.body;
-    if (isImage) {
+    if (isResizeVariant) {
       const buffer = await finalResponse.arrayBuffer();
       responseBody = buffer;
 
-      // 降级 / 不支持 / 跳过缩放 都不写 R2：R2 变体是 immutable + 7 天且不自动过期，
-      // 一旦写入原图就会长期占用缩略图 key，能力升级后也无法自愈
-      if (!resizeFallback && !resizeUnsupported && !resizeSkipped) {
-        c.executionCtx.waitUntil((async () => {
-          try {
-            await r2Cache.put(c.env, r2Key, buffer, detectedMime);
-            logger.info('cache_save_r2', { path, key: r2Key });
-          } catch (e: any) {
-            logger.error('cache_save_r2_failed', { path, error: e.message });
-          }
-        })());
-      }
+      // R2 变体是 immutable + 7 天且不自动过期，写入失败也不影响本次响应（best-effort）
+      c.executionCtx.waitUntil((async () => {
+        try {
+          await r2Cache.put(c.env, r2Key, buffer, detectedMime);
+          logger.info('cache_save_r2', { path, key: r2Key });
+        } catch (e: any) {
+          logger.error('cache_save_r2_failed', { path, error: e.message });
+        }
+      })());
     }
 
     const outputResponse = new Response(responseBody, {
