@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // 拦截告警通道，验证 r2Cache.put 失败时会调用 alertThrottled
 vi.mock('../../src/utils/notifications', async (importOriginal) => {
@@ -27,6 +27,12 @@ const makeEnv = (bucket: any) => ({
   },
 } as any);
 
+// console.* 的 spy 若写在用例里手动 mockRestore，一旦断言抛错就不会执行，
+// 替身会泄漏到后续用例（issue #20）。afterEach 无论成败都会跑，故统一在此还原。
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -46,8 +52,12 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
     // 前缀不匹配的对象必须保留
     expect(bucket.keys()).toEqual(['v2/images/other.jpg?w=100']);
     expect(bucket.listCalls().every(c => c.limit <= 1000)).toBe(true);
-    expect(logSpy.mock.calls.some(c => String(c[0]).includes('R2 purge: removed'))).toBe(true);
-    logSpy.mockRestore();
+    // 锁死完整文案：条数 2 与前缀都要在，否则「删了多少」被改成常量也无人发现
+    // （只匹配 'R2 purge: removed' 前缀时，把 ${deleted} 改成 0 测试仍全绿）
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith(
+      'R2 purge: removed 2 object(s) under prefix "v2/images/a.jpg?"',
+    );
   });
 
   it('list 永不返回空时在轮次上限处停止，不会无限循环', async () => {
@@ -68,9 +78,13 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
     const v2Calls = list.mock.calls.filter((c: any[]) => c[0].prefix === 'v2/images/a.jpg?');
     expect(v2Calls).toHaveLength(R2_PURGE_MAX_ROUNDS);
     expect(v2Calls.every((c: any[]) => c[0].limit === 1000)).toBe(true);
-    // 命中上限必须留残留告警，否则「清理不彻底」会再次静默
-    expect(warnSpy.mock.calls.some(c => String(c[0]).includes('hit round cap'))).toBe(true);
-    warnSpy.mockRestore();
+    // 命中上限必须留残留告警，否则「清理不彻底」会再次静默。
+    // 断言完整文案：轮次上限 50、单页上限 1000、本轮实际删除数 50 三者缺一即红
+    // （只匹配 'hit round cap' 前缀时，把上限数值改掉测试仍全绿）
+    const expectedWarn =
+      'R2 purge: hit round cap (50 × 1000) after 50 object(s), ' +
+      '可能仍有残留 under prefix "v2/images/a.jpg?"';
+    expect(warnSpy.mock.calls.map(c => String(c[0]))).toContain(expectedWarn);
   });
 });
 
