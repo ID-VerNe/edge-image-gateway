@@ -1,0 +1,48 @@
+# 统一换行符：仓库内一律存储 LF，检出到工作区也一律是 LF。
+#
+# 为什么用 eol=lf 而不是只写 text=auto：
+#   text=auto 只规定“入库时归一化为 LF”，检出时仍按平台决定，
+#   Windows 上 core.autocrlf=true 会把工作区重新变成 CRLF。
+#   那样一来，任何绕过 git 过滤链的写入路径（例如用 GitHub API 直接
+#   建 blob 时读取工作区字节）仍会把 CRLF 提交进仓库——PR #13 正是
+#   这样把 5 个文件写成整文件重写（784-/1038+）。
+#   eol=lf 同时约束存储与检出，工作区字节即索引字节，问题从根上消失。
+#
+# 二进制文件必须显式标 binary（等价于 -text -diff），否则上面的
+# eol 规则会把它们当文本处理，破坏字节内容。
+# 当前仓库没有已跟踪的二进制文件，此白名单是为 workers/ 下的测试图片
+# 以及未来可能提交的字体/wasm/压缩包预留的。
+
+* text=auto eol=lf
+
+# 图片
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.webp  binary
+*.avif  binary
+*.gif   binary
+*.ico   binary
+
+# 字体 / 二进制产物
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.wasm  binary
+
+# 归档包
+*.tgz   binary
+*.zip   binary
+*.gz    binary
+
+# 以下是显式声明，让规则可读、也让本地 git 的“二进制/文本”判断稳定。
+# 不改变任何默认行为：它们本就会被 text=auto 判为文本、按 LF 存储。
+*.md     text eol=lf
+*.json   text eol=lf
+*.ts     text eol=lf
+*.mjs    text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.toml   text eol=lf
+*.sql    text eol=lf

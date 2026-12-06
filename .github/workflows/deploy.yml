@@ -27,6 +27,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 换行符守卫：仓库内所有文本文件必须以 LF 存储在索引里（见 .gitattributes）。
+      # PR #13 曾把 5 个文件整文件写成 CRLF，diff 从 208+/12- 膨胀到 784-/1038+，
+      # 并与三个并行 PR 全文冲突；根因是当时用 GitHub API 直接建 blob，
+      # 读的是 Windows 工作区的 CRLF 字节，绕过了 git 的 clean filter。
+      #
+      # 这里查的是**索引**（= 将要提交的字节），不是工作区：
+      #   1. 索引与平台无关，Windows 上 core.autocrlf=true 也不会造成假红；
+      #   2. API 建 blob 那类事故里工作区是 LF、索引才是 CRLF，只扫工作区会漏。
+      # 同时查 mixed：LF 文件里混进一行 CRLF 同样会让后续 diff 出现假变化。
+      # 被标为 binary 的文件 `--eol` 显示 i/-text，不在匹配范围内，不会误伤。
+      - name: Line endings (LF only)
+        run: |
+          set -euo pipefail
+          bad=$(git ls-files --eol | grep -E '^i/(crlf|mixed)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::CRLF line endings found in the index; files must be stored as LF. See .gitattributes."
+            printf '%s\n' "$bad" | sed -e 's/^/  /'
+            echo
+            echo "Fix locally: git config core.autocrlf input && git rm -r --cached -q . && git reset --hard"
+            exit 1
+          fi
+          echo "OK: all $(git ls-files | wc -l) tracked files use LF in the index."
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10.27.0
