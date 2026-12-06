@@ -3,19 +3,32 @@ import { r2VariantBaseKeys } from './r2Cache';
 
 /** R2 list/delete 单次上限为 1000 个 key，分页删除避免变体过多时漏删。 */
 const R2_PAGE_LIMIT = 1000;
-/** 轮次保护：极端情况下避免死循环。 */
-const R2_MAX_ROUNDS = 50;
+/** 轮次保护：极端情况下避免死循环（50 轮 × 1000 = 5 万对象/前缀）。 */
+export const R2_PURGE_MAX_ROUNDS = 50;
 
 /**
  * 删除某个 prefix 下的全部 R2 对象。
  * 每轮都从空 cursor 重新列举（边删边翻页会让游标失效），直到列不出对象为止。
+ * 命中轮次上限时说明该前缀对象数量异常庞大，必须留日志，否则清理不彻底是静默的（issue #12）。
  */
-async function deleteByPrefix(bucket: R2Bucket, prefix: string) {
-  for (let round = 0; round < R2_MAX_ROUNDS; round++) {
+async function deleteByPrefix(bucket: R2Bucket, prefix: string): Promise<number> {
+  let deleted = 0;
+  for (let round = 0; round < R2_PURGE_MAX_ROUNDS; round++) {
     const page = await bucket.list({ prefix, limit: R2_PAGE_LIMIT });
-    if (page.objects.length === 0) return;
+    if (page.objects.length === 0) {
+      if (deleted > 0) {
+        console.log(`R2 purge: removed ${deleted} object(s) under prefix "${prefix}"`);
+      }
+      return deleted;
+    }
     await bucket.delete(page.objects.map(o => o.key));
+    deleted += page.objects.length;
   }
+  console.warn(
+    `R2 purge: hit round cap (${R2_PURGE_MAX_ROUNDS} × ${R2_PAGE_LIMIT}) after ${deleted} object(s), ` +
+    `可能仍有残留 under prefix "${prefix}"`,
+  );
+  return deleted;
 }
 
 /**

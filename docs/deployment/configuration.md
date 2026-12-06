@@ -168,6 +168,36 @@ pnpm exec wrangler secret list --env production
 
 ---
 
+## R2 生命周期规则（手工步骤，必需）
+
+R2 **不会**因为对象 metadata 里的时间戳过期而自动删除对象，桶默认只增不减。图片变体（`v2/{path}?w=...`）以 `immutable` + 7 天写入，如果桶上不配置 lifecycle rule，长期运行后桶会持续增长直至配额耗尽 —— 此时 `put` 会全部失败（现已通过 `alertThrottled('r2_put_failed', ...)` 告警，但数据仍写不进去），表现为缓存命中率持续下滑。
+
+> `wrangler` 目前不支持声明式管理 R2 lifecycle rule，必须在 Dashboard 手工配置；**新建桶 / 新建环境时需要重做一次**。
+
+### 配置步骤
+
+1. 登录 Cloudflare Dashboard → **R2 Object Storage**
+2. 进入图片缓存桶（默认 `img-host-cache`，对应 `wrangler.toml` 中的 `CACHE_BUCKET` 绑定）
+3. 切换到 **Settings** → **Object lifecycle rules** → **Add rule**
+4. 按下表填写：
+
+| 字段 | 值 | 说明 |
+|---|---|---|
+| Rule name | `expire-image-variants-30d` | 任意可辨识名称 |
+| Prefix | `v2/` | 只作用于当前变体前缀，不影响其它前缀对象 |
+| Condition | `Delete objects after 30 days` | 按**对象创建时长**计算（R2 不支持按 last access 淘汰） |
+| Status | Enabled | 保存后对之后写入的对象生效 |
+
+5. 若桶中仍残留旧版本变体（`v1/` 前缀），可再加一条同参数、Prefix 为 `v1/` 的规则；确认无残留后即可删除该规则。
+
+### 注意事项
+
+- 规则只对**规则创建之后**写入的对象按 30 天计时，历史对象不会立即被回收；历史残留依赖 `purgeFileCache` 的分页清理兜底。
+- TTL 应与业务预期对齐：变体是可随时重建的派生数据，生命周期不应短于 `CACHE_TTL_SECONDS`（默认 `604800` 秒 = 7 天），否则边缘缓存仍在命中而 R2 已删除，会造成无谓回源。
+- 调整 TTL 无需重新部署 Worker，规则在桶级别立即生效。
+
+---
+
 ## 数据库架构与 D1 动态配置
 
 项目所有元数据、多后端提供商注册、文件路径索引、变体缓存及审计日志均由 Cloudflare D1 关系型数据库统一存储（定义于 [scripts/schema.sql](../../scripts/schema.sql)）。
