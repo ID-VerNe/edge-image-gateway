@@ -1,0 +1,74 @@
+# 统一换行符：仓库内一律存储 LF，检出到工作区也一律是 LF。
+#
+# 为什么用 eol=lf 而不是只写 text=auto：
+#   text=auto 只规定“入库时归一化为 LF”，检出时仍按平台决定，
+#   Windows 上 core.autocrlf=true 会把工作区重新变成 CRLF。
+#   那样一来，任何绕过 git 过滤链的写入路径（例如用 GitHub API 直接
+#   建 blob 时读取工作区字节）仍会把 CRLF 提交进仓库——PR #13 正是
+#   这样把 5 个文件写成整文件重写（784-/1038+）。
+#   eol=lf 同时约束存储与检出，工作区字节即索引字节，问题从根上消失。
+#
+# 二进制文件必须显式标 binary（等价于 -text -diff），否则上面的
+# eol 规则会把它们当文本处理，破坏字节内容。
+#
+# 白名单分两部分：
+#   1. src/utils/mime.ts 的 MIME 表声明支持的二进制格式 —— 网关既然认这些
+#      类型，仓库就有理由接纳这类文件，必须覆盖，否则 CI 的换行符守卫会拦住
+#      合法提交（守卫会把「未声明的二进制」判成违规，见 deploy.yml）。
+#   2. 字体的 woff/ttf、wasm、归档包等构建产物，MIME 表不涉及但同样会被
+#      eol 转换破坏。
+
+* text=auto eol=lf
+
+# 图片（mime.ts L3-L12）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.webp  binary
+*.avif  binary
+*.gif   binary
+*.ico   binary
+# bmp / tiff 对应 mime.ts L11-L12。.tif 是 .tiff 的常见别名，mime.ts 未单列
+# （参照 L18 对 mov/mp4 同样做别名处理）。
+# 注意：.gitattributes **不支持行尾注释**，`*.bmp binary # xxx` 会让整行解析失败，
+# 属性静默退回 text=auto。注释一律单独成行。
+*.bmp   binary
+*.tiff  binary
+*.tif   binary
+
+# 视频（mime.ts L15-L18）
+*.mp4   binary
+*.webm  binary
+*.ogg   binary
+*.mov   binary
+
+# 文档（mime.ts L22）
+*.pdf   binary
+
+# 字体 / 二进制产物
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.wasm  binary
+
+# 归档包
+*.tgz   binary
+*.zip   binary
+*.gz    binary
+
+# 以下是显式声明，让规则可读、也让本地 git 的“二进制/文本”判断稳定。
+# 不改变任何默认行为：它们本就会被 text=auto 判为文本、按 LF 存储。
+*.md     text eol=lf
+*.json   text eol=lf
+*.ts     text eol=lf
+*.mjs    text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.toml   text eol=lf
+*.sql    text eol=lf
+*.php    text eol=lf
+# svg 是 XML 文本，mime.ts L9 声明为 image/svg+xml —— 刻意**不**标 binary，
+# 写在这里是为了防止有人看到 "image/" 前缀就顺手把它加进上面的二进制段。
+*.svg    text eol=lf
+
