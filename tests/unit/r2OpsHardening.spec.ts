@@ -33,6 +33,8 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
   });
 
   it('单页正常清理路径不受影响：对象删净且 list 每页不超过 1000', async () => {
+    // 日志是本 PR 唯一的运维可见性来源，必须被断言，否则被误删无人发现
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bucket = createMockR2Bucket([
       'v2/images/a.jpg?w=100',
       'v2/images/a.jpg?w=200',
@@ -44,12 +46,15 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
     // 前缀不匹配的对象必须保留
     expect(bucket.keys()).toEqual(['v2/images/other.jpg?w=100']);
     expect(bucket.listCalls().every(c => c.limit <= 1000)).toBe(true);
+    expect(logSpy.mock.calls.some(c => String(c[0]).includes('R2 purge: removed'))).toBe(true);
+    logSpy.mockRestore();
   });
 
   it('list 永不返回空时在轮次上限处停止，不会无限循环', async () => {
     // 锁定常量值：上限被改大后这条测试仍应能发现行为漂移
     expect(R2_PURGE_MAX_ROUNDS).toBe(50);
 
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const list = vi.fn().mockResolvedValue({
       objects: [{ key: 'v2/images/a.jpg?w=1' }],
       truncated: true,
@@ -63,6 +68,9 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
     const v2Calls = list.mock.calls.filter((c: any[]) => c[0].prefix === 'v2/images/a.jpg?');
     expect(v2Calls).toHaveLength(R2_PURGE_MAX_ROUNDS);
     expect(v2Calls.every((c: any[]) => c[0].limit === 1000)).toBe(true);
+    // 命中上限必须留残留告警，否则「清理不彻底」会再次静默
+    expect(warnSpy.mock.calls.some(c => String(c[0]).includes('hit round cap'))).toBe(true);
+    warnSpy.mockRestore();
   });
 });
 
