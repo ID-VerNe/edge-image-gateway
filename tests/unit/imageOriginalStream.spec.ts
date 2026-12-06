@@ -121,7 +121,7 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(m.r2Put).toHaveBeenCalledTimes(1);
     const [env, key, , mime] = m.r2Put.mock.calls[0] as any[];
     expect((env as any).IMAGE_RESIZE_WORKER).toBeTruthy();
-    expect(key).toBe('v2//images/b.jpg?w=100');
+    expect(key).toBe('v2/images/b.jpg?w=100');
     expect(mime).toBe('image/webp');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(RESIZED_BYTES);
   });

@@ -357,12 +357,15 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // 一是原图写 R2 纯属重复占用（原图在 GitHub，L1 也会缓存），二是 20–50MB 大图
     // 整块 arrayBuffer() 会逼近 Workers 128MB 内存上限，与 PHP 分支 duplex: 'half'
     // 的流式设计矛盾。
-    // 注：resizeSkipped = isImage && isResizing && !isResizable，与 isResizable 互斥，
-    // 这里显式排除只是为了让条件与「不允许写 R2」的白名单字面一致。
+    // 前置约束：这一段对字节不做任何改写——content-encoding 等头部由源透传，长度不变；
+    // 下面的 L1 cache.put(outputResponse.clone()) 依赖「clone 早于任何读取」。将来不要在
+    // 这里插入解码/转码步骤，否则会同时破坏 Content-Length 与边缘缓存语义。
+    // `!resizeSkipped` 是冗余项：resizeSkipped = isImage && isResizing && !isResizable，
+    // 与 isResizable 互斥，此处置恒为真；保留只为让条件与「不允许写 R2」的白名单字面一致。
     const isResizeVariant =
       isImage && isResizing && isResizable && !resizeFallback && !resizeUnsupported && !resizeSkipped;
 
-    let responseBody: any = finalResponse.body;
+    let responseBody: BodyInit | null = finalResponse.body;
     if (isResizeVariant) {
       const buffer = await finalResponse.arrayBuffer();
       responseBody = buffer;
