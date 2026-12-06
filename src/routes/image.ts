@@ -9,17 +9,12 @@ import { r2Cache } from '../utils/r2Cache';
 import { normalizePath } from '../utils/path';
 import { escapeHtml } from '../utils/escape';
 import { alertThrottled } from '../utils/notifications';
-
-const TRANSFORM_PARAMS = ['w', 'h', 'q', 'fit'];
-
-const buildCacheUrl = (reqUrl: URL): string => {
-  const url = new URL(reqUrl.pathname, reqUrl.origin);
-  for (const k of TRANSFORM_PARAMS) {
-    const v = reqUrl.searchParams.get(k);
-    if (v !== null) url.searchParams.set(k, v);
-  }
-  return url.toString();
-};
+import {
+  normalizeTransformParams,
+  toSearchParams,
+  hasTransformParams,
+  buildVariantUrl,
+} from '../utils/transformParams';
 
 // @lat: [[image]]
 export const handleImageRequest = async (c: Context<AppEnvironment>) => {
@@ -117,15 +112,17 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   // pushed the request into the 60s fallback path — pure waste on every hit.
   const isResizable = /\.(jpe?g|png|webp)$/i.test(path);
   const isWebp = /\.webp$/i.test(path);
-  const width = reqUrl.searchParams.get('w');
-  const height = reqUrl.searchParams.get('h');
-  const quality = reqUrl.searchParams.get('q');
-  const fit = reqUrl.searchParams.get('fit') as any;
-  const isResizing = !!(width || height || quality || fit);
+  // 归一化 + clamp（issue #11）：非法值丢弃、越界值收敛到 [16,4096] / [1,100]，
+  // fit 只放行后端真实支持的枚举。见 src/utils/transformParams.ts
+  const transform = normalizeTransformParams(reqUrl.searchParams);
+  const transformParams = toSearchParams(transform);
+  const isResizing = hasTransformParams(transform);
   // 带变换参数但格式本身不可缩放（gif/svg/avif）：原图直出，给 1 天中等缓存
   const resizeSkipped = isImage && isResizing && !isResizable;
 
-  const cacheUrlStr = buildCacheUrl(reqUrl);
+  // 边缘缓存 URL / D1 变体 URL 由归一化参数构建，与 R2 key 同源
+  //（否则 ?w=1 和 ?w=16 会分裂成两个缓存条目却指向同一个对象）
+  const cacheUrlStr = buildVariantUrl(reqUrl, transform);
   const cacheKey = new Request(cacheUrlStr, { method: 'GET' });
   const cache = caches.default;
 
@@ -142,7 +139,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       return newResponse;
     }
 
-    const r2Key = r2Cache.generateKey(path, reqUrl.searchParams);
+    const r2Key = r2Cache.generateKey(path, transformParams);
     const r2Object = await r2Cache.get(c.env, r2Key);
 
     if (r2Object) {
@@ -190,10 +187,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
         };
 
         const resizeUrl = new URL('http://internal/resize');
-        if (width) resizeUrl.searchParams.set('w', width);
-        if (height) resizeUrl.searchParams.set('h', height);
-        if (quality) resizeUrl.searchParams.set('q', quality);
-        if (fit) resizeUrl.searchParams.set('fit', fit);
+        for (const [k, v] of transformParams) resizeUrl.searchParams.set(k, v);
 
         try {
           // PHP/GD 后端不支持 WebP 解码（415），WebP 一律走 Workers WASM 管线。
@@ -203,10 +197,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
             // PHP 分支：直接把源响应流式转发给缩放服务，避免大图整体读入内存
             //（24MP 原图可达 20-50MB，双份 buffer 会逼近 Workers 128MB 限制）
             const phpUrl = new URL(c.env.RESIZE_PHP_URL as string);
-            if (width) phpUrl.searchParams.set('w', width);
-            if (height) phpUrl.searchParams.set('h', height);
-            if (quality) phpUrl.searchParams.set('q', quality);
-            if (fit) phpUrl.searchParams.set('fit', fit);
+            for (const [k, v] of transformParams) phpUrl.searchParams.set(k, v);
             phpUrl.searchParams.set('lossless', '0');
 
             finalResponse = await fetch(phpUrl.toString(), {
@@ -378,10 +369,11 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
 
     if (!resizeFallback) {
       c.executionCtx.waitUntil(cache.put(cacheKey, outputResponse.clone()));
-      const hasTransformParams = TRANSFORM_PARAMS.some(k => reqUrl.searchParams.get(k) !== null);
+      // 用归一化后的结果判断：只带非法参数（?w=abc）的请求已退化为无变换请求，
+      // 不再登记一条实际不存在的变体
       // 变体 URL 必须登记：边缘条目只能靠 D1 的 variant_url 精确删除，
       // 不登记会让 unsupported/原图直出的条目在重传后陈旧最长 24h
-      if (hasTransformParams) {
+      if (isResizing) {
         c.executionCtx.waitUntil(recordCacheVariant(ghPath, cacheUrlStr, c.env));
       }
     }
