@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../../types/env';
 import { resolveForRead, resolveForWrite, RepoMeta } from '../../../../services/repoRouter';
 import { githubService } from '../../../../services/github';
-import { purgeFileCache } from '../../../../utils/cache';
+import { purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
 import { logger } from '../../../../utils/logger';
 import { dbService } from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
@@ -99,6 +99,7 @@ mutateApi.delete('/*', async (c) => {
 
       let deletedCount = 0;
       let deletedBytes = 0;
+      const deletedPaths: string[] = [];
       for (const item of itemsToDelete) {
         const itemPrefixCheck = checkPathPrefix(tokenInfo, item.path);
         if (!itemPrefixCheck.ok) continue;
@@ -112,15 +113,23 @@ mutateApi.delete('/*', async (c) => {
         if (delRes.ok) {
           deletedCount++;
           deletedBytes += item.size || 0;
+          deletedPaths.push(item.path);
         }
       }
 
       if (deletedCount > 0 && c.env.DB) {
         const batch = [
           c.env.DB.prepare(`UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`).bind(deletedBytes, deletedCount, repo.meta.id),
-          ...itemsToDelete.slice(0, deletedCount).map((item: any) => c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(item.path))
+          ...deletedPaths.map((deletedPath: string) => c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(deletedPath))
         ];
         await c.env.DB.batch(batch);
+      }
+
+      if (deletedCount > 0) {
+        // 目录删除不阻塞响应：R2 按前缀一次清、边缘逐条删（有上限），见 utils/cache.ts
+        c.executionCtx.waitUntil(
+          purgeDirectoryCache(path, deletedPaths, c.env, new URL(c.req.url).origin)
+        );
       }
 
       c.executionCtx.waitUntil(logger.recordAudit(c, 'DELETE_DIR', { path, deletedCount }));
