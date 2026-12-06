@@ -1,4 +1,22 @@
 import { Bindings } from '../types/env';
+import { r2VariantBaseKeys } from './r2Cache';
+
+/** R2 list/delete 单次上限为 1000 个 key，分页删除避免变体过多时漏删。 */
+const R2_PAGE_LIMIT = 1000;
+/** 轮次保护：极端情况下避免死循环。 */
+const R2_MAX_ROUNDS = 50;
+
+/**
+ * 删除某个 prefix 下的全部 R2 对象。
+ * 每轮都从空 cursor 重新列举（边删边翻页会让游标失效），直到列不出对象为止。
+ */
+async function deleteByPrefix(bucket: R2Bucket, prefix: string) {
+  for (let round = 0; round < R2_MAX_ROUNDS; round++) {
+    const page = await bucket.list({ prefix, limit: R2_PAGE_LIMIT });
+    if (page.objects.length === 0) return;
+    await bucket.delete(page.objects.map(o => o.key));
+  }
+}
 
 /**
  * Records a cached image variant URL for future granular purge.
@@ -54,27 +72,13 @@ export const purgeFileCache = async (path: string, env: Bindings, origin: string
 
   // 3. Delete from R2 by prefix (all stored variants)
   if (env.CACHE_BUCKET) {
-    const r2Prefix = `v2/${path}?`;
+    // 写入/清理两侧共用同一套 key 归一化（issue #9），并覆盖历史 `v2//...` 双斜杠存量对象
     try {
-      const objects = await env.CACHE_BUCKET.list({ prefix: r2Prefix });
-      if (objects.objects.length > 0) {
-        await env.CACHE_BUCKET.delete(objects.objects.map(o => o.key));
-      }
-      const v1Prefix = `v1/${path}?`;
-      try {
-        const v1Objects = await env.CACHE_BUCKET.list({ prefix: v1Prefix });
-        if (v1Objects.objects.length > 0) {
-          await env.CACHE_BUCKET.delete(v1Objects.objects.map(o => o.key));
-        }
-      } catch { /* best-effort cleanup of old v1 keys */ }
-      const baseKey = `v2/${path}`;
-      try {
+      for (const baseKey of r2VariantBaseKeys(path)) {
+        await deleteByPrefix(env.CACHE_BUCKET, `${baseKey}?`);
+        // 兜底删除无 query 的裸 key
         await env.CACHE_BUCKET.delete(baseKey);
-      } catch { /* best-effort */ }
-      const v1BaseKey = `v1/${path}`;
-      try {
-        await env.CACHE_BUCKET.delete(v1BaseKey);
-      } catch { /* best-effort */ }
+      }
     } catch (err) {
       console.error('Failed to purge R2 variants:', err);
     }

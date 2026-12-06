@@ -7,6 +7,42 @@ import { Bindings } from '../types/env';
 // @lat: [[r2Cache]]
 const ALLOWED_TRANSFORM_PARAMS = new Set(['w', 'h', 'q', 'fit']);
 
+/**
+ * Normalize the file-path segment of an R2 key.
+ *
+ * 写入侧 path 来自 normalizePath()（必带前导 `/`），清理侧来自 admin API
+ * （已去掉首尾斜杠）。两侧必须产出同一字符串，否则 `v2//a.jpg?w=100` 与
+ * `v2/a.jpg?` 这样的 prefix 永远匹配不上，purge 恒为空（issue #9）。
+ * 规则：反斜杠转正斜杠、去首尾斜杠、折叠重复斜杠。
+ */
+export function normalizeR2Path(path: string): string {
+  return path
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+/** key 的版本前缀；v1 是历史版本，仍需参与清理。 */
+const R2_KEY_VERSIONS = ['v2', 'v1'] as const;
+
+/**
+ * Base keys (no query string) under which all variants of a file may live.
+ *
+ * 历史 bug 期间写入的 key 形如 `v2//a.jpg?w=100`（path 带前导 `/`），线上桶里
+ * 可能仍有存量对象，所以清理时新旧两种形态都要覆盖（向后兼容）。
+ */
+export function r2VariantBaseKeys(path: string): string[] {
+  const normalized = normalizeR2Path(path);
+  const keys: string[] = [];
+  for (const version of R2_KEY_VERSIONS) {
+    keys.push(`${version}/${normalized}`);
+    // 存量 key：多一个斜杠
+    keys.push(`${version}//${normalized}`);
+  }
+  return keys;
+}
+
 export const r2Cache = {
   generateKey(path: string, params: URLSearchParams): string {
     const parts: string[] = [];
@@ -18,7 +54,7 @@ export const r2Cache = {
     }
     parts.sort();
     const queryStr = parts.length > 0 ? `?${parts.join('&')}` : '';
-    return `v2/${path}${queryStr}`;
+    return `v2/${normalizeR2Path(path)}${queryStr}`;
   },
 
   /**
