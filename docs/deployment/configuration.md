@@ -186,7 +186,7 @@ R2 **不会**因为对象 metadata 里的时间戳过期而自动删除对象，
 | Rule name | `expire-image-variants-30d` | 任意可辨识名称 |
 | Prefix | `v2/` | 只作用于当前变体前缀，不影响其它前缀对象 |
 | Condition | `Delete objects after 30 days` | 按**对象年龄**（创建时长）判定（R2 不支持按 last access 淘汰） |
-| Status | Enabled | 保存后**异步**生效，通常在 24 小时内开始回收，不是即时删除 |
+| Status | Enabled | 保存后**异步**生效，通常在 24 小时内完成回收，不是即时删除 |
 
 5. 若桶中仍残留旧版本变体（`v1/` 前缀），可再加一条同参数、Prefix 为 `v1/` 的规则；确认无残留后即可删除该规则。
 

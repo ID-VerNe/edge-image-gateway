@@ -85,6 +85,10 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
       'R2 purge: hit round cap (50 × 1000) after 50 object(s), ' +
       '可能仍有残留 under prefix "v2/images/a.jpg?"';
     expect(warnSpy.mock.calls.map(c => String(c[0]))).toContain(expectedWarn);
+    // 恰好 4 条：r2VariantBaseKeys 产出 v2/、v2//、v1/、v1// 四个前缀，
+    // 每个前缀都会打满 50 轮上限并各留一条残留告警。少一条说明某个前缀被漏清，
+    // 此时 toContain 仍会通过，必须靠总条数兜住（只锁文案不锁条数会漏掉这类回归）。
+    expect(warnSpy).toHaveBeenCalledTimes(4);
   });
 });
 
