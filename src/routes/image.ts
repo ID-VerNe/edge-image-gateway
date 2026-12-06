@@ -301,7 +301,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       responseHeaders.set('X-Resize-Fallback', resizeFallback);
     } else if (resizeUnsupported) {
       // 格式/尺寸超出后端能力：结果确定，给 1 天缓存（可进边缘）避免反复回源重算。
-      // 注意不能写 R2：R2 变体是 immutable + 7 天，且命中时不看 cachedAt 直接续期，
+      // 注意不能写 R2：R2 变体是 immutable + 7 天，且命中时不校验任何时间戳直接续期，
       // 会把原图长期固化在缩略图 key 上，后续能力升级也无法自愈。
       responseHeaders.set('Cache-Control', 'public, max-age=86400');
       responseHeaders.set('X-Resize-Fallback', 'unsupported');
@@ -364,7 +364,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       // R2 变体是 immutable + 7 天且不自动过期，写入失败也不影响本次响应（best-effort）
       c.executionCtx.waitUntil((async () => {
         try {
-          await r2Cache.put(c.env, r2Key, buffer, detectedMime);
+          await r2Cache.put(c.env, r2Key, buffer, detectedMime, c.executionCtx);
           logger.info('cache_save_r2', { path, key: r2Key });
         } catch (e: any) {
           logger.error('cache_save_r2_failed', { path, error: e.message });
