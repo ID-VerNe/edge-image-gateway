@@ -5,6 +5,30 @@ import { logger } from '../utils/logger';
 // 本地内存缓存（per-isolate）：作为 KV 的前置快速路径
 const localCache = new Map<string, { count: number; expires: number }>();
 const localBans = new Map<string, number>();
+const localBanMisses = new Map<string, number>();
+
+const NEGATIVE_BAN_TTL_MS = 60 * 1000;
+const NEGATIVE_BAN_MAX_ENTRIES = 1000;
+
+const setNegativeBanMiss = (ip: string, expiresAt: number, now: number) => {
+  if (localBanMisses.has(ip)) {
+    localBanMisses.delete(ip);
+  } else if (localBanMisses.size >= NEGATIVE_BAN_MAX_ENTRIES) {
+    for (const [key, exp] of localBanMisses.entries()) {
+      if (exp <= now) {
+        localBanMisses.delete(key);
+      }
+    }
+    while (localBanMisses.size >= NEGATIVE_BAN_MAX_ENTRIES) {
+      const oldestKey = localBanMisses.keys().next().value;
+      if (oldestKey === undefined) break;
+      localBanMisses.delete(oldestKey);
+    }
+  }
+  localBanMisses.set(ip, expiresAt);
+};
+
+export const getNegativeBanCacheSize = () => localBanMisses.size;
 
 /**
  * 增强版限流器（内存 + KV 混合）
@@ -42,13 +66,22 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
   const kv = (c.env as any).REPO_REGISTRY as KVNamespace | undefined;
   if (kv) {
-    try {
-      const kvBan = await kv.get(`ban::${ip}`);
-      if (kvBan) {
-        localBans.set(ip, now + 300000);
-        return c.text('Forbidden: Temporarily banned.', 403);
+    const negativeBanExpiry = localBanMisses.get(ip);
+    const hasFreshNegativeBan = negativeBanExpiry !== undefined && negativeBanExpiry > now;
+    if (!hasFreshNegativeBan) {
+      if (negativeBanExpiry !== undefined) {
+        localBanMisses.delete(ip);
       }
-    } catch { /* KV 不可用时降级为纯内存限流 */ }
+      try {
+        const kvBan = await kv.get(`ban::${ip}`, { cacheTtl: 60 });
+        if (kvBan) {
+          localBanMisses.delete(ip);
+          localBans.set(ip, now + 300000);
+          return c.text('Forbidden: Temporarily banned.', 403);
+        }
+        setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS, now);
+      } catch { /* KV 不可用时降级为纯内存限流，不缓存错误 */ }
+    }
   }
 
   // 2. 限流计数（分类桶：admin / pub 独立计数，同一 IP 混合访问互不干扰）
@@ -92,6 +125,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     // 超阈值 → 封禁 5 分钟：本地 + KV（跨 isolate 生效）
     if (newErrorCount > 20) {
       logger.error('404_threshold_exceeded', { ip, count: newErrorCount });
+      localBanMisses.delete(ip);
       localBans.set(ip, now + 300000);
       if (kv) {
         try {

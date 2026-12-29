@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { AppEnvironment } from '../../../types/env';
-import { listAllRepos, RepoMeta, getCurrentWriteId, getTokenFromEnv, getRepoById, invalidateRepoCache } from '../../../services/repoRouter';
+import { listAllRepos, RepoMeta, getCurrentWriteId, getRepoSnapshot, getTokenFromEnv, getRepoById, invalidateRepoCache } from '../../../services/repoRouter';
 import { Buffer } from 'node:buffer';
 import { githubService } from '../../../services/github';
 import { logger } from '../../../utils/logger';
@@ -9,8 +9,7 @@ import { dbService } from '../../../services/database';
 const repoApi = new Hono<AppEnvironment>();
 
 repoApi.get('/', async (c) => {
-  const repos = await listAllRepos(c.env, true);
-  const currentWriteId = await getCurrentWriteId(c.env, true);
+  const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
   return c.json({ repos, currentWriteId });
 });
 
