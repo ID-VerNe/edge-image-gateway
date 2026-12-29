@@ -7,7 +7,7 @@
  * uncomfortably close to the limit. Going higher (40MP+ = 160MB+)
  * will OOM at decode, so the cap is physics-bounded, not arbitrary.
  */
-import type { InputFormat, FitMode } from './types';
+import type { InputFormat, FitMode, DecodedImage } from './types';
 
 // 24MP total — fits 4K×6K camera output. Peak RGBA = 96MB.
 // DO NOT raise total above ~26MP without tiling or a WASM decoder.
@@ -185,9 +185,30 @@ export class ResizeValidationError extends Error {
   }
 }
 
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface TargetSpec {
+  w: number;
+  h: number;
+  crop: CropRect;
+}
+
+export interface ComputeTargetOptions {
+  /** Allow upscaling beyond source dimensions. Default false. */
+  enlarge?: boolean;
+  /** Allow omitting both width and height (e.g. quality-only or lossless re-encode). Default false. */
+  allowQualityOnly?: boolean;
+}
+
 /**
- * Compute target dimensions honoring fit mode + aspect ratio.
- * Returns integer dims >= 1.
+ * Compute target dimensions and centered source crop honoring fit mode,
+ * aspect ratio, and default no-upscaling.
+ * Returns integer dims >= 1 and crop rectangle within source bounds.
  */
 export function computeTarget(
   srcW: number,
@@ -195,54 +216,145 @@ export function computeTarget(
   targetW: number | undefined,
   targetH: number | undefined,
   fit: FitMode,
-): { w: number; h: number } {
-  if (!targetW && !targetH) {
-    throw new ResizeValidationError('width or height required', 422);
-  }
+  options?: ComputeTargetOptions,
+): TargetSpec {
+  const enlarge = options?.enlarge === true;
+  const allowQualityOnly = options?.allowQualityOnly === true;
+
   if (srcW <= 0 || srcH <= 0) {
     throw new ResizeValidationError('invalid source dimensions', 422);
   }
+
+  const hasW = targetW !== undefined;
+  const hasH = targetH !== undefined;
+
+  if (!hasW && !hasH) {
+    if (allowQualityOnly) {
+      return { w: srcW, h: srcH, crop: { x: 0, y: 0, w: srcW, h: srcH } };
+    }
+    throw new ResizeValidationError('width or height required', 422);
+  }
+
+  if (
+    (hasW && (!Number.isFinite(targetW) || targetW <= 0)) ||
+    (hasH && (!Number.isFinite(targetH) || targetH <= 0))
+  ) {
+    throw new ResizeValidationError('target dimensions must be >= 1', 422);
+  }
+
+  if (fit !== 'cover' && fit !== 'contain' && fit !== 'inside' && fit !== 'fill') {
+    throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
+  }
+
   const aspect = srcW / srcH;
+  let w = 0;
+  let h = 0;
+  let crop: CropRect = { x: 0, y: 0, w: srcW, h: srcH };
 
-  let w = targetW ?? 0;
-  let h = targetH ?? 0;
+  if (!hasW || !hasH) {
+    // Single-dimension request: aspect-preserving scaling without cropping.
+    if (hasW) {
+      const scale = targetW! / srcW;
+      if (!enlarge && scale >= 1) {
+        w = srcW;
+        h = srcH;
+      } else {
+        w = Math.max(1, Math.round(targetW!));
+        h = Math.max(1, Math.round(w / aspect));
+      }
+    } else {
+      const scale = targetH! / srcH;
+      if (!enlarge && scale >= 1) {
+        w = srcW;
+        h = srcH;
+      } else {
+        h = Math.max(1, Math.round(targetH!));
+        w = Math.max(1, Math.round(h * aspect));
+      }
+    }
+  } else {
+    const reqW = targetW!;
+    const reqH = targetH!;
 
-  switch (fit) {
-    case 'cover': {
-      if (w === 0) w = Math.round(h * aspect);
-      if (h === 0) h = Math.round(w / aspect);
-      // cover: fill both, crop overflow — but since we don't crop here,
-      // behave like 'inside' when only one dim is given; both given → scale to cover.
-      if (targetW && targetH) {
-        const scale = Math.max(targetW / srcW, targetH / srcH);
-        w = Math.max(1, Math.round(srcW * scale));
-        h = Math.max(1, Math.round(srcH * scale));
+    switch (fit) {
+      case 'cover': {
+        if (!enlarge && (reqW > srcW || reqH > srcH)) {
+          // Scale target box down proportionally to fit within source while preserving requested aspect ratio.
+          const boxScale = Math.min(srcW / reqW, srcH / reqH);
+          w = Math.min(srcW, Math.max(1, Math.round(reqW * boxScale)));
+          h = Math.min(srcH, Math.max(1, Math.round(reqH * boxScale)));
+        } else {
+          w = Math.max(1, Math.round(reqW));
+          h = Math.max(1, Math.round(reqH));
+        }
+
+        const targetAspect = w / h;
+        if (aspect > targetAspect) {
+          // Source is wider than target aspect: crop horizontally from center.
+          const cropH = srcH;
+          const cropW = Math.max(1, Math.min(srcW, Math.round(srcH * targetAspect)));
+          const cropX = Math.floor((srcW - cropW) / 2);
+          crop = { x: cropX, y: 0, w: cropW, h: cropH };
+        } else if (aspect < targetAspect) {
+          // Source is taller than target aspect: crop vertically from center.
+          const cropW = srcW;
+          const cropH = Math.max(1, Math.min(srcH, Math.round(srcW / targetAspect)));
+          const cropY = Math.floor((srcH - cropH) / 2);
+          crop = { x: 0, y: cropY, w: cropW, h: cropH };
+        }
+        break;
       }
-      break;
-    }
-    case 'contain':
-    case 'inside': {
-      if (w === 0) w = Math.round(h * aspect);
-      if (h === 0) h = Math.round(w / aspect);
-      if (targetW && targetH) {
-        const scale = Math.min(targetW / srcW, targetH / srcH);
-        w = Math.max(1, Math.round(srcW * scale));
-        h = Math.max(1, Math.round(srcH * scale));
+      case 'contain':
+      case 'inside': {
+        const scale = Math.min(reqW / srcW, reqH / srcH);
+        if (!enlarge && scale >= 1) {
+          w = srcW;
+          h = srcH;
+        } else {
+          w = Math.max(1, Math.round(srcW * scale));
+          h = Math.max(1, Math.round(srcH * scale));
+        }
+        break;
       }
-      break;
+      case 'fill': {
+        w = Math.max(1, Math.round(reqW));
+        h = Math.max(1, Math.round(reqH));
+        if (!enlarge) {
+          w = Math.min(srcW, w);
+          h = Math.min(srcH, h);
+        }
+        break;
+      }
     }
-    case 'fill': {
-      w = w || Math.round((h || 1) * aspect);
-      h = h || Math.round(w / aspect);
-      break;
-    }
-    default:
-      throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
   }
 
   if (w < 1 || h < 1) throw new ResizeValidationError('target dimensions must be >= 1', 422);
   if (w > MAX_DIM || h > MAX_DIM) throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
-  return { w, h };
+  return { w, h, crop };
+}
+
+/**
+ * Extract a rectangular RGBA region from a decoded frame before resizing.
+ * Returns the original buffer zero-copy when the crop equals the full frame.
+ */
+export function cropRgba(
+  src: Uint8Array,
+  srcW: number,
+  srcH: number,
+  crop: CropRect,
+): DecodedImage {
+  if (crop.x === 0 && crop.y === 0 && crop.w === srcW && crop.h === srcH) {
+    return { data: src, width: srcW, height: srcH };
+  }
+  const out = new Uint8Array(crop.w * crop.h * 4);
+  const srcStride = srcW * 4;
+  const rowBytes = crop.w * 4;
+  const xOffset = crop.x * 4;
+  for (let y = 0; y < crop.h; y++) {
+    const srcStart = (crop.y + y) * srcStride + xOffset;
+    out.set(src.subarray(srcStart, srcStart + rowBytes), y * rowBytes);
+  }
+  return { data: out, width: crop.w, height: crop.h };
 }
 
 export function assertInputWithinBounds(

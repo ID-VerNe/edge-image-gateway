@@ -10,7 +10,8 @@ import { normalizePath } from '../utils/path';
 import { escapeHtml } from '../utils/escape';
 import { alertThrottled } from '../utils/notifications';
 import {
-  normalizeTransformParams,
+  normalizeTransformParamsWithMeta,
+  formatTransformAdjustments,
   toSearchParams,
   hasTransformParams,
   buildVariantUrl,
@@ -123,8 +124,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   const isResizable = /\.(jpe?g|png|webp)$/i.test(path);
   const isWebp = /\.webp$/i.test(path);
   // 归一化 + clamp（issue #11）：非法值丢弃、越界值收敛到 [16,4096] / [1,100]，
-  // fit 只放行后端真实支持的枚举。见 src/utils/transformParams.ts
-  const transform = normalizeTransformParams(reqUrl.searchParams);
+  // fit 只放行后端真实支持的枚举，无尺寸时丢弃孤立 fit/enlarge。见 src/utils/transformParams.ts
+  const { params: transform, adjustments } = normalizeTransformParamsWithMeta(reqUrl.searchParams);
+  const transformAdjustedHeader = formatTransformAdjustments(adjustments);
   const transformParams = toSearchParams(transform);
   const isResizing = hasTransformParams(transform);
   const canUseR2Cache = isImage && isResizing && isResizable;
@@ -147,6 +149,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       
       const newResponse = new Response(cachedResponse.body, cachedResponse);
       newResponse.headers.set('X-Cache', 'HIT');
+      if (transformAdjustedHeader) {
+        newResponse.headers.set('X-Transform-Adjusted', transformAdjustedHeader);
+      }
       return newResponse;
     }
 
@@ -167,6 +172,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
 
         const r2Response = new Response(r2Object.body, { headers: responseHeaders });
         c.executionCtx.waitUntil(cache.put(cacheKey, r2Response.clone()));
+        if (transformAdjustedHeader) {
+          r2Response.headers.set('X-Transform-Adjusted', transformAdjustedHeader);
+        }
         return r2Response;
       }
     }
@@ -254,11 +262,17 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
             if (!finalResponse.ok) {
               const backend = usePhpBackend ? 'php' : 'worker';
               const isAuthErr = finalResponse.status === 401 || finalResponse.status === 403;
-              // 413/415 只有在 worker 后端才是"输入本身解不了"（格式不支持 / 超解码上限）。
-              // PHP 后端此时只会收到 jpg/png：415 更可能是 GD/代理异常，413 更可能是宿主机
-              // nginx 的 client_max_body_size —— 两者都是故障，必须保留 60s + 告警。
+              // 413/415 在 worker 后端表示"输入本身解不了"（格式不支持 / 超解码上限）。
+              // PHP 后端只有在显式携带 X-Resize-Error: input-too-large 的 413 时才是输入超像素/尺寸上限；
+              // 无该头的 413（如 nginx client_max_body_size 或请求体截断）以及 415（GD/代理异常）
+              // 均属于基础设施故障，必须保留 60s + 告警。
+              const isPhpInputTooLarge =
+                usePhpBackend &&
+                finalResponse.status === 413 &&
+                finalResponse.headers.get('X-Resize-Error') === 'input-too-large';
               const isUnsupported =
-                !usePhpBackend && (finalResponse.status === 413 || finalResponse.status === 415);
+                (!usePhpBackend && (finalResponse.status === 413 || finalResponse.status === 415)) ||
+                isPhpInputTooLarge;
               logger.warn('resize_worker_failed', {
                 path, status: finalResponse.status, backend,
               });
@@ -414,6 +428,10 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       if (isResizing) {
         c.executionCtx.waitUntil(recordCacheVariant(ghPath, cacheUrlStr, c.env));
       }
+    }
+
+    if (transformAdjustedHeader) {
+      outputResponse.headers.set('X-Transform-Adjusted', transformAdjustedHeader);
     }
 
     const duration = Date.now() - startTime;

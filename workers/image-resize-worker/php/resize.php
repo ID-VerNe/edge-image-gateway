@@ -11,14 +11,15 @@
  *
  * Two body formats:
  *   1. Raw binary body (Content-Type: application/octet-stream)
- *      Params from query string: w, h, q, fit, lossless
- *   2. JSON body: { image: "<base64>", width, height, quality, fit, lossless }
+ *      Params from query string: w, h, q, fit, enlarge, lossless
+ *   2. JSON body: { image: "<base64>", width, height, quality, fit, enlarge, lossless }
  *
  * Query params / JSON fields:
  *   w / width       — target width (px)
  *   h / height      — target height (px)
  *   q / quality     — WebP quality 1-100 (default 80)
  *   fit             — cover | contain | inside | fill (default cover)
+ *   enlarge         — 1/true to allow upscaling beyond source dimensions (default false)
  *   lossless        — 1/true for lossless WebP
  *
  * Auth: X-Api-Key header.
@@ -41,9 +42,12 @@ $API_KEY = is_string($envApiKey) ? $envApiKey : '';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function jsonError(string $msg, int $status): never {
+function jsonError(string $msg, int $status, array $headers = []): never {
     http_response_code($status);
     header('Content-Type: application/json');
+    foreach ($headers as $name => $value) {
+        header("{$name}: {$value}");
+    }
     echo json_encode(['error' => $msg]);
     exit;
 }
@@ -58,8 +62,21 @@ function detectFormat(string $bytes): ?string {
 
 function numVal($v): ?float {
     if ($v === null || $v === '' || $v === false) return null;
-    if (is_numeric($v)) return (float)$v;
+    if (is_numeric($v)) {
+        $f = (float)$v;
+        return is_finite($f) ? $f : null;
+    }
     return null;
+}
+
+function parseBoolParam($v): bool {
+    if (is_bool($v)) return $v;
+    if (is_int($v) || is_float($v)) return $v === 1 || $v === 1.0;
+    if (is_string($v)) {
+        $s = strtolower(trim($v));
+        return $s === '1' || $s === 'true';
+    }
+    return false;
 }
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
@@ -107,9 +124,10 @@ if (str_contains($contentType, 'application/json')) {
     }
     $width   = numVal($body['width'] ?? null);
     $height  = numVal($body['height'] ?? null);
-    $quality = numVal($body['quality'] ?? null);
+    $rawQuality = numVal($body['quality'] ?? null);
     $fit     = $body['fit'] ?? 'cover';
-    $lossless = !empty($body['lossless']);
+    $enlarge = parseBoolParam($body['enlarge'] ?? false);
+    $lossless = parseBoolParam($body['lossless'] ?? false);
     unset($body);
 } else {
     // Raw binary body
@@ -121,13 +139,15 @@ if (str_contains($contentType, 'application/json')) {
     unset($rawInput);
     $width   = numVal($_GET['w'] ?? $_GET['width'] ?? null);
     $height  = numVal($_GET['h'] ?? $_GET['height'] ?? null);
-    $quality = numVal($_GET['q'] ?? $_GET['quality'] ?? null);
+    $rawQuality = numVal($_GET['q'] ?? $_GET['quality'] ?? null);
     $fit     = $_GET['fit'] ?? 'cover';
-    $lossless = ($_GET['lossless'] ?? '') === '1' || ($_GET['lossless'] ?? '') === 'true';
+    $enlarge = parseBoolParam($_GET['enlarge'] ?? '');
+    $lossless = parseBoolParam($_GET['lossless'] ?? '');
 }
 
-$quality = $quality ?? 80;
-$quality = max(1, min(100, (int)$quality));
+$hasQualityParam = ($rawQuality !== null);
+$quality = $rawQuality ?? 80;
+$quality = max(1, min(100, (int)round($quality)));
 
 // ─── Detect format ───────────────────────────────────────────────────────────
 
@@ -143,7 +163,7 @@ if ($imgInfo !== false) {
     $preflightW = (int)($imgInfo[0] ?? 0);
     $preflightH = (int)($imgInfo[1] ?? 0);
     if ($preflightW > MAX_DIM || $preflightH > MAX_DIM || ($preflightW * $preflightH) > MAX_INPUT_PIXELS) {
-        jsonError("input image too large: {$preflightW}x{$preflightH}", 413);
+        jsonError("input image too large: {$preflightW}x{$preflightH}", 413, ['X-Resize-Error' => 'input-too-large']);
     }
 }
 
@@ -174,57 +194,114 @@ $srcH = imagesy($src);
 // Check input bounds
 if ($srcW > MAX_DIM || $srcH > MAX_DIM || ($srcW * $srcH) > MAX_INPUT_PIXELS) {
     imagedestroy($src);
-    jsonError("input image too large: {$srcW}x{$srcH}", 413);
+    jsonError("input image too large: {$srcW}x{$srcH}", 413, ['X-Resize-Error' => 'input-too-large']);
 }
 
-// ─── Compute target ──────────────────────────────────────────────────────────
+// ─── Compute target & centered source crop ───────────────────────────────────
 
-if (!$width && !$height) {
-    imagedestroy($src);
-    jsonError('width or height required', 422);
-}
+$allowQualityOnly = $hasQualityParam || $lossless;
+$hasW = ($width !== null);
+$hasH = ($height !== null);
 
-$aspect = $srcW / $srcH;
+$srcX = 0;
+$srcY = 0;
+$cropW = $srcW;
+$cropH = $srcH;
 
-switch ($fit) {
-    case 'cover':
-        if ($width && $height) {
-            $scale = max($width / $srcW, $height / $srcH);
-            $tW = (int)round($srcW * $scale);
-            $tH = (int)round($srcH * $scale);
-        } elseif ($width) {
-            $tW = (int)$width;
-            $tH = (int)round($tW / $aspect);
-        } else {
-            $tH = (int)$height;
-            $tW = (int)round($tH * $aspect);
-        }
-        break;
-    case 'contain':
-    case 'inside':
-        if ($width && $height) {
-            $scale = min($width / $srcW, $height / $srcH);
-            $tW = (int)round($srcW * $scale);
-            $tH = (int)round($srcH * $scale);
-        } elseif ($width) {
-            $tW = (int)$width;
-            $tH = (int)round($tW / $aspect);
-        } else {
-            $tH = (int)$height;
-            $tW = (int)round($tH * $aspect);
-        }
-        break;
-    case 'fill':
-        $tW = $width ? (int)$width : (int)round(($height ?: 1) * $aspect);
-        $tH = $height ? (int)$height : (int)round($tW / $aspect);
-        break;
-    default:
+if (!$hasW && !$hasH) {
+    if ($allowQualityOnly) {
+        $tW = $srcW;
+        $tH = $srcH;
+    } else {
+        imagedestroy($src);
+        jsonError('width or height required', 422);
+    }
+} else {
+    if (($hasW && $width <= 0) || ($hasH && $height <= 0)) {
+        imagedestroy($src);
+        jsonError('target dimensions must be >= 1', 422);
+    }
+
+    if (!in_array($fit, ['cover', 'contain', 'inside', 'fill'], true)) {
         imagedestroy($src);
         jsonError("unsupported fit: {$fit}", 422);
+    }
+
+    $aspect = $srcW / $srcH;
+
+    if (!$hasW || !$hasH) {
+        // Single-dimension request: aspect-preserving scaling without cropping.
+        if ($hasW) {
+            $scale = $width / $srcW;
+            if (!$enlarge && $scale >= 1.0) {
+                $tW = $srcW;
+                $tH = $srcH;
+            } else {
+                $tW = max(1, (int)round($width));
+                $tH = max(1, (int)round($tW / $aspect));
+            }
+        } else {
+            $scale = $height / $srcH;
+            if (!$enlarge && $scale >= 1.0) {
+                $tW = $srcW;
+                $tH = $srcH;
+            } else {
+                $tH = max(1, (int)round($height));
+                $tW = max(1, (int)round($tH * $aspect));
+            }
+        }
+    } else {
+        switch ($fit) {
+            case 'cover':
+                if (!$enlarge && ($width > $srcW || $height > $srcH)) {
+                    $boxScale = min($srcW / $width, $srcH / $height);
+                    $tW = min($srcW, max(1, (int)round($width * $boxScale)));
+                    $tH = min($srcH, max(1, (int)round($height * $boxScale)));
+                } else {
+                    $tW = max(1, (int)round($width));
+                    $tH = max(1, (int)round($height));
+                }
+
+                $targetAspect = $tW / $tH;
+                if ($aspect > $targetAspect) {
+                    $cropH = $srcH;
+                    $cropW = max(1, min($srcW, (int)round($srcH * $targetAspect)));
+                    $srcX = intdiv($srcW - $cropW, 2);
+                    $srcY = 0;
+                } elseif ($aspect < $targetAspect) {
+                    $cropW = $srcW;
+                    $cropH = max(1, min($srcH, (int)round($srcW / $targetAspect)));
+                    $srcX = 0;
+                    $srcY = intdiv($srcH - $cropH, 2);
+                }
+                break;
+            case 'contain':
+            case 'inside':
+                $scale = min($width / $srcW, $height / $srcH);
+                if (!$enlarge && $scale >= 1.0) {
+                    $tW = $srcW;
+                    $tH = $srcH;
+                } else {
+                    $tW = max(1, (int)round($srcW * $scale));
+                    $tH = max(1, (int)round($srcH * $scale));
+                }
+                break;
+            case 'fill':
+                $tW = max(1, (int)round($width));
+                $tH = max(1, (int)round($height));
+                if (!$enlarge) {
+                    $tW = min($srcW, $tW);
+                    $tH = min($srcH, $tH);
+                }
+                break;
+        }
+    }
 }
 
-$tW = max(1, $tW);
-$tH = max(1, $tH);
+if ($tW < 1 || $tH < 1) {
+    imagedestroy($src);
+    jsonError('target dimensions must be >= 1', 422);
+}
 
 if ($tW > MAX_DIM || $tH > MAX_DIM) {
     imagedestroy($src);
@@ -234,9 +311,10 @@ if ($tW > MAX_DIM || $tH > MAX_DIM) {
 // ─── Resize ──────────────────────────────────────────────────────────────────
 
 $targetPx = $tW * $tH;
+$isFullFrame = ($srcX === 0 && $srcY === 0 && $cropW === $srcW && $cropH === $srcH);
 
-// If no resize needed, output directly
-if ($tW === $srcW && $tH === $srcH) {
+// If no crop or resize needed, output directly
+if ($isFullFrame && $tW === $srcW && $tH === $srcH) {
     $dst = $src;
 } else {
     $dst = imagecreatetruecolor($tW, $tH);
@@ -252,7 +330,7 @@ if ($tW === $srcW && $tH === $srcH) {
         $bg = imagecolorallocate($dst, 255, 255, 255);
         imagefill($dst, 0, 0, $bg);
     }
-    imagecopyresampled($dst, $src, 0, 0, 0, 0, $tW, $tH, $srcW, $srcH);
+    imagecopyresampled($dst, $src, 0, 0, $srcX, $srcY, $tW, $tH, $cropW, $cropH);
 
     // ─── Unsharp mask (only for ≤8MP target) ────────────────────────────────
     // GD doesn't have a built-in unsharp mask, so we skip this for now.

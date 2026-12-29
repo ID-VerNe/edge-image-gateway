@@ -11,6 +11,7 @@ import {
   detectFormat,
   toBytes,
   computeTarget,
+  cropRgba,
   assertInputWithinBounds,
   readJpegDimensions,
   readPngDimensions,
@@ -136,17 +137,23 @@ export function createResizeApp(deps: ResizeAppDeps) {
       return jsonError(c, e?.message || 'decode failed', status);
     }
 
-    // 3. Compute target dims
+    // 3. Compute target dims & crop
     const fit: FitMode = (req.fit as FitMode) || 'cover';
     let target;
     try {
-      target = computeTarget(decoded.width, decoded.height, req.width, req.height, fit);
+      target = computeTarget(decoded.width, decoded.height, req.width, req.height, fit, {
+        enlarge: req.enlarge === true,
+        allowQualityOnly: req.quality !== undefined || req.lossless === true,
+      });
     } catch (e: any) {
       const status = e instanceof ResizeValidationError ? e.status : 422;
       return jsonError(c, e?.message || 'invalid target', status);
     }
 
-    // No-op if already at target size — still re-encode to WebP.
+    // Crop RGBA region before resize so peak memory stays within the 128MB limit.
+    const cropped = cropRgba(decoded.data, decoded.width, decoded.height, target.crop);
+
+    // No-op if cropped frame is already at target size — still re-encode to WebP.
     const filter: ResizeFilter = (req.filter as ResizeFilter) || 'lanczos3';
     const targetPx = target.w * target.h;
 
@@ -154,13 +161,13 @@ export function createResizeApp(deps: ResizeAppDeps) {
     const unsharpAmount = targetPx <= UNSHARP_MAX_PX ? req.unsharpAmount : undefined;
 
     const resized =
-      target.w === decoded.width && target.h === decoded.height
-        ? decoded
+      target.w === cropped.width && target.h === cropped.height
+        ? cropped
         : {
             data: deps.resize({
-              src: decoded.data,
-              width: decoded.width,
-              height: decoded.height,
+              src: cropped.data,
+              width: cropped.width,
+              height: cropped.height,
               toWidth: target.w,
               toHeight: target.h,
               filter,
@@ -221,8 +228,9 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
       height: num(body.height),
       quality: num(body.quality),
       fit: body.fit,
+      enlarge: bool(body.enlarge),
       filter: body.filter,
-      lossless: body.lossless,
+      lossless: bool(body.lossless),
       unsharpAmount: num(body.unsharpAmount),
       unsharpRadius: num(body.unsharpRadius),
       unsharpThreshold: num(body.unsharpThreshold),
@@ -238,12 +246,23 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
     height: num(q('h') || q('height')),
     quality: num(q('q') || q('quality')),
     fit: q('fit'),
+    enlarge: bool(q('enlarge')),
     filter: q('filter'),
-    lossless: q('lossless') === '1' || q('lossless') === 'true',
+    lossless: bool(q('lossless')),
     unsharpAmount: num(q('unsharpAmount') || q('usm')),
     unsharpRadius: num(q('unsharpRadius')),
     unsharpThreshold: num(q('unsharpThreshold')),
   };
+}
+
+function bool(v: unknown): boolean {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v === 1;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    return s === '1' || s === 'true';
+  }
+  return false;
 }
 
 function num(v: any): number | undefined {

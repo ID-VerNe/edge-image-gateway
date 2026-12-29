@@ -28,7 +28,7 @@ import WEBP_ENC_WASM from '@jsquash/webp/codec/enc/webp_enc.wasm';
 
 /** Default WebP encode options (from @jsquash/webp/meta.js). */
 const DEFAULT_OPTIONS = {
-  quality: 75,
+  quality: 80,
   target_size: 0,
   target_PSNR: 0,
   method: 4,
