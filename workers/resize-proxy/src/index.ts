@@ -17,7 +17,6 @@
  */
 
 import { Hono } from 'hono';
-// @ts-ignore — node:crypto is available at runtime via nodejs_compat
 import { createDecipheriv } from 'node:crypto';
 
 export interface Env {

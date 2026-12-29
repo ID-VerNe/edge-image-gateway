@@ -288,15 +288,15 @@ Edge Image Gateway 采用深度防御体系：
 
 ## CI/CD
 
-项目内置 GitHub Actions 工作流（[deploy.yml](.github/workflows/deploy.yml)），分三段 `verify` / `preflight` / `deploy`：
+项目内置 GitHub Actions 工作流（[deploy.yml](.github/workflows/deploy.yml)），分 `verify` / `verify-workers` / `deploy` 任务：
 
 | 触发 | 行为 |
 |------|------|
-| Pull Request | 只做 `pnpm typecheck` + `pnpm test`，**不部署**（没有预览环境） |
-| push 到 `master` | 先跑同一套验证，`preflight` 检查 Secrets，通过后用 [`wrangler.ci.toml`](wrangler.ci.toml) + Secrets 注入生成 `wrangler.toml`，再 `wrangler deploy --env production` |
+| Pull Request | 只做验证（`verify` 与 `verify-workers`），**不部署**（没有预览环境） |
+| push 到 `master` | 先跑同一套验证，`deploy` 在 `production` 环境内检查 Secrets，通过后用 [`wrangler.ci.toml`](wrangler.ci.toml) + Secrets 注入生成 `wrangler.toml`，再 `wrangler deploy --env production` |
 | 手动 `workflow_dispatch` | 同上（配好 Secrets 后想立刻部署一次，不必造空提交） |
 
-CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
+CI 需要的部署 Secrets（可配置在 **Settings → Environments → production** 环境 Secrets，或 **Settings → Secrets and variables → Actions** 仓库 Secrets）：
 
 | Secret | 用途 |
 |--------|------|
@@ -304,7 +304,7 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 | `CLOUDFLARE_ACCOUNT_ID` | 目标账号 |
 | `RESIZE_API_KEY` | 注入到 `wrangler.ci.toml` 的 `RESIZE_API_KEY` 占位符 |
 
-三者缺任意一个时 Deploy job 会**跳过**并在 Actions 摘要里列出缺失项（不会让 master 变红）；补齐后下一次推送自动开始部署。
+三者缺任意一个时 `deploy` 任务会**跳过后续部署步骤**并在 Actions 摘要里列出缺失项（不会让 master 变红）；补齐后下一次推送自动开始部署。
 
 > 本地开发用的 `wrangler.toml` 已被 `.gitignore` 排除，仓库里只有无密钥的 `wrangler.ci.toml` 模板。
 

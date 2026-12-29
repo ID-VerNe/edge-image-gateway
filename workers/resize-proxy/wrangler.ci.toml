@@ -1,0 +1,7 @@
+# CI-only Wrangler configuration for bundle dry-run verification.
+# Contains no secrets; local development uses the gitignored wrangler.toml.
+
+name = "resize-proxy"
+main = "src/index.ts"
+compatibility_date = "2024-05-31"
+compatibility_flags = ["nodejs_compat"]
