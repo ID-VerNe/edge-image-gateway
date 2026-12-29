@@ -463,7 +463,7 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     if (tokenInfo.pathPrefix) {
       const reqPath = c.req.path.replace('/admin/api', '');
       
-      const systemEndpoints = ['/repos/', '/providers/', '/audit', '/stats/', '/backfill/', '/cache/'];
+      const systemEndpoints = ['/repos/', '/providers/', '/audit', '/stats/', '/cache/'];
       const isSystemRequest = systemEndpoints.some(ep => reqPath.startsWith(ep) || reqPath === ep.replace(/\/$/, ''));
       
       if (isSystemRequest) {

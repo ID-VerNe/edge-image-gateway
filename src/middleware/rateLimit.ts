@@ -51,7 +51,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const isAdminPath = path.startsWith('/admin');
   const isAdminApiPath = path.startsWith('/admin/api/');
   const rateLimit = isAdminPath
-    ? parseInt((c.env as any).ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
+    ? parseInt(c.env.ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
     : parseInt(c.env.RATE_LIMIT_PER_MIN || '600', 10);
   const bucketCategory = isAdminPath ? 'admin' : 'pub';
 
@@ -77,7 +77,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
   }
   if (localBanExpiry) localBans.delete(ip);
 
-  const kv = (c.env as any).REPO_REGISTRY as KVNamespace | undefined;
+  const kv = c.env.REPO_REGISTRY;
   if (kv) {
     const negativeBanExpiry = localBanMisses.get(ip);
     const hasFreshNegativeBan = negativeBanExpiry !== undefined && negativeBanExpiry > now;

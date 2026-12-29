@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import { ResolvedRepo } from './repoRouter';
-import { logger } from '../utils/logger';
 import { alertThrottled } from '../utils/notifications';
 
 export interface GitHubItem {
@@ -21,23 +20,26 @@ export interface GitHubItem {
 export class GitHubService {
   private userAgent = 'cf-worker-edge-image-gateway';
 
-  private async request(url: string, repo: ResolvedRepo, options: RequestInit = {}, env?: any, ctx?: any): Promise<Response> {
-    const headers = new Headers(options.headers || {});
+  private authHeaders(token: string, extra?: HeadersInit): Headers {
+    const headers = new Headers(extra || {});
 
-    // Set Auth
     if (!headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${repo.token}`);
+      headers.set('Authorization', `Bearer ${token}`);
     }
 
-    // Set Accept (GitHub specific default if not provided)
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/vnd.github.v3+json');
     }
 
-    // Set User-Agent
     if (!headers.has('User-Agent')) {
       headers.set('User-Agent', this.userAgent);
     }
+
+    return headers;
+  }
+
+  private async request(url: string, repo: ResolvedRepo, options: RequestInit = {}, env?: any, ctx?: any): Promise<Response> {
+    const headers = this.authHeaders(repo.token, options.headers);
 
     const res = await fetch(url, { ...options, headers });
 
@@ -58,9 +60,19 @@ export class GitHubService {
     return path.split('/').map(segment => encodeURIComponent(segment)).join('/');
   }
 
-  async fetchRaw(path: string, repo: ResolvedRepo, cfOptions?: RequestInitCfProperties, env?: any, ctx?: any): Promise<Response> {
+  private contentsUrl(path: string, repo: ResolvedRepo, includeRef: boolean = false): string {
     const encodedPath = this.encodePath(path);
-    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}?ref=${repo.meta.branch}`;
+    const base = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}`;
+    return includeRef ? `${base}?ref=${repo.meta.branch}` : base;
+  }
+
+  async getRepoInfo(repo: ResolvedRepo, env?: any, ctx?: any): Promise<Response> {
+    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}`;
+    return this.request(url, repo, {}, env, ctx);
+  }
+
+  async fetchRaw(path: string, repo: ResolvedRepo, cfOptions?: RequestInitCfProperties, env?: any, ctx?: any): Promise<Response> {
+    const url = this.contentsUrl(path, repo, true);
     return this.request(url, repo, {
       method: 'GET',
       headers: { 'Accept': 'application/vnd.github.v3.raw' },
@@ -69,15 +81,13 @@ export class GitHubService {
   }
 
   async fileExists(path: string, repo: ResolvedRepo, env?: any, ctx?: any): Promise<boolean> {
-    const encodedPath = this.encodePath(path);
-    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}?ref=${repo.meta.branch}`;
+    const url = this.contentsUrl(path, repo, true);
     const res = await this.request(url, repo, { method: 'HEAD' }, env, ctx);
     return res.status === 200;
   }
 
   async getFile(path: string, repo: ResolvedRepo, env?: any, ctx?: any): Promise<GitHubItem | null> {
-    const encodedPath = this.encodePath(path);
-    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}?ref=${repo.meta.branch}`;
+    const url = this.contentsUrl(path, repo, true);
     const res = await this.request(url, repo, {}, env, ctx);
     if (!res.ok) return null;
     return res.json();
@@ -130,8 +140,7 @@ export class GitHubService {
   }
 
   async putFile(path: string, repo: ResolvedRepo, contentBase64: string, message: string, env?: any, ctx?: any): Promise<Response> {
-    const encodedPath = this.encodePath(path);
-    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}`;
+    const url = this.contentsUrl(path, repo);
     return this.request(url, repo, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -144,8 +153,7 @@ export class GitHubService {
   }
 
   async deleteFile(path: string, repo: ResolvedRepo, sha: string, message: string, env?: any, ctx?: any): Promise<Response> {
-    const encodedPath = this.encodePath(path);
-    const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}`;
+    const url = this.contentsUrl(path, repo);
     return this.request(url, repo, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
@@ -164,14 +172,9 @@ export class GitHubService {
     return res.json();
   }
 
-  async createRepository(owner: string, name: string, token: string): Promise<Response> {
+  async createRepository(name: string, token: string): Promise<Response> {
     const url = 'https://api.github.com/user/repos';
-    const headers = new Headers({
-      'Authorization': `Bearer ${token}`,
-      'Accept': 'application/vnd.github.v3+json',
-      'User-Agent': this.userAgent,
-      'Content-Type': 'application/json'
-    });
+    const headers = this.authHeaders(token, { 'Content-Type': 'application/json' });
 
     return fetch(url, {
       method: 'POST',

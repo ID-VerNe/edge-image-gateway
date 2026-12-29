@@ -105,7 +105,7 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
   it('coalesces 20 concurrent /resize requests after cookie expiry into 1 upstream refresh', async () => {
     let bridgeCalls = 0;
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, _init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {

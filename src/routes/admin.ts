@@ -15,8 +15,6 @@ import fileApi from './admin/api/files';
 import uploadApi from './admin/api/upload';
 import statsApi from './admin/api/stats';
 import auditApi from './admin/api/audit';
-import backfillApi from './admin/api/backfill';
-import providersApi from './admin/api/providers';
 
 const adminApp = new Hono<AppEnvironment>();
 
@@ -37,8 +35,6 @@ adminApp.route('/api/files', fileApi);
 adminApp.route('/api/upload', uploadApi);
 adminApp.route('/api/stats', statsApi);
 adminApp.route('/api/audit', auditApi);
-adminApp.route('/api/backfill', backfillApi);
-adminApp.route('/api/providers', providersApi);
 
 // Cache Purge
 adminApp.post('/api/cache/purge', async (c) => {
@@ -111,7 +107,6 @@ adminApp.get('/', (c) => {
         <main id="admin-main" tabindex="-1">
           ${PARTIALS.mainFiles}
           ${PARTIALS.mainRepos}
-          ${PARTIALS.mainProviders}
           ${PARTIALS.mainTokens}
           ${PARTIALS.mainAudit}
         </main>

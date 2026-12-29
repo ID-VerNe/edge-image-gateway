@@ -138,11 +138,6 @@ export const getTokenFromEnv = (env: Bindings, tokenSecretName: string): string 
   return token || env.GITHUB_TOKEN; // fallback to default token
 };
 
-export interface PathRecord {
-  repoId: string;
-  hash?: string;
-}
-
 export const invalidateRepoCache = () => {
   cacheGeneration++;
   inflightRefresh = null;
@@ -155,8 +150,7 @@ export const invalidateRepoCache = () => {
 // @lat: [[repoRouter#Read Resolution Priority]]
 export const resolveForRead = async (
   path: string,
-  env: Bindings,
-  waitUntil?: (promise: Promise<any>) => void
+  env: Bindings
 ): Promise<ResolvedRepo> => {
   await ensureCache(env);
 

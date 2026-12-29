@@ -15,7 +15,7 @@ export function makeMockKV(initial: Record<string, string> = {}) {
       }
       return val;
     },
-    put: async (k: string, v: string | ArrayBuffer | ArrayBufferView | ReadableStream, options?: any) => { 
+    put: async (k: string, v: string | ArrayBuffer | ArrayBufferView | ReadableStream, _options?: any) => { 
       store.set(k, v as string); 
     },
     delete: async (k: string) => { store.delete(k); },

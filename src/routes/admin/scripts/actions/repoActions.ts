@@ -67,6 +67,8 @@ export const REPO_ACTIONS = `
     document.getElementById('editRepoOwner').value = repo.owner;
     document.getElementById('editRepoName').value = repo.name;
     document.getElementById('editRepoBranch').value = repo.branch;
+    const statusEl = document.getElementById('editRepoStatus');
+    if (statusEl) statusEl.value = repo.status || 'active';
     const cap = bytesToCapacityUnit(repo.capacityLimitBytes);
     document.getElementById('editRepoCapacity').value = cap.value;
     const unitEl = document.getElementById('editRepoCapacityUnit');
@@ -88,11 +90,13 @@ export const REPO_ACTIONS = `
       return;
     }
 
+    const statusEl = document.getElementById('editRepoStatus');
     const body = {
       newId: document.getElementById('editRepoId').value.trim(),
       owner: document.getElementById('editRepoOwner').value.trim(),
       name: document.getElementById('editRepoName').value.trim(),
       branch: document.getElementById('editRepoBranch').value.trim(),
+      status: statusEl ? statusEl.value : undefined,
       capacityLimitBytes
     };
     await apiRequest(\`/admin/api/repos/\${encodeURIComponent(oldId)}\`, {

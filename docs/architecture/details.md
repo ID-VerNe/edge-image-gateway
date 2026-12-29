@@ -68,7 +68,7 @@ export interface ProviderResolver {
 }
 ```
 
-### 2.2 ProviderRegistry 调度中心 ([`src/providers/registry.ts`](../../src/providers/registry.ts))
+### 2.2 repoRouter 调度中心 ([`src/services/repoRouter.ts`](../../src/services/repoRouter.ts))
 
 - **加载与缓存**：在 Worker 启动或首次请求时从 D1 `providers` 与 `repos` 表加载配置，在 Worker Isolate 内存中保持 **30 秒 TTL 缓存**，并发请求通过 Promise 去重。
 - **读取解析 (`resolveForRead`)**：
@@ -82,7 +82,7 @@ export interface ProviderResolver {
 
 ### 2.3 Provider 具体实现
 
-1. **[`GitHubProvider`](../../src/providers/github/GitHubProvider.ts)**
+1. **[`GitHubService`](../../src/services/github.ts)**
    - 通过 GitHub REST API v3 操作私有仓库。
    - 文件写入使用 PUT Contents API（Base64 编码，超过 1MB 使用 Git Data Blob API）。
    - 文件读取使用 Raw Accept Header，并自动监控 `X-RateLimit-Remaining`。

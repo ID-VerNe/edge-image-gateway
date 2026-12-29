@@ -76,7 +76,6 @@ export const EVENTS = `
       const target = retryBtn.dataset.retryTarget;
       if (target === 'files') loadFiles(currentPath);
       else if (target === 'repos') loadRepos();
-      else if (target === 'providers' && typeof loadProviders === 'function') loadProviders();
       else if (target === 'tokens' && typeof loadTokens === 'function') loadTokens();
       else if (target === 'audit') loadAuditLogs();
     });
@@ -137,19 +136,6 @@ export const EVENTS = `
       else if (action === 'set-write-repo') setWriteRepo(repoId);
       else if (action === 'edit-repo') showEditRepoModal(repoId);
       else if (action === 'delete-repo') deleteRepo(repoId);
-    });
-  }
-
-  const providerListEl = document.getElementById('provider-list');
-  if (providerListEl) {
-    providerListEl.addEventListener('click', e => {
-      const el = closestActionTarget(e.target, '[data-action]');
-      if (!el) return;
-      const action = el.dataset.action;
-      const providerId = el.dataset.providerId || '';
-      if (action === 'set-write-provider') setWriteProvider(providerId);
-      else if (action === 'edit-provider') showEditProviderModal(providerId);
-      else if (action === 'delete-provider') deleteProvider(providerId);
     });
   }
 

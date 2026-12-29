@@ -1,5 +1,6 @@
 import { Bindings } from '../types/env';
-import { listAllRepos } from './repoRouter';
+import { getTokenFromEnv, listAllRepos } from './repoRouter';
+import { githubService } from './github';
 import { alertThrottled } from '../utils/notifications';
 import { RepoMigrationJob, migrateRepo, saveJob } from './repoMigration';
 import { dbService } from './database';
@@ -12,16 +13,8 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
   for (const repo of repos) {
     if (repo.id === 'fallback') continue;
 
-    const token = (env as any)[repo.tokenSecretName] || env.GITHUB_TOKEN;
-    const url = `https://api.github.com/repos/${repo.owner}/${repo.name}`;
-
-    const res = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'cf-worker-img-proxy'
-      }
-    });
+    const token = getTokenFromEnv(env, repo.tokenSecretName);
+    const res = await githubService.getRepoInfo({ meta: repo, token }, env, ctx);
 
     if (res.ok) {
       const data: any = await res.json();

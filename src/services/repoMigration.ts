@@ -2,7 +2,6 @@ import { Bindings } from '../types/env';
 import { githubService } from './github';
 import { getRepoById } from './repoRouter';
 import { dbService } from './database';
-import { purgeFileCache } from '../utils/cache';
 import { logger } from '../utils/logger';
 
 export interface RepoMigrationJob {

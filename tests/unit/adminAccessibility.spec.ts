@@ -45,8 +45,8 @@ describe('Admin UI Accessibility (Focus-Visible & Keyboard Shortcuts)', () => {
     });
 
     it('handles Escape via native <dialog> showModal() and blocks shortcuts while a dialog is open', () => {
-      expect(PARTIALS.modals).toContain('<dialog class="modal" id="addProviderModal"');
-      expect(PARTIALS.modals).toContain('<dialog class="modal" id="editProviderModal"');
+      expect(PARTIALS.modals).toContain('<dialog class="modal" id="addRepoModal"');
+      expect(PARTIALS.modals).toContain('<dialog class="modal" id="editRepoModal"');
       expect(MODALS).toContain('dialog.showModal()');
       expect(MODALS).toContain('function hasOpenDialog()');
       expect(EVENTS).toContain('hasOpenDialog()');

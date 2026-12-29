@@ -73,12 +73,6 @@ export const PARTIALS = {
             label: 'Settings',
             onclick: "switchView('repos')",
           })}
-          ${renderNavButton({
-            id: 'nav-providers',
-            icon: 'box',
-            label: 'Providers',
-            onclick: "switchView('providers')",
-          })}
         </div>
       </nav>
       <div class="sidebar-footer">
@@ -172,22 +166,6 @@ export const PARTIALS = {
 
         <h2 class="section-heading">Managed Repositories</h2>
         <div id="repo-settings-list" style="display: grid; gap: 1rem;"></div>
-      </div>
-    </section>
-  `,
-  mainProviders: `
-    <section class="admin-view" id="main-providers" aria-labelledby="providers-view-heading" hidden>
-      <div class="toolbar">
-        <div class="breadcrumbs"><h1 id="providers-view-heading" class="view-title">Storage Providers</h1></div>
-        <div class="actions">
-          <button type="button" class="btn btn-primary" onclick="showAddProviderModal()">Add Provider</button>
-        </div>
-      </div>
-      <div class="content-area">
-        <h2 class="section-heading">Configured Providers</h2>
-        <div id="provider-list" style="display: grid; gap: 1rem;">
-          <div class="empty-state">Loading providers...</div>
-        </div>
       </div>
     </section>
   `,
@@ -442,6 +420,16 @@ export const PARTIALS = {
           ${renderTextField({ id: 'editRepoOwner', label: 'GitHub Owner' })}
           ${renderTextField({ id: 'editRepoName', label: 'GitHub Repo Name' })}
           ${renderTextField({ id: 'editRepoBranch', label: 'Branch' })}
+          ${renderSelectField({
+            id: 'editRepoStatus',
+            label: 'Status',
+            options: [
+              { value: 'active', label: 'Active' },
+              { value: 'readonly', label: 'Read-Only' },
+              { value: 'draining', label: 'Draining' },
+              { value: 'archived', label: 'Archived' },
+            ],
+          })}
           ${renderCapacityField({
             valueId: 'editRepoCapacity',
             unitId: 'editRepoCapacityUnit',
@@ -484,104 +472,6 @@ export const PARTIALS = {
         <div class="modal-actions">
           <button type="button" class="btn" onclick="hideShareModal()">Close</button>
           <button type="button" class="btn btn-primary" id="btn-generate-share" onclick="generateShareLink()">Generate & Copy</button>
-        </div>
-      </div>
-    </dialog>
-
-    <dialog class="modal" id="addProviderModal" aria-labelledby="addProviderModalTitle" tabindex="-1">
-      <div class="modal-content modal-content-wide">
-        <h2 class="modal-title" id="addProviderModalTitle">Add Storage Provider</h2>
-        <div class="form-stack">
-          ${renderTextField({ id: 'providerId', label: 'Provider ID', placeholder: 'e.g. github-main' })}
-          ${renderTextField({ id: 'providerName', label: 'Display Name', placeholder: 'e.g. GitHub Main' })}
-          ${renderSelectField({
-            id: 'providerType',
-            label: 'Type',
-            onchange: 'toggleProviderSettingsHint()',
-            options: [{ value: 'github', label: 'GitHub' }],
-          })}
-          ${renderFieldsetGroup({
-            legend: 'GitHub Configuration',
-            content: `
-              <div class="form-stack" style="margin-top:0.5rem;">
-                ${renderTextField({ id: 'providerGhOwner', label: 'GitHub Owner', placeholder: 'e.g. your-org' })}
-                ${renderTextField({ id: 'providerGhRepo', label: 'GitHub Repository', placeholder: 'e.g. your-repo' })}
-                ${renderTextField({ id: 'providerGhBranch', label: 'Branch', placeholder: 'main', value: 'main' })}
-                ${renderTextField({ id: 'providerGhSecret', label: 'Token Secret Name', placeholder: 'GITHUB_TOKEN', value: 'GITHUB_TOKEN' })}
-              </div>
-            `,
-          })}
-          <details class="advanced-details" id="addProviderAdvanced">
-            <summary>Advanced Settings (JSON override)</summary>
-            ${renderTextareaField({
-              id: 'providerSettings',
-              label: 'Settings (JSON)',
-              placeholder: '{}',
-              rows: 4,
-              monospace: true,
-              hint: 'Example: {"owner": "...", "repo": "...", "branch": "main", "tokenSecretName": "GITHUB_TOKEN"}',
-              hintId: 'providerSettingsHint',
-            })}
-          </details>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideAddProviderModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="addProvider()">Add Provider</button>
-        </div>
-      </div>
-    </dialog>
-
-    <dialog class="modal" id="editProviderModal" aria-labelledby="editProviderModalTitle" tabindex="-1">
-      <div class="modal-content modal-content-wide">
-        <h2 class="modal-title" id="editProviderModalTitle">Edit Provider</h2>
-        <input type="hidden" id="editProviderId">
-        <div class="form-stack">
-          ${renderTextField({ id: 'editProviderName', label: 'Display Name' })}
-          ${renderSelectField({
-            id: 'editProviderType',
-            label: 'Type',
-            options: [{ value: 'github', label: 'GitHub' }],
-          })}
-          ${renderSelectField({
-            id: 'editProviderStatus',
-            label: 'Status',
-            options: [
-              { value: 'active', label: 'Active' },
-              { value: 'readonly', label: 'Read-Only' },
-              { value: 'draining', label: 'Draining' },
-              { value: 'archived', label: 'Archived' },
-            ],
-          })}
-          ${renderCapacityField({
-            valueId: 'editProviderCapacity',
-            unitId: 'editProviderCapacityUnit',
-            label: 'Capacity Limit',
-            hint: 'Automatically converted to bytes on save.',
-          })}
-          ${renderFieldsetGroup({
-            legend: 'GitHub Configuration',
-            content: `
-              <div class="form-stack" style="margin-top:0.5rem;">
-                ${renderTextField({ id: 'editProviderGhOwner', label: 'GitHub Owner' })}
-                ${renderTextField({ id: 'editProviderGhRepo', label: 'GitHub Repository' })}
-                ${renderTextField({ id: 'editProviderGhBranch', label: 'Branch' })}
-                ${renderTextField({ id: 'editProviderGhSecret', label: 'Token Secret Name' })}
-              </div>
-            `,
-          })}
-          <details class="advanced-details" id="editProviderAdvanced">
-            <summary>Advanced Settings (JSON override)</summary>
-            ${renderTextareaField({
-              id: 'editProviderSettings',
-              label: 'Settings (JSON)',
-              rows: 5,
-              monospace: true,
-            })}
-          </details>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideEditProviderModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="updateProvider()">Save Changes</button>
         </div>
       </div>
     </dialog>

@@ -2,7 +2,6 @@ import { Hono } from 'hono';
 import { AppEnvironment } from '../../../types/env';
 import { listAllRepos } from '../../../services/repoRouter';
 import { dbService } from '../../../services/database';
-import { logger } from '../../../utils/logger';
 import { sha256 } from '../../../utils/hash';
 
 const statsApi = new Hono<AppEnvironment>();
@@ -37,10 +36,6 @@ statsApi.get('/', async (c) => {
       usagePercent: Math.round(((r.sizeBytes || 0) / (r.capacityLimitBytes || 1)) * 100)
     }))
   });
-});
-
-statsApi.post('/cache/purge', async (c) => {
-  return c.json({ success: true, message: 'Cache purge request received (Note: Workers Cache API is colocation-specific)' });
 });
 
 const isAdminUser = (c: any): boolean => {

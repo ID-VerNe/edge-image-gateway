@@ -5,7 +5,6 @@ import { SELECTION } from '../../src/routes/admin/scripts/selection';
 import { EVENTS } from '../../src/routes/admin/scripts/events';
 import { FILE_ACTIONS } from '../../src/routes/admin/scripts/actions/fileActions';
 import { REPO_ACTIONS } from '../../src/routes/admin/scripts/actions/repoActions';
-import { PROVIDER_ACTIONS } from '../../src/routes/admin/scripts/actions/providerActions';
 import { SHARE_ACTIONS } from '../../src/routes/admin/scripts/actions/shareActions';
 import { TOKEN_ACTIONS } from '../../src/routes/admin/scripts/actions/tokenActions';
 
@@ -28,7 +27,6 @@ describe('Admin Client Script Robustness & Helper Consolidation', () => {
       SELECTION,
       FILE_ACTIONS,
       REPO_ACTIONS,
-      PROVIDER_ACTIONS,
       SHARE_ACTIONS,
       TOKEN_ACTIONS,
     ]) {
@@ -72,7 +70,6 @@ describe('Admin Client Script Robustness & Helper Consolidation', () => {
     expect(FILE_ACTIONS).toContain('await apiRequest(');
     expect(FILE_ACTIONS).toContain('await runBulkFileOp(');
     expect(REPO_ACTIONS).toContain('await apiRequest(');
-    expect(PROVIDER_ACTIONS).toContain('await apiRequest(');
     expect(SHARE_ACTIONS).toContain('await apiRequest(');
     expect(TOKEN_ACTIONS).toContain('await apiRequest(');
   });

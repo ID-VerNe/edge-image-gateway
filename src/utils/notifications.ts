@@ -46,7 +46,7 @@ export const notifyTelegram = async (message: string, env: Bindings, ctx?: any) 
 export const alertThrottled = async (key: string, message: string, env: Bindings, hours: number = 4, ctx?: any) => {
   const now = Date.now();
   const throttleMs = hours * 60 * 60 * 1000;
-  const kv = (env as any).REPO_REGISTRY as KVNamespace | undefined;
+  const kv = env.REPO_REGISTRY;
 
   // 1. 本地内存快速判断
   const lastSentLocal = alertThrottleCache.get(key);

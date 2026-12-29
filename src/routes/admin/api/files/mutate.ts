@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../../types/env';
-import { resolveForRead, resolveForWrite, RepoMeta, ResolvedRepo } from '../../../../services/repoRouter';
+import { resolveForRead, resolveForWrite, ResolvedRepo } from '../../../../services/repoRouter';
 import { githubService } from '../../../../services/github';
 import { purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
 import { logger } from '../../../../utils/logger';
@@ -395,6 +395,32 @@ export const runMigration = async (taskId: string, c: any) => {
   }
 };
 
+const enqueueMigrationTask = async (c: any, sourcePath: string, targetPath: string) => {
+  if (sourcePath === targetPath) return c.json({ success: true, taskId: 'noop' });
+
+  const tokenInfo = c.get('tokenInfo' as any);
+  const prefixCheck = checkPathPrefix(tokenInfo, sourcePath, targetPath);
+  if (!prefixCheck.ok) return c.json({ error: prefixCheck.error }, 403);
+
+  const taskId = crypto.randomUUID();
+  const task: MigrationTask = {
+    id: taskId,
+    sourcePath,
+    targetPath,
+    status: 'pending',
+    startTime: Date.now(),
+    lastUpdate: Date.now(),
+    createdBy: c.get('user')?.email || 'unknown'
+  };
+
+  if (c.env.DB) {
+    await dbService.upsertTask(c.env.DB, task);
+    c.executionCtx.waitUntil(runMigration(taskId, c));
+  }
+
+  return c.json({ success: true, taskId, status: 'pending' });
+};
+
 mutateApi.post('/mutate', async (c) => {
   try {
     const body = await c.req.json() as any;
@@ -405,29 +431,7 @@ mutateApi.post('/mutate', async (c) => {
       if (!normalizePath('/' + path) || !normalizePath('/' + newPath)) {
         return c.json({ error: 'Invalid path or path traversal detected' }, 400);
       }
-      if (path === newPath) return c.json({ success: true, taskId: 'noop' });
-
-      const tokenInfo = c.get('tokenInfo' as any);
-      const prefixCheck = checkPathPrefix(tokenInfo, path, newPath);
-      if (!prefixCheck.ok) return c.json({ error: prefixCheck.error }, 403);
-
-      const taskId = crypto.randomUUID();
-      const task: MigrationTask = {
-        id: taskId,
-        sourcePath: path,
-        targetPath: newPath,
-        status: 'pending',
-        startTime: Date.now(),
-        lastUpdate: Date.now(),
-        createdBy: c.get('user')?.email || 'unknown'
-      };
-
-      if (c.env.DB) {
-        await dbService.upsertTask(c.env.DB, task);
-        c.executionCtx.waitUntil(runMigration(taskId, c));
-      }
-
-      return c.json({ success: true, taskId, status: 'pending' });
+      return enqueueMigrationTask(c, path, newPath);
     }
 
     return c.json({ error: 'Unsupported action' }, 400);
@@ -469,29 +473,7 @@ mutateApi.post('/:path{.+}/move', async (c) => {
     const fileName = sourcePath.split('/').pop() || '';
     const targetPath = targetDir ? `${targetDir}/${fileName}` : fileName;
 
-    if (sourcePath === targetPath) return c.json({ success: true, taskId: 'noop' });
-
-    const tokenInfo = c.get('tokenInfo' as any);
-    const prefixCheck = checkPathPrefix(tokenInfo, sourcePath, targetPath);
-    if (!prefixCheck.ok) return c.json({ error: prefixCheck.error }, 403);
-
-    const taskId = crypto.randomUUID();
-    const task: MigrationTask = {
-      id: taskId,
-      sourcePath,
-      targetPath,
-      status: 'pending',
-      startTime: Date.now(),
-      lastUpdate: Date.now(),
-      createdBy: c.get('user')?.email || 'unknown'
-    };
-
-    if (c.env.DB) {
-      await dbService.upsertTask(c.env.DB, task);
-      c.executionCtx.waitUntil(runMigration(taskId, c));
-    }
-
-    return c.json({ success: true, taskId, status: 'pending' });
+    return enqueueMigrationTask(c, sourcePath, targetPath);
   } catch (err: any) {
     logger.captureError(c, err, { event: 'move_failed' });
     return c.json({ error: 'Operation failed' }, 500);

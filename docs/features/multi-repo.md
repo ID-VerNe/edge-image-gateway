@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 ### 1. GitHub 存储提供商 (`github`)
 
-- **驱动实现**：[src/providers/github/GitHubProvider.ts](../../src/providers/github/GitHubProvider.ts)
+- **驱动实现**：[src/services/github.ts](../../src/services/github.ts)
 - **原理**：通过 GitHub REST API（Contents API / Git Data API）将文件以 Base64 编码提交到指定分支。
 - **配置示例**：
   ```json

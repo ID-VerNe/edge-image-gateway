@@ -86,7 +86,7 @@ graph TD
 
 ### 3.2 可插拔路由调度与寻址
 
-路由调度由 [`ProviderRegistry`](../../src/providers/registry.ts) 统一管理：
+路由调度由 [`repoRouter`](../../src/services/repoRouter.ts) 统一管理：
 
 ```mermaid
 flowchart TD
@@ -180,7 +180,7 @@ export interface StorageProvider {
 }
 ```
 
-- **[`GitHubProvider`](../../src/providers/github/GitHubProvider.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控，是当前唯一的存储后端。
+- **[`GitHubService`](../../src/services/github.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控，是当前唯一的存储后端。
 
 ---
 

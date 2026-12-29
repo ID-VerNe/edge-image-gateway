@@ -1,4 +1,3 @@
-import { Bindings } from '../types/env';
 import { RepoMeta } from './repoRouter';
 import { ProviderConfig } from '../providers/types';
 
@@ -296,52 +295,5 @@ export const dbService = {
       provider.usedBytes,
       provider.fileCount
     ).run();
-  },
-
-  /**
-   * Record file addition with provider_id support.
-   */
-  recordFileAdditionV2: async (db: D1Database, path: string, providerId: string, sizeBytes: number, hash?: string, repoId?: string, externalId?: string) => {
-    const batch = [
-      db.prepare(`
-        UPDATE providers
-        SET used_bytes = used_bytes + ?, file_count = file_count + 1
-        WHERE id = ?
-      `).bind(sizeBytes, providerId),
-      db.prepare(`
-        INSERT INTO path_providers (path, provider_id, repo_id, size_bytes, hash, external_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(path) DO UPDATE SET
-          provider_id = excluded.provider_id,
-          repo_id = excluded.repo_id,
-          size_bytes = excluded.size_bytes,
-          hash = excluded.hash,
-          external_id = excluded.external_id
-      `).bind(path, providerId, repoId || null, sizeBytes, hash || null, externalId || null),
-    ];
-    return await db.batch(batch);
-  },
-
-  /**
-   * Record file deletion with provider_id support.
-   */
-  recordFileDeletionV2: async (db: D1Database, path: string, providerId: string, sizeBytes: number) => {
-    const batch = [
-      db.prepare(`
-        UPDATE providers
-        SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1)
-        WHERE id = ?
-      `).bind(sizeBytes, providerId),
-      db.prepare(`DELETE FROM path_providers WHERE path = ?`).bind(path),
-    ];
-    return await db.batch(batch);
-  },
-
-  /**
-   * Get the provider_id for a given path from path_providers.
-   */
-  getPathProviderId: async (db: D1Database, path: string): Promise<string | null> => {
-    const res: any = await db.prepare(`SELECT provider_id FROM path_providers WHERE path = ?`).bind(path).first();
-    return res ? res.provider_id : null;
   }
 };
