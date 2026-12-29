@@ -43,6 +43,7 @@ database_id = "YOUR_DATABASE_ID"
 
 [env.production]
 name = "img-proxy"
+workers_dev = false
 compatibility_flags = ["nodejs_compat"]
 routes = [{ pattern = "your-custom-domain.com", custom_domain = true }]
 kv_namespaces = [
@@ -56,6 +57,7 @@ r2_buckets = [
 ]
 
 [env.production.vars]
+ENVIRONMENT = "production"
 GITHUB_USER = "YOUR_GITHUB_USERNAME"
 GITHUB_REPO = "YOUR_STORAGE_REPO_NAME"
 GITHUB_BRANCH = "main"

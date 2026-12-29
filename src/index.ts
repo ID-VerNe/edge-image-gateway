@@ -83,7 +83,7 @@ app.use('/*', signatureGuard);
 
 app.onError((err, c) => {
   const errorId = crypto.randomUUID();
-  const isDev = c.env.ENVIRONMENT !== 'production';
+  const isDev = c.env.ENVIRONMENT === 'development';
 
   console.error(`[${errorId}]`, err.stack ?? err);
   logger.captureError(c, err, { path: c.req.path, method: c.req.method, errorId });

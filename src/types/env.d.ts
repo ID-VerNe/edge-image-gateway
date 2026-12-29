@@ -51,6 +51,8 @@ export interface Bindings {
 
   // Secrets
   SIGN_SECRET: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   ADMIN_TOTP_SECRET?: string;
   CF_ZONE_ID?: string;
   CF_API_TOKEN?: string;
