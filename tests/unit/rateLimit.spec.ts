@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { rateLimitGuard } from '../../src/middleware/rateLimit';
+import { rateLimitGuard, getNegativeBanCacheSize } from '../../src/middleware/rateLimit';
 import { Context } from 'hono';
 
 describe('rateLimitGuard', () => {
@@ -144,5 +144,128 @@ describe('rateLimitGuard', () => {
     const result = await rateLimitGuard(cBlocked, next) as any;
     expect(result.status).toBe(403);
     expect(result.msg).toContain('Temporarily banned');
+  });
+
+  it('未封禁 IP 连续请求 20 次 → 仅调用 1 次 kv.get 且携带 cacheTtl: 60', async () => {
+    const kvMock = {
+      get: vi.fn(async () => null),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.0.0.1';
+
+    for (let i = 0; i < 20; i++) {
+      const c = createMockContext(ip, `/img-${i}.jpg`, kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      const res = await rateLimitGuard(c, next);
+      expect(res).toBeUndefined();
+    }
+
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+    expect(kvMock.get).toHaveBeenCalledWith(`ban::${ip}`, { cacheTtl: 60 });
+  });
+
+  it('负缓存 TTL 过期后 → 重新查询 KV 并生效远端封禁', async () => {
+    let remoteBanned = false;
+    const kvMock = {
+      get: vi.fn(async () => (remoteBanned ? '1' : null)),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.0.0.2';
+
+    const c1 = createMockContext(ip, '/a.jpg', kvMock);
+    c1.env.RATE_LIMIT_PER_MIN = '100';
+    expect(await rateLimitGuard(c1, next)).toBeUndefined();
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+
+    // 远端其他 isolate 写入封禁，但在 60s 负缓存窗口内不查 KV
+    remoteBanned = true;
+    vi.advanceTimersByTime(30000);
+    const c2 = createMockContext(ip, '/b.jpg', kvMock);
+    c2.env.RATE_LIMIT_PER_MIN = '100';
+    expect(await rateLimitGuard(c2, next)).toBeUndefined();
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+
+    // 超过 60s 负缓存 TTL 后，重新查 KV 并返回 403
+    vi.advanceTimersByTime(31000);
+    const c3 = createMockContext(ip, '/c.jpg', kvMock);
+    c3.env.RATE_LIMIT_PER_MIN = '100';
+    const res3 = await rateLimitGuard(c3, next) as any;
+    expect(kvMock.get).toHaveBeenCalledTimes(2);
+    expect(res3.status).toBe(403);
+    expect(res3.msg).toContain('Temporarily banned');
+  });
+
+  it('命中负缓存的 IP 连续触发 21 次本地 404 → 第 22 次请求立即返回 403', async () => {
+    const kvStore = new Map<string, string>();
+    const kvMock = {
+      get: vi.fn(async (k: string) => kvStore.get(k) ?? null),
+      put: vi.fn(async (k: string, v: string) => { kvStore.set(k, v); }),
+    };
+    const ip = '10.0.0.3';
+
+    // 先预热负缓存
+    const warmCtx = createMockContext(ip, '/ok.jpg', kvMock);
+    warmCtx.env.RATE_LIMIT_PER_MIN = '100';
+    await rateLimitGuard(warmCtx, next);
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+
+    // 连续 21 次 404 触发本地封禁
+    for (let i = 0; i < 21; i++) {
+      const c = createMockContext(ip, `/missing-${i}.jpg`, kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      (c.res as any).status = 404;
+      await rateLimitGuard(c, next);
+    }
+
+    // 第 22 次请求尽管仍在 60s 窗口内，也应立刻返回 403
+    const blockedCtx = createMockContext(ip, '/after.jpg', kvMock);
+    blockedCtx.env.RATE_LIMIT_PER_MIN = '100';
+    const res = await rateLimitGuard(blockedCtx, next) as any;
+    expect(res.status).toBe(403);
+    expect(res.msg).toContain('Temporarily banned');
+    expect(kvMock.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('负缓存容量上限为 1000 → 超过上限时淘汰最旧条目保持有界', async () => {
+    const kvMock = {
+      get: vi.fn(async () => null),
+      put: vi.fn(async () => undefined),
+    };
+
+    for (let i = 0; i < 1050; i++) {
+      const ip = `10.1.${Math.floor(i / 256)}.${i % 256}`;
+      const c = createMockContext(ip, '/x.jpg', kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      await rateLimitGuard(c, next);
+    }
+
+    expect(getNegativeBanCacheSize()).toBeLessThanOrEqual(1000);
+
+    // 最早插入的 IP 已被淘汰，再次请求会触发新的 kv.get
+    const callsBefore = kvMock.get.mock.calls.length;
+    const oldestCtx = createMockContext('10.1.0.0', '/x.jpg', kvMock);
+    oldestCtx.env.RATE_LIMIT_PER_MIN = '100';
+    await rateLimitGuard(oldestCtx, next);
+    expect(kvMock.get.mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it('KV 查询异常时不缓存错误 → 下一次请求重新查询 KV', async () => {
+    const kvMock = {
+      get: vi.fn()
+        .mockRejectedValueOnce(new Error('KV transient error'))
+        .mockResolvedValueOnce('1'),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.0.0.9';
+
+    const c1 = createMockContext(ip, '/a.jpg', kvMock);
+    c1.env.RATE_LIMIT_PER_MIN = '100';
+    expect(await rateLimitGuard(c1, next)).toBeUndefined();
+
+    const c2 = createMockContext(ip, '/b.jpg', kvMock);
+    c2.env.RATE_LIMIT_PER_MIN = '100';
+    const res2 = await rateLimitGuard(c2, next) as any;
+    expect(kvMock.get).toHaveBeenCalledTimes(2);
+    expect(res2.status).toBe(403);
   });
 });
