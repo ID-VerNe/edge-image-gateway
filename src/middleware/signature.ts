@@ -3,6 +3,11 @@ import { AppEnvironment } from '../types/env';
 import { generateHMAC, timingSafeEqual } from '../utils/hmac';
 import { logger } from '../utils/logger';
 import { normalizePathForHMAC } from '../utils/path';
+import {
+  parseAllowedDomains,
+  matchAllowedReferer,
+  isStrictSignedPath,
+} from '../utils/accessControl';
 
 /**
  * Hardened Signature Middleware (Plan D Implementation)
@@ -14,17 +19,22 @@ import { normalizePathForHMAC } from '../utils/path';
 // @lat: [[signature]]
 export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => {
   const reqUrl = new URL(c.req.url);
-  const path = normalizePathForHMAC(reqUrl.pathname) || '/';
+  const path = normalizePathForHMAC(reqUrl.pathname);
+  if (!path) {
+    return c.text('Bad Request', 400);
+  }
 
   // 1. Skip for health check, root, or admin paths
   if (path === '/healthz' || path === '/' || path.startsWith('/admin')) {
     return await next();
   }
 
+  const sig = c.req.query('sig');
+  const exp = c.req.query('exp');
+
   // 2. Emergency Lockdown Switch
   const isLockdown = c.env.EMERGENCY_LOCKDOWN === 'true';
   if (isLockdown) {
-    const sig = c.req.query('sig');
     if (!sig) return c.text('Forbidden: Emergency Lockdown Active. All access requires valid signature.', 403);
   }
 
@@ -32,42 +42,27 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const referer = c.req.header('Referer');
   const origin = c.req.header('Origin');
   const fetchDest = c.req.header('Sec-Fetch-Dest'); // "image" for <img>
-  const allowedReferers = (c.env.ALLOWED_REFERERS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean);
+  const allowedReferers = parseAllowedDomains(c.env.ALLOWED_REFERERS);
 
-  const checkDomain = (urlStr: string | undefined) => {
-    if (!urlStr) return false;
-    try {
-      const url = new URL(urlStr);
-      const hostname = url.hostname.toLowerCase();
-      // host 带端口（如 localhost:5173）。白名单项本身带端口时必须用它比，
-      // 否则 hostname 只有 "localhost"，永远匹配不上 "localhost:5173"。
-      const host = url.host.toLowerCase();
-      return allowedReferers.some(domain =>
-        hostname === domain || hostname.endsWith('.' + domain) || host === domain
-      );
-    } catch { return false; }
-  };
+  const isAllowedSource = (urlStr: string | undefined) =>
+    Boolean(urlStr && matchAllowedReferer(urlStr, allowedReferers) === 'allowed');
 
   // Logic: Is this a trusted browser-based request from our allowed sites?
   // Note: Empty referer is NOT trusted by default.
-  const isTrustedSource = (checkDomain(referer) || checkDomain(origin)) && (fetchDest === 'image' || !fetchDest);
+  const isTrustedSource = (isAllowedSource(referer) || isAllowedSource(origin)) && (fetchDest === 'image' || !fetchDest);
 
   // @lat: [[signature#Tiered Path Defense]]
   // 4. Tiered Path Defense
-  const isStrictPath = path.startsWith('/private/') || path.startsWith('/draft/') || path.startsWith('/raw/');
+  const isStrictPath = isStrictSignedPath(path);
   const isGlobalSignEnabled = c.env.ENABLE_SIGNATURE === 'true';
 
-  // Bypass logic: Trusted sources bypass signature for non-strict/non-lockdown paths
-  if (isTrustedSource && !isStrictPath && !isLockdown) {
+  // Bypass logic: Trusted sources bypass signature for non-strict/non-lockdown paths when unsigned
+  if (isTrustedSource && !isStrictPath && !isLockdown && !sig) {
     return await next();
   }
 
   // 5. Signature Enforcement
-  const sig = c.req.query('sig');
-  const exp = c.req.query('exp');
-
-  // If no signature provided
-  if (!sig || !exp) {
+  if (!sig) {
     // Only force signature if:
     // - Global lockdown is active
     // - It's a strict path (/private/, /draft/, /raw/)
@@ -80,6 +75,12 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
     return await next();
   }
 
+  // Whenever sig is present (even if ENABLE_SIGNATURE !== 'true'), enforce full exp + HMAC validation
+  if (!exp) {
+    logger.warn('access_denied_no_sig', { path, referer });
+    return c.text('Forbidden: Valid signature required for this access method or path.', 403);
+  }
+
   // @lat: [[signature#HMAC Signature Format]]
   // 6. Signature Validation
   const expNum = parseInt(exp, 10);
@@ -89,6 +90,11 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   }
 
   const secret = c.env.SIGN_SECRET;
+  if (!secret) {
+    logger.error('invalid_signature', { path, provided: sig.slice(0, 8) + '...' });
+    return c.text('Forbidden: Invalid Signature', 403);
+  }
+
   const message = `${path}|${exp}`;
   const expectedSig = await generateHMAC(message, secret);
 

@@ -198,4 +198,60 @@ describe('signatureGuard', () => {
     const result = await signatureGuard(c, next) as any;
     expect(result.type).toBe('next');
   });
+
+  // ========== 管道符路径绕过防护 (|, %7C, %257C) ==========
+  it('包含原始 |、%7C 或 %257C 的路径在 /private/ 下应返回 400 而非回落到 /', async () => {
+    for (const badPath of [
+      '/private/test|marker.png',
+      '/private/test%7Cmarker.png',
+      '/private/test%257Cmarker.png',
+    ]) {
+      const c = createMockContext(badPath, {}, { ENABLE_SIGNATURE: 'false' });
+      const result = await signatureGuard(c, next) as any;
+      expect(result.status).toBe(400);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
+  it('包含 | 或 %7C 的路径在 ENABLE_SIGNATURE=true 或 EMERGENCY_LOCKDOWN=true 下应返回 400', async () => {
+    const cGlobal = createMockContext('/public/test%7Cmarker.png', {}, { ENABLE_SIGNATURE: 'true' });
+    const resGlobal = await signatureGuard(cGlobal, next) as any;
+    expect(resGlobal.status).toBe(400);
+
+    const cLockdown = createMockContext(
+      '/public/test%7Cmarker.png',
+      {},
+      { ENABLE_SIGNATURE: 'false', EMERGENCY_LOCKDOWN: 'true' }
+    );
+    const resLockdown = await signatureGuard(cLockdown, next) as any;
+    expect(resLockdown.status).toBe(400);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  // ========== ?sig=1 绕过防护 ==========
+  it('ENABLE_SIGNATURE=false 时携带裸 ?sig=1（缺少 exp）→ 拒绝 403', async () => {
+    const c = createMockContext('/public/sample.png', { sig: '1' }, { ENABLE_SIGNATURE: 'false' });
+    const result = await signatureGuard(c, next) as any;
+    expect(result.status).toBe(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('ENABLE_SIGNATURE=false 时携带非法 ?sig=bad&exp=future → 拒绝 403', async () => {
+    const exp = (Math.floor(Date.now() / 1000) + 3600).toString();
+    const c = createMockContext('/public/sample.png', { sig: 'bad', exp }, { ENABLE_SIGNATURE: 'false' });
+    const result = await signatureGuard(c, next) as any;
+    expect(result.status).toBe(403);
+    expect(result.msg).toContain('Invalid Signature');
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('ENABLE_SIGNATURE=false 时携带合法 sig+exp → 放行', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const path = '/public/sample.png';
+    const sig = await generateHMAC(`${path}|${exp}`, SECRET);
+    const c = createMockContext(path, { sig, exp: exp.toString() }, { ENABLE_SIGNATURE: 'false' });
+    const result = await signatureGuard(c, next) as any;
+    expect(result.type).toBe('next');
+    expect(next).toHaveBeenCalled();
+  });
 });

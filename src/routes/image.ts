@@ -19,7 +19,11 @@ import {
 // @lat: [[image]]
 export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   const reqUrl = new URL(c.req.url);
-  let path = normalizePath(reqUrl.pathname) || '/';
+  const normalizedPath = normalizePath(reqUrl.pathname);
+  if (!normalizedPath) {
+    return c.text('Bad Request', 400);
+  }
+  let path = normalizedPath;
   if (path === '/') {
     const title = escapeHtml(c.env.APP_TITLE || 'Edge Image Gateway');
     const desc = escapeHtml(c.env.APP_DESCRIPTION || 'Ready to serve images.');

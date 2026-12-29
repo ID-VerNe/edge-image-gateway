@@ -27,7 +27,7 @@ GITHUB_BRANCH = "main"
 APP_TITLE = "VerNe's Image Host"
 APP_DESCRIPTION = "Ready to serve images from private storage."
 EMERGENCY_LOCKDOWN = "false"
-ADMIN_EMAILS = "yuu_seeing@foxmail.com"
+ADMIN_EMAILS = "admin@example.com"
 ALLOWED_REFERERS = "likesyou.org,yuuverne.site,yuuverne.eu.org,text.yuuverne.site,localhost:5173"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "true"
@@ -37,6 +37,7 @@ RESIZE_API_KEY = "__RESIZE_API_KEY__"
 
 [env.production]
 name = "img-proxy"
+workers_dev = false
 compatibility_flags = ["nodejs_compat"]
 routes = [{ pattern = "img.yuuverne.site", custom_domain = true }]
 d1_databases = [
@@ -55,13 +56,14 @@ services = [
 #   { binding = "ANALYTICS_ENGINE", dataset = "IMG_PROXY_METRICS" }
 # ]
 [env.production.vars]
+ENVIRONMENT = "production"
 GITHUB_USER = "ID-VerNe"
 GITHUB_REPO = "picbed-storage"
 GITHUB_BRANCH = "main"
 APP_TITLE = "VerNe's Image Host"
 APP_DESCRIPTION = "Ready to serve images from private storage."
 EMERGENCY_LOCKDOWN = "false"
-ADMIN_EMAILS = "yuu_seeing@foxmail.com"
+ADMIN_EMAILS = "admin@example.com"
 ALLOWED_REFERERS = "likesyou.org,yuuverne.site,yuuverne.eu.org,text.yuuverne.site,localhost:5173"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "true"

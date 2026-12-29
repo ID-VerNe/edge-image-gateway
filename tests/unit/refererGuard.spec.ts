@@ -112,10 +112,27 @@ describe('refererGuard', () => {
   });
 
   // ========== 豁免路径 ==========
-  it('带签名的请求跳过校验', async () => {
-    const c = createMockContext('/marin/a.jpg', {}, {}, { sig: 'abc' });
+  it('带完整签名参数 (sig + exp) 的请求跳过校验', async () => {
+    const c = createMockContext('/marin/a.jpg', {}, {}, { sig: 'abc', exp: '9999999999' });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
+  });
+
+  it('仅带 sig 缺少 exp 时不得跳过 Referer 校验（防 ?sig=1 绕过）', async () => {
+    const cBlocked = createMockContext(
+      '/marin/a.jpg',
+      { Referer: 'https://evil.example.com/page' },
+      {},
+      { sig: '1' }
+    );
+    const resBlocked = (await refererGuard(cBlocked, next)) as any;
+    expect(resBlocked.status).toBe(403);
+    expect(next).not.toHaveBeenCalled();
+
+    const cEmpty = createMockContext('/marin/a.jpg', {}, {}, { sig: '1' });
+    const resEmpty = (await refererGuard(cEmpty, next)) as any;
+    expect(resEmpty.status).toBe(403);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('/admin 路径跳过校验', async () => {
@@ -124,9 +141,14 @@ describe('refererGuard', () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it('ALLOWED_REFERERS 为空 → 全部放行', async () => {
+  it('ALLOWED_REFERERS 为空或仅逗号空白 → 全部放行', async () => {
     const c = createMockContext('/marin/a.jpg', {}, { ALLOWED_REFERERS: '' });
     await refererGuard(c, next);
+    expect(next).toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const cSpaces = createMockContext('/marin/a.jpg', {}, { ALLOWED_REFERERS: ' , ' });
+    await refererGuard(cSpaces, next);
     expect(next).toHaveBeenCalled();
   });
 });
