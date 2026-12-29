@@ -8,8 +8,8 @@ export const EVENTS = `
   function isElementVisible(el) {
     if (!el) return false;
     const mainFiles = document.getElementById('main-files');
-    if (mainFiles && mainFiles.style && mainFiles.style.display === 'none') return false;
-    if (el.style && el.style.display === 'none') return false;
+    if (mainFiles && (mainFiles.hidden || (mainFiles.style && mainFiles.style.display === 'none'))) return false;
+    if (el.hidden || (el.style && el.style.display === 'none')) return false;
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       const cs = window.getComputedStyle(el);
       if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
@@ -26,6 +26,16 @@ export const EVENTS = `
   // Keyboard shortcuts
   document.addEventListener('keydown', e => {
     const editable = isEditableTarget(document.activeElement) || isEditableTarget(e.target);
+    const dialogOpen = typeof hasOpenDialog === 'function' && hasOpenDialog();
+
+    // Close mobile drawer on Escape when no modal <dialog> is open
+    // (Native <dialog> elements handle Escape dismissal automatically)
+    if (e.key === 'Escape' && !dialogOpen) {
+      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+      return;
+    }
+
+    if (dialogOpen) return;
 
     // Focus search with Ctrl+K / Cmd+K (WCAG 2.2 SC 2.1.4)
     if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'k' && !editable) {
@@ -35,31 +45,42 @@ export const EVENTS = `
         search.focus();
       }
     }
-    
-    // Close modal/lightbox with Escape
-    if (e.key === 'Escape') {
-      closeLightbox();
-      hideAddRepoModal();
-      hideEditRepoModal();
-      hideAddTokenModal();
-      hideMoveModal();
-      hideNewFolderModal();
-      hideBatchRenameModal();
-      hideShareModal();
-      hideAddProviderModal();
-      hideEditProviderModal();
-    }
 
     // Delete selected with Del
     if (e.key === 'Delete' && selectedFiles.size > 0 && !editable) {
       bulkDelete();
     }
-
-    // Paste upload support
-    if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
-      // Handled by paste event
-    }
   });
+
+  // Mobile navigation drawer controls
+  const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+  if (mobileMenuBtn) {
+    mobileMenuBtn.addEventListener('click', () => {
+      if (typeof toggleMobileDrawer === 'function') toggleMobileDrawer();
+    });
+  }
+
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener('click', () => {
+      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+    });
+  }
+
+  // Delegated retry handler across admin views
+  const adminMainEl = document.getElementById('admin-main');
+  if (adminMainEl) {
+    adminMainEl.addEventListener('click', e => {
+      const retryBtn = closestActionTarget(e.target, '[data-action="retry-load"]');
+      if (!retryBtn) return;
+      const target = retryBtn.dataset.retryTarget;
+      if (target === 'files') loadFiles(currentPath);
+      else if (target === 'repos') loadRepos();
+      else if (target === 'providers' && typeof loadProviders === 'function') loadProviders();
+      else if (target === 'tokens' && typeof loadTokens === 'function') loadTokens();
+      else if (target === 'audit') loadAuditLogs();
+    });
+  }
 
   // Delegated listeners for dynamic Admin UI containers
   const breadcrumbsEl = document.getElementById('breadcrumbs');
@@ -93,6 +114,15 @@ export const EVENTS = `
       else if (action === 'copy-link') copyLink(el.dataset.path || '');
       else if (action === 'share-file') showShareModal(el.dataset.path || '');
       else if (action === 'delete-item') deleteItem(el.dataset.path || '', el.dataset.type || 'file');
+      else if (action === 'clear-search') {
+        const searchInput = document.getElementById('file-search');
+        if (searchInput) {
+          searchInput.value = '';
+          searchInput.focus();
+        }
+        renderFileList(allFiles);
+        announceStatus('Search cleared', { politeness: 'polite', dedupeKey: 'filter' });
+      }
     });
   }
 
@@ -146,14 +176,14 @@ export const EVENTS = `
 
   async function handleUpload(files) {
     if (!files.length) return;
-    
+
     showLoader('Uploading...');
     showProgress(true);
     const failedUploads = [];
 
-    for(let i=0; i < files.length; i++) {
+    for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      updateProgress((i / files.length) * 100, \`Uploading \${i+1}/\${files.length}: \${f.name}\`);
+      updateProgress((i / files.length) * 100, \`Uploading \${i + 1}/\${files.length}: \${f.name}\`);
 
       const fd = new FormData();
       fd.append('file', f);
@@ -167,31 +197,38 @@ export const EVENTS = `
             if (e.lengthComputable) {
               const filePercent = (e.loaded / e.total) * 100;
               const overallPercent = ((i + (e.loaded / e.total)) / files.length) * 100;
-              updateProgress(overallPercent, \`Uploading \${i+1}/\${files.length}: \${f.name} (\${Math.round(filePercent)}%)\`);
+              updateProgress(overallPercent, \`Uploading \${i + 1}/\${files.length}: \${f.name} (\${Math.round(filePercent)}%)\`);
             }
           };
           xhr.onload = () => {
             if (xhr.status < 400) return resolve();
-            // 解析后端错误信息（如路径前缀拦截、文件类型限制）
             let msg = 'HTTP ' + xhr.status;
-            try { const d = JSON.parse(xhr.responseText); if (d.error) msg = d.error; } catch(e) {}
+            try {
+              const d = JSON.parse(xhr.responseText);
+              if (d.error) msg = d.error;
+            } catch (e) {}
             reject(new Error(msg));
           };
           xhr.onerror = () => reject(new Error('Network error'));
           xhr.send(fd);
         });
-      } catch(e) {
+      } catch (e) {
         console.error('Upload failed for', f.name, e);
         failedUploads.push(f.name + ' (' + e.message + ')');
       }
     }
-    if (failedUploads.length > 0) {
-      alert(\`Upload finished with \${failedUploads.length}/\${files.length} failure(es):\\n\\n\${failedUploads.join('\\n')}\`);
-    }
-    
+
     fi.value = '';
     showProgress(false);
-    hideLoader(); 
+    hideLoader();
+
+    if (failedUploads.length > 0) {
+      const noun = failedUploads.length === 1 ? 'failure' : 'failures';
+      showToast(\`Upload finished with \${failedUploads.length}/\${files.length} \${noun}: \${failedUploads.join(', ')}\`, 'error');
+    } else {
+      showToast(\`Uploaded \${files.length} \${files.length === 1 ? 'file' : 'files'}\`, 'success');
+    }
+
     loadFiles(currentPath);
     if (typeof loadStats === 'function') loadStats();
   }

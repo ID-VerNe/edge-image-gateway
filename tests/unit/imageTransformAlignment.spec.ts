@@ -206,4 +206,21 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
     expect(m.alertThrottled).toHaveBeenCalledTimes(1);
   });
+
+  it('still emits X-Transform-Adjusted when resizing is skipped due to unconfigured backend', async () => {
+    const envWithoutResizer = baseEnv({ IMAGE_RESIZE_WORKER: undefined, RESIZE_PHP_URL: undefined });
+
+    const res = await sendReq(
+      'http://localhost/images/unconfigured-adj.jpg?w=99999&fit=crop',
+      envWithoutResizer,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Resize-Skipped')).toBe('unconfigured');
+    expect(res.headers.get('X-Cache')).toBe('SKIP');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(res.headers.get('X-Transform-Adjusted')).toBe('w:clamped=4096, fit:dropped');
+    expect(m.r2Put).not.toHaveBeenCalled();
+    expect(m.alertThrottled).not.toHaveBeenCalled();
+  });
 });

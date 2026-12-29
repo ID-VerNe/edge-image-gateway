@@ -46,9 +46,11 @@ adminApp.post('/api/cache/purge', async (c) => {
   const apiToken = c.env.CF_API_TOKEN;
 
   if (!zoneId || !apiToken) {
+    const message = 'CF_ZONE_ID or CF_API_TOKEN not configured. Please set them as secrets.';
     return c.json({ 
       success: false, 
-      message: 'CF_ZONE_ID or CF_API_TOKEN not configured. Please set them as secrets.' 
+      error: message,
+      message
     }, 400);
   }
 
@@ -63,12 +65,14 @@ adminApp.post('/api/cache/purge', async (c) => {
     });
 
     if (!cfRes.ok) {
-      return c.json({ success: false, message: 'Cloudflare API error' }, 500);
+      const message = 'Cloudflare API error';
+      return c.json({ success: false, error: message, message }, 500);
     }
 
     return c.json({ success: true, message: 'Global cache purge successful' });
   } catch (err: any) {
-    return c.json({ success: false, message: 'Cache purge failed' }, 500);
+    const message = 'Cache purge failed';
+    return c.json({ success: false, error: message, message }, 500);
   }
 });
 
@@ -77,7 +81,7 @@ adminApp.post('/api/cache/purge', async (c) => {
 // JSON 值内联进 <script> 时转义 < 为 \u003c，
 // 防止值中包含 </script> 提前闭合标签导致页面破坏/XSS
 const jsonForScript = (v: unknown): string =>
-  JSON.stringify(v).replace(/</g, '\\u003c');
+  JSON.stringify(v ?? '').replace(/</g, '\\u003c');
 
 adminApp.get('/', (c) => {
   const user = c.get('user') as any;
@@ -86,7 +90,7 @@ adminApp.get('/', (c) => {
 
   return c.html(`
     <!DOCTYPE html>
-    <html lang="zh-CN">
+    <html lang="en">
     <head>
       <meta charset="utf-8">
       <title>${escapeHtml(appTitle)} - Admin</title>
@@ -102,12 +106,15 @@ adminApp.get('/', (c) => {
       ${PARTIALS.header(userEmail, appTitle)}
 
       <div class="app-container">
+        <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
         ${PARTIALS.sidebar(appTitle)}
-        ${PARTIALS.mainFiles}
-        ${PARTIALS.mainRepos}
-        ${PARTIALS.mainProviders}
-        ${PARTIALS.mainTokens}
-        ${PARTIALS.mainAudit}
+        <main id="admin-main" tabindex="-1">
+          ${PARTIALS.mainFiles}
+          ${PARTIALS.mainRepos}
+          ${PARTIALS.mainProviders}
+          ${PARTIALS.mainTokens}
+          ${PARTIALS.mainAudit}
+        </main>
       </div>
 
       ${PARTIALS.modals}

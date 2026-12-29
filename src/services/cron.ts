@@ -1,7 +1,7 @@
 import { Bindings } from '../types/env';
 import { listAllRepos } from './repoRouter';
 import { alertThrottled } from '../utils/notifications';
-import { RepoMigrationJob, migrateRepo } from './repoMigration';
+import { RepoMigrationJob, migrateRepo, saveJob } from './repoMigration';
 import { dbService } from './database';
 
 // @lat: [[cron]]
@@ -52,20 +52,23 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
     try {
       const { results: tasks } = await env.DB.prepare(`SELECT * FROM migration_tasks WHERE status = 'paused'`).all();
       for (const task of tasks) {
+        const savedCursor = typeof task.source_path === 'string' && task.source_path.length > 0
+          ? task.source_path
+          : null;
         const job: RepoMigrationJob = {
           jobId: task.id as string,
           sourceRepo: task.source_repo_id as string,
           targetRepo: task.target_repo_id as string,
           status: 'running',
-          cursor: null,
+          cursor: savedCursor,
           total: 0,
           migrated: 0,
           failed: 0,
           errors: [],
-          startedAt: Date.now(),
+          startedAt: task.start_time ? new Date(task.start_time as string).getTime() : Date.now(),
           updatedAt: Date.now()
         };
-        await dbService.upsertTask(env.DB, { ...job, status: 'running', lastUpdate: Date.now() });
+        await saveJob(job, env);
         if (ctx && ctx.waitUntil) {
           ctx.waitUntil(migrateRepo(job, env));
         }

@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../../types/env';
-import { resolveForRead, resolveForWrite, RepoMeta } from '../../../../services/repoRouter';
+import { resolveForRead, resolveForWrite, RepoMeta, ResolvedRepo } from '../../../../services/repoRouter';
 import { githubService } from '../../../../services/github';
 import { purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
 import { logger } from '../../../../utils/logger';
 import { dbService } from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
 import { checkPathPrefix } from '../../../../middleware/adminAuth';
+import { mapGitHubError, sanitizeErrorMessage } from '../../../../utils/githubError';
 
 const mutateApi = new Hono<AppEnvironment>();
 
@@ -40,7 +41,8 @@ mutateApi.post('/mkdir', async (c) => {
     );
 
     if (!githubRes.ok) {
-      return c.json({ error: 'Failed to create folder' }, 500);
+      const mapped = mapGitHubError(githubRes.status, 'Failed to create folder');
+      return c.json({ error: mapped.error }, mapped.status as any);
     }
 
     if (c.env.DB) {
@@ -209,7 +211,11 @@ const runWithTimeout = <T>(promise: Promise<T>, ms: number, label: string): Prom
   ]);
 };
 
-const runMigration = async (taskId: string, c: any) => {
+export const sanitizeMigrationError = (err: unknown): string => {
+  return sanitizeErrorMessage(err, 'Migration failed');
+};
+
+export const runMigration = async (taskId: string, c: any) => {
   const db = c.env.DB;
 
   const persistTask = async (task: MigrationTask) => {
@@ -236,68 +242,99 @@ const runMigration = async (taskId: string, c: any) => {
 
     const t = task!;
 
+    // Retain resolved repos and source SHA across stages to avoid redundant D1 & GitHub reads
+    let sourceRepo: ResolvedRepo | null = null;
+    let targetRepo: ResolvedRepo | null = null;
+    let sourceSha: string | null = null;
+
     await runWithTimeout((async () => {
 
       if (t.status === 'pending') {
-        const sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead');
+        sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead');
         const sourceData = await retry(async () => {
-          const data = await githubService.getFile(t.sourcePath, sourceRepo);
+          const data = await githubService.getFile(t.sourcePath, sourceRepo!);
           if (!data || Array.isArray(data)) throw new Error('Source file not found');
           return data;
         }, 'getFile');
-        const content = (sourceData as any).content;
+        sourceSha = sourceData.sha;
+        const content = await retry(
+          () => githubService.getFileContentBase64(t.sourcePath, sourceRepo!, sourceData, c.env),
+          'getFileContentBase64'
+        );
         const fileSize = sourceData.size || 0;
-        const targetRepo = await retry(() => resolveForWrite(c.env, fileSize), 'resolveForWrite');
+        targetRepo = await retry(() => resolveForWrite(c.env, fileSize), 'resolveForWrite');
 
         const putRes = await retry(async () => {
           const res = await githubService.putFile(
             t.targetPath,
-            targetRepo,
+            targetRepo!,
             content,
             `Move ${t.sourcePath} (Task: ${taskId})`
           );
-          if (!res.ok) throw new Error(`Copy failed: ${await res.text()}`);
+          if (!res.ok) throw new Error(`Copy failed: HTTP ${res.status}`);
           return res;
         }, 'putFile');
 
-        task!.status = 'copied';
-        task!.lastUpdate = Date.now();
-        task!.fileSize = fileSize;
-        task!.sourceRepoId = sourceRepo.meta.id;
-        task!.targetRepoId = targetRepo.meta.id;
-        await persistTask(task!);
+        let putVerified = false;
+        try {
+          const putJson = await putRes.json() as any;
+          if (putJson?.content?.sha) {
+            putVerified = true;
+          }
+        } catch {
+          // Non-JSON or empty response body; verify via HEAD in copied stage
+        }
+
+        t.lastUpdate = Date.now();
+        t.fileSize = fileSize;
+        t.sourceRepoId = sourceRepo.meta.id;
+        t.targetRepoId = targetRepo.meta.id;
+
+        if (putVerified) {
+          t.status = 'verified';
+          await persistTask(t);
+        } else {
+          t.status = 'copied';
+        }
       }
 
       if (t.status === 'copied') {
-        const targetRepo = await retry(() => resolveForRead(t.targetPath, c.env), 'resolveForRead(verify)');
-        const targetData = await retry(async () => {
-          const data = await githubService.getFile(t.targetPath, targetRepo);
-          if (!data || Array.isArray(data)) throw new Error('Target verification failed');
-          return data;
-        }, 'getFile(verify)');
+        if (!targetRepo) {
+          targetRepo = await retry(() => resolveForRead(t.targetPath, c.env), 'resolveForRead(verify)');
+        }
+        await retry(async () => {
+          const exists = await githubService.fileExists(t.targetPath, targetRepo!);
+          if (!exists) throw new Error('Target verification failed');
+        }, 'fileExists(verify)');
 
-        task!.status = 'verified';
-        task!.lastUpdate = Date.now();
-        await persistTask(task!);
+        t.status = 'verified';
+        t.lastUpdate = Date.now();
+        await persistTask(t);
       }
 
       if (t.status === 'verified') {
-        const sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead(delete)');
-        const sourceData = await githubService.getFile(t.sourcePath, sourceRepo);
-        if (sourceData && !Array.isArray(sourceData)) {
+        if (!sourceRepo) {
+          sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead(delete)');
+        }
+        if (!sourceSha) {
+          const sourceData = await githubService.getFile(t.sourcePath, sourceRepo);
+          if (sourceData && !Array.isArray(sourceData)) {
+            sourceSha = sourceData.sha;
+          }
+        }
+        if (sourceSha) {
           await retry(async () => {
             const delRes = await githubService.deleteFile(
               t.sourcePath,
-              sourceRepo,
-              sourceData.sha,
+              sourceRepo!,
+              sourceSha!,
               `Delete source after migration ${taskId}`
             );
-            if (!delRes.ok && delRes.status !== 404) throw new Error(`Source deletion failed`);
+            if (!delRes.ok && delRes.status !== 404) throw new Error(`Source deletion failed (${delRes.status})`);
           }, 'deleteFile');
         }
-        task!.status = 'src_deleted';
-        task!.lastUpdate = Date.now();
-        await persistTask(task!);
+        t.status = 'src_deleted';
+        t.lastUpdate = Date.now();
       }
 
       if (t.status === 'src_deleted') {
@@ -316,17 +353,16 @@ const runMigration = async (taskId: string, c: any) => {
           }
         }
 
-        task!.status = 'indexed';
-        task!.lastUpdate = Date.now();
-        await persistTask(task!);
+        t.status = 'indexed';
+        t.lastUpdate = Date.now();
       }
 
       if (t.status === 'indexed') {
         c.executionCtx.waitUntil(purgeFileCache(t.sourcePath, c.env, new URL(c.req.url).origin));
 
-        task!.status = 'done';
-        task!.lastUpdate = Date.now();
-        await persistTask(task!);
+        t.status = 'done';
+        t.lastUpdate = Date.now();
+        await persistTask(t);
         c.executionCtx.waitUntil(logger.recordAudit(c, 'MOVE_FILE', {
           source: t.sourcePath,
           target: t.targetPath
@@ -344,9 +380,12 @@ const runMigration = async (taskId: string, c: any) => {
           sourcePath: task?.sourcePath || '',
           targetPath: task?.targetPath || '',
           status: 'failed',
-          error: 'Migration failed',
+          error: sanitizeMigrationError(err),
           startTime: task?.startTime || Date.now(),
-          lastUpdate: Date.now()
+          lastUpdate: Date.now(),
+          fileSize: task?.fileSize,
+          sourceRepoId: task?.sourceRepoId,
+          targetRepoId: task?.targetRepoId,
         };
         await dbService.upsertTask(db, failedTask);
       } catch (e) {

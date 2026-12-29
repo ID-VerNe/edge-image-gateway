@@ -1,32 +1,46 @@
 export const FILE_ACTIONS = `
   function showNewFolderModal() {
-    const modal = document.getElementById('newFolderModal');
-    if(modal) modal.style.display = 'flex';
+    openDialog('newFolderModal');
   }
   function hideNewFolderModal() {
-    const modal = document.getElementById('newFolderModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('newFolderModal');
   }
 
   async function createNewFolder() {
     const el = document.getElementById('newFolderName');
-    if(!el) return;
-    const n = el.value;
-    if(!n) return;
+    if (!el) return;
+    const n = el.value.trim();
+    if (!n) {
+      showToast('Please enter a folder name', 'warning');
+      return;
+    }
     const path = currentPath ? \`\${currentPath}/\${n}\` : n;
-    await apiRequest('/admin/api/files/mkdir', {
+    const res = await apiRequest('/admin/api/files/mkdir', {
       method: 'POST',
       body: { path },
       errorFallback: 'Failed to create folder',
-      onSuccess: () => loadFiles(path)
+      onSuccess: () => {
+        showToast('Folder created', 'success');
+        loadFiles(path);
+      }
     });
-    hideNewFolderModal();
-    el.value = '';
+    if (res) {
+      hideNewFolderModal();
+      el.value = '';
+    }
   }
 
   async function deleteItem(p, type) {
     p = safeDecode(p);
-    if(!confirm(\`Permanently delete this \${type}?\`)) return;
+    const label = type === 'dir' ? 'folder' : 'file';
+    const confirmed = await showConfirm({
+      title: 'Delete ' + label,
+      message: \`Permanently delete this \${label}? (\${p})\`,
+      confirmText: 'Delete',
+      danger: true,
+    });
+    if (!confirmed) return;
+
     // 目录删除后端强制要求 confirm=true，缺失时返回 400
     const url = '/admin/api/files/' + encodeURIComponent(p) + (type === 'dir' ? '?type=dir&confirm=true' : '');
     await apiRequest(url, {
@@ -34,14 +48,22 @@ export const FILE_ACTIONS = `
       loaderText: 'Deleting...',
       errorFallback: 'Delete failed',
       alertPrefix: 'Delete failed: ',
-      onSuccess: () => showToast('Item deleted')
+      onSuccess: () => showToast('Item deleted', 'success')
     });
     loadFiles(currentPath);
   }
 
   async function bulkDelete() {
     if (selectedFiles.size === 0) return;
-    if(!confirm(\`Permanently delete \${selectedFiles.size} items?\`)) return;
+    const count = selectedFiles.size;
+    const confirmed = await showConfirm({
+      title: 'Delete selected items',
+      message: \`Permanently delete \${count} selected \${count === 1 ? 'item' : 'items'}?\`,
+      confirmText: 'Delete All',
+      danger: true,
+    });
+    if (!confirmed) return;
+
     await runBulkFileOp({
       loaderText: 'Deleting...',
       progressVerb: 'Deleting',
@@ -49,12 +71,16 @@ export const FILE_ACTIONS = `
         // 选中集合只存路径，类型从 allFiles 反查；目录删除需 type=dir&confirm=true
         const isDir = (allFiles || []).some(f => f.path === p && f.type === 'dir');
         const url = '/admin/api/files/' + encodeURIComponent(p) + (isDir ? '?type=dir&confirm=true' : '');
-        const res = await fetch(url, { method: 'DELETE' });
-        return res.ok;
+        await apiFetch(url, { method: 'DELETE' });
+        return true;
       },
       onComplete: ({ total, failedItems }) => {
         if (failedItems.length > 0) {
-          alert(\`Bulk delete finished with \${failedItems.length}/\${total} failure(es):\\n\\n\${failedItems.join(', ')}\`);
+          const noun = failedItems.length === 1 ? 'failure' : 'failures';
+          const details = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
+          showToast(\`Bulk delete finished with \${failedItems.length}/\${total} \${noun}: \${details}\`, 'error');
+        } else {
+          showToast(\`Deleted \${total} \${total === 1 ? 'item' : 'items'}\`, 'success');
         }
       }
     });
@@ -62,18 +88,35 @@ export const FILE_ACTIONS = `
 
   function showBatchRenameModal() {
     if (selectedFiles.size === 0) return;
-    const modal = document.getElementById('batchRenameModal');
-    if(modal) modal.style.display = 'flex';
+    openDialog('batchRenameModal');
   }
   function hideBatchRenameModal() {
-    const modal = document.getElementById('batchRenameModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('batchRenameModal');
+  }
+
+  async function pollMigrationTask(taskId, timeoutMs = 30000, intervalMs = 500) {
+    if (!taskId || taskId === 'noop') return { ok: true };
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const data = await apiFetch('/admin/api/files/migrations/' + encodeURIComponent(taskId));
+        if (data.status === 'done') return { ok: true };
+        if (data.status === 'failed') return { ok: false, error: data.error || 'Migration failed' };
+      } catch (e) {
+        return { ok: false, error: (e && e.message) ? e.message : 'Failed to check migration status' };
+      }
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
+    return { ok: false, error: 'Migration timed out' };
   }
 
   async function applyBatchRename() {
     const s = document.getElementById('renameSearch').value;
     const r = document.getElementById('renameReplace').value;
-    if(!s && !r) return;
+    if (!s && !r) {
+      showToast('Enter text to find or replace', 'warning');
+      return;
+    }
 
     hideBatchRenameModal();
     await runBulkFileOp({
@@ -84,7 +127,7 @@ export const FILE_ACTIONS = `
         const newName = oldName.replace(s, r);
         if (oldName === newName) return true;
         const targetPath = p.substring(0, p.lastIndexOf('/') + 1) + newName;
-        await fetch('/admin/api/files/mutate', {
+        const data = await apiFetch('/admin/api/files/mutate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -93,12 +136,31 @@ export const FILE_ACTIONS = `
             newPath: targetPath
           })
         });
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          throw new Error(polled.error || 'Rename failed');
+        }
         return true;
+      },
+      onComplete: ({ total, failedItems }) => {
+        if (failedItems.length > 0) {
+          const noun = failedItems.length === 1 ? 'failure' : 'failures';
+          const details = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
+          showToast(\`Batch rename finished with \${failedItems.length}/\${total} \${noun}: \${details}\`, 'error');
+        } else if (total > 0) {
+          showToast(\`Renamed \${total} \${total === 1 ? 'item' : 'items'}\`, 'success');
+        }
       }
     });
   }
 
   // Lightbox functions
+  function updateLightboxImageAlt(img, name) {
+    if (!img) return;
+    img.alt = name ? ('Full preview of ' + name) : '';
+  }
+
   function openLightbox(encodedP, url) {
     const p = safeDecode(encodedP);
 
@@ -106,65 +168,69 @@ export const FILE_ACTIONS = `
     const img = document.getElementById('lightbox-img');
     const filename = document.getElementById('lightbox-filename');
 
-    if(!lb || !img || !filename) return;
+    if (!lb || !img || !filename) return;
 
-    filename.textContent = p.split('/').pop();
+    const name = p.split('/').pop() || p;
+    filename.textContent = name;
+    img.src = '';
+    updateLightboxImageAlt(img, name);
     img.src = url;
 
     // Copy inputs
     const directUrl = window.location.origin + url;
-    document.getElementById('copy-markdown').value = \`![\${p.split('/').pop()}](\${directUrl})\`;
+    document.getElementById('copy-markdown').value = \`![\${name}](\${directUrl})\`;
     document.getElementById('copy-raw').value = directUrl;
-    document.getElementById('copy-html').value = \`<img src="\${directUrl}" alt="\${p.split('/').pop()}">\`;
+    document.getElementById('copy-html').value = \`<img src="\${directUrl}" alt="\${name}">\`;
     document.getElementById('copy-bbcode').value = \`[img]\${directUrl}[/img]\`;
     document.getElementById('copy-signed').value = ''; // Clear until generated
     const copySignedBtn = document.getElementById('btn-copy-signed');
     if (copySignedBtn) copySignedBtn.disabled = true;
 
-    lb.style.display = 'flex';
     currentLightboxPath = p;
+    openDialog('lightbox');
   }
 
   function closeLightbox() {
-    const lb = document.getElementById('lightbox');
-    if(lb) lb.style.display = 'none';
+    const img = document.getElementById('lightbox-img');
+    updateLightboxImageAlt(img, '');
+    if (img) img.src = '';
+    closeDialog('lightbox');
   }
 
   async function generateSignedUrlForLightbox(btn) {
-    if(!currentLightboxPath) return;
+    if (!currentLightboxPath) return;
     const expiry = document.getElementById('copy-signed-expiry').value;
-    const oldText = btn ? btn.innerText : '';
+    const oldText = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
-      btn.innerText = '...';
+      btn.textContent = '...';
     }
 
     try {
-      const res = await fetch('/admin/api/files/sign', {
+      const data = await apiFetch('/admin/api/files/sign', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: currentLightboxPath, expires: parseInt(expiry) })
+        body: JSON.stringify({ path: currentLightboxPath, expires: parseInt(expiry, 10) })
       });
-      const data = await res.json().catch(() => ({}));
-      if(data.url) {
+      if (data.url) {
         document.getElementById('copy-signed').value = data.url;
         const copyBtn = document.getElementById('btn-copy-signed');
         if (copyBtn) copyBtn.disabled = false;
-        showToast('Signed URL Generated');
+        showToast('Signed URL Generated', 'success');
       }
-    } catch(e) {
-      alert('Failed to generate signed URL');
+    } catch (e) {
+      showToast('Failed to generate signed URL: ' + ((e && e.message) || 'Unknown error'), 'error');
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.innerText = oldText;
+        btn.textContent = oldText;
       }
     }
   }
 
   async function copySignedUrlFromLightbox() {
     const input = document.getElementById('copy-signed');
-    if(!input || !input.value) return;
+    if (!input || !input.value) return;
     try {
       await navigator.clipboard.writeText(input.value);
       showToast('Signed URL Copied');
@@ -175,32 +241,42 @@ export const FILE_ACTIONS = `
 
   function showMoveModal() {
     if (selectedFiles.size === 0) return;
-    const modal = document.getElementById('moveModal');
-    if(modal) modal.style.display = 'flex';
+    openDialog('moveModal');
   }
   function hideMoveModal() {
-    const modal = document.getElementById('moveModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('moveModal');
   }
 
   async function bulkMove() {
     const el = document.getElementById('moveTargetPath');
-    if(!el) return;
+    if (!el) return;
     const targetDir = el.value;
     hideMoveModal();
     await runBulkFileOp({
       loaderText: 'Moving...',
       progressVerb: 'Moving',
       task: async (p) => {
-        await fetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
+        const data = await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetDir })
         });
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          throw new Error(polled.error || 'Move failed');
+        }
         return true;
       },
-      onComplete: () => {
+      onComplete: ({ total, failedItems }) => {
         el.value = '';
+        if (failedItems.length > 0) {
+          const noun = failedItems.length === 1 ? 'failure' : 'failures';
+          const details = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
+          showToast(\`Move finished with \${failedItems.length}/\${total} \${noun}: \${details}\`, 'error');
+        } else {
+          showToast(\`Moved \${total} \${total === 1 ? 'item' : 'items'}\`, 'success');
+        }
       }
     });
   }

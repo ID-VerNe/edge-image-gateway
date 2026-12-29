@@ -49,6 +49,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
   // 管理 API 与管理页面使用更严格的独立限额（默认 120/min，防止批量上传被误杀）
   const isAdminPath = path.startsWith('/admin');
+  const isAdminApiPath = path.startsWith('/admin/api/');
   const rateLimit = isAdminPath
     ? parseInt((c.env as any).ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
     : parseInt(c.env.RATE_LIMIT_PER_MIN || '600', 10);
@@ -57,10 +58,22 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const now = Date.now();
   const minuteBucket = Math.floor(now / 60000);
 
+  const respondBlocked = (status: 403 | 429, message: string, retryAfter?: number) => {
+    const headers = retryAfter ? { 'Retry-After': String(retryAfter) } : undefined;
+    if (isAdminApiPath && typeof c.json === 'function') {
+      return c.json(
+        retryAfter ? { error: message, retryAfter } : { error: message },
+        status,
+        headers
+      );
+    }
+    return c.text(message, status, headers);
+  };
+
   // 1. 封禁检查：先查本地，未命中再查 KV（全局封禁）
   const localBanExpiry = localBans.get(ip);
   if (localBanExpiry && localBanExpiry > now) {
-    return c.text('Forbidden: Temporarily banned.', 403);
+    return respondBlocked(403, 'Forbidden: Temporarily banned.');
   }
   if (localBanExpiry) localBans.delete(ip);
 
@@ -77,7 +90,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
         if (kvBan) {
           localBanMisses.delete(ip);
           localBans.set(ip, now + 300000);
-          return c.text('Forbidden: Temporarily banned.', 403);
+          return respondBlocked(403, 'Forbidden: Temporarily banned.');
         }
         setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS, now);
       } catch { /* KV 不可用时降级为纯内存限流，不缓存错误 */ }
@@ -90,7 +103,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const record = localCache.get(rlKey);
   if (record && record.expires > now) {
     if (record.count > rateLimit) {
-      return c.text('Too Many Requests', 429, { 'Retry-After': '60' });
+      return respondBlocked(429, 'Too Many Requests', 60);
     }
     record.count++;
   } else {
