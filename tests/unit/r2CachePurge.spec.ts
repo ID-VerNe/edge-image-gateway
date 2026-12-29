@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { r2Cache, normalizeR2Path, r2VariantBaseKeys } from '../../src/utils/r2Cache';
 import { purgeFileCache } from '../../src/utils/cache';
 import { normalizePath } from '../../src/utils/path';
@@ -118,5 +118,79 @@ describe('purgeFileCache 清理 R2 变体 (issue #9)', () => {
     expect(bucket.listCalls().filter(c => c.prefix === 'v2/images/a.jpg?').length)
       .toBeGreaterThan(1);
     expect(bucket.listCalls().every(c => c.limit <= 1000)).toBe(true);
+  });
+
+  it('并发清理 base Edge Cache、D1 变体与 R2（含单次批量删 4 个裸 key），且 D1 DELETE 在边缘删除后执行', async () => {
+    const bucket = createMockR2Bucket([
+      'v2/images/a.jpg?w=100',
+      'v2/images/a.jpg',
+      'v1//images/a.jpg',
+    ]);
+    const events: string[] = [];
+    let maxEdgeConcurrent = 0;
+    let activeEdge = 0;
+
+    const cache = {
+      async delete(req: Request) {
+        activeEdge++;
+        maxEdgeConcurrent = Math.max(maxEdgeConcurrent, activeEdge);
+        await new Promise(r => setTimeout(r, 15));
+        events.push(`edge:${req.url}`);
+        activeEdge--;
+        return true;
+      },
+    };
+
+    const variantUrls = Array.from({ length: 10 }, (_, i) => `https://img.example.com/images/a.jpg?w=${i + 1}`);
+    const db: any = {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          all: async () => ({ results: variantUrls.map(variant_url => ({ variant_url })) }),
+          run: async () => {
+            events.push('d1:delete');
+            return { success: true };
+          },
+        }),
+      }),
+    };
+
+    await purgeFileCache('images/a.jpg', { CACHE_BUCKET: bucket, DB: db } as any, 'https://img.example.com', cache);
+
+    expect(bucket.keys()).toEqual([]);
+    // Batched bare-key delete passes all 4 base keys in a single delete call
+    expect(bucket.deleteCalls().some(keys => keys.length === 4)).toBe(true);
+    expect(maxEdgeConcurrent).toBeGreaterThan(1);
+    // D1 DELETE must happen after all variant edge deletes
+    const d1Idx = events.indexOf('d1:delete');
+    expect(d1Idx).toBeGreaterThan(0);
+    const variantEventsAfterD1 = events.slice(d1Idx + 1).filter(e => e.includes('?w='));
+    expect(variantEventsAfterD1).toEqual([]);
+  });
+
+  it('单层异常不影响其他层清理（错误隔离）', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const bucket = createMockR2Bucket(['v2/images/iso.jpg?w=100']);
+    const deletedUrls: string[] = [];
+    const cache = {
+      async delete(req: Request) {
+        if (!req.url.includes('?')) throw new Error('base edge failed');
+        deletedUrls.push(req.url);
+        return true;
+      },
+    };
+    const db: any = {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => ({ results: [{ variant_url: 'https://img.example.com/images/iso.jpg?w=100' }] }),
+          run: async () => ({ success: true }),
+        }),
+      }),
+    };
+
+    await purgeFileCache('images/iso.jpg', { CACHE_BUCKET: bucket, DB: db } as any, 'https://img.example.com', cache);
+
+    expect(bucket.keys()).toEqual([]);
+    expect(deletedUrls).toEqual(['https://img.example.com/images/iso.jpg?w=100']);
+    errSpy.mockRestore();
   });
 });

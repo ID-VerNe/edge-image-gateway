@@ -185,4 +185,105 @@ describe('目录删除清理子文件缓存 (issue #17)', () => {
       expect(bucket.keys(), `dirPath = ${dirPath}`).toEqual([]);
     }
   });
+
+  it('先完成所有边缘缓存删除再执行 DELETE FROM cache_variants，且正确统计失败条数', async () => {
+    const events: string[] = [];
+    const { db, store } = makeVariantDB([
+      { path: 'a/b/1.jpg', variant_url: `${ORIGIN}/a/b/1.jpg?w=100` },
+      { path: 'a/b/2.jpg', variant_url: `${ORIGIN}/a/b/2.jpg?w=100` },
+    ]);
+    const origPrepare = db.prepare;
+    db.prepare = (sql: string) => {
+      const stmt = origPrepare(sql);
+      const origBind = stmt.bind;
+      stmt.bind = (...args: any[]) => {
+        const bound = origBind(...args);
+        const origRun = bound.run;
+        bound.run = async () => {
+          events.push('d1:delete');
+          return origRun();
+        };
+        return bound;
+      };
+      return stmt;
+    };
+
+    const cache = {
+      async delete(request: Request) {
+        await new Promise(r => setTimeout(r, 10));
+        events.push(`edge:${request.url}`);
+        if (request.url.includes('2.jpg')) throw new Error('edge timeout');
+        return true;
+      },
+    };
+
+    const result = await purgeDirectoryCache('a/b', ['a/b/1.jpg'], { DB: db } as any, ORIGIN, cache as any);
+
+    expect(events[events.length - 1]).toBe('d1:delete');
+    expect(store).toHaveLength(0);
+    expect(result.edgeDeleted).toBe(2); // base 1.jpg + variant 1.jpg
+    expect(result.edgeSkipped).toBe(2); // variantRows(2) - variantsDeleted(1) + failed(1) = 2
+  });
+
+  it('并发基准：50 文件 + 150 变体 + 4 个 R2 前缀在 20ms 模拟延迟下耗时远低于 600ms', async () => {
+    const LATENCY_MS = 20;
+    const deletedPaths = Array.from({ length: 50 }, (_, i) => `bench/f${i}.jpg`);
+    const variantRows = Array.from({ length: 150 }, (_, i) => ({
+      path: `bench/f${i % 50}.jpg`,
+      variant_url: `${ORIGIN}/bench/f${i % 50}.jpg?w=${100 + i}`,
+    }));
+    const { db, store } = makeVariantDB(variantRows);
+    const baseBucket = createMockR2Bucket([
+      'v2/bench/f0.jpg?w=100',
+      'v2//bench/f0.jpg?w=100',
+      'v1/bench/f0.jpg?w=100',
+      'v1//bench/f0.jpg?w=100',
+    ]);
+    let maxR2Concurrent = 0;
+    let activeR2 = 0;
+    const slowBucket: any = {
+      ...baseBucket,
+      list: async (opts: any) => {
+        activeR2++;
+        maxR2Concurrent = Math.max(maxR2Concurrent, activeR2);
+        await new Promise(r => setTimeout(r, LATENCY_MS));
+        activeR2--;
+        return baseBucket.list(opts);
+      },
+      delete: async (keys: any) => {
+        await new Promise(r => setTimeout(r, LATENCY_MS));
+        return baseBucket.delete(keys);
+      },
+    };
+
+    let maxEdgeConcurrent = 0;
+    let activeEdge = 0;
+    const slowCache = {
+      async delete() {
+        activeEdge++;
+        maxEdgeConcurrent = Math.max(maxEdgeConcurrent, activeEdge);
+        await new Promise(r => setTimeout(r, LATENCY_MS));
+        activeEdge--;
+        return true;
+      },
+    };
+
+    const start = performance.now();
+    const result = await purgeDirectoryCache(
+      'bench',
+      deletedPaths,
+      { DB: db, CACHE_BUCKET: slowBucket } as any,
+      ORIGIN,
+      slowCache as any
+    );
+    const elapsed = performance.now() - start;
+
+    expect(result).toEqual({ r2Deleted: 4, edgeDeleted: 200, edgeSkipped: 0 });
+    expect(store).toHaveLength(0);
+    expect(maxR2Concurrent).toBeGreaterThan(1);
+    expect(maxEdgeConcurrent).toBeGreaterThan(1);
+    expect(maxEdgeConcurrent).toBeLessThanOrEqual(8);
+    // Serial 200 * 20ms + 4 * 40ms > 4160ms; parallel concurrency 8 should finish well under 900ms (typically ~520ms)
+    expect(elapsed).toBeLessThan(900);
+  });
 });

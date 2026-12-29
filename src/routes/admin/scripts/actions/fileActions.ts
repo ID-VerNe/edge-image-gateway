@@ -94,6 +94,22 @@ export const FILE_ACTIONS = `
     closeDialog('batchRenameModal');
   }
 
+  async function pollMigrationTask(taskId, timeoutMs = 30000, intervalMs = 500) {
+    if (!taskId || taskId === 'noop') return { ok: true };
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const data = await apiFetch('/admin/api/files/migrations/' + encodeURIComponent(taskId));
+        if (data.status === 'done') return { ok: true };
+        if (data.status === 'failed') return { ok: false, error: data.error || 'Migration failed' };
+      } catch (e) {
+        return { ok: false, error: (e && e.message) ? e.message : 'Failed to check migration status' };
+      }
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
+    return { ok: false, error: 'Migration timed out' };
+  }
+
   async function applyBatchRename() {
     const s = document.getElementById('renameSearch').value;
     const r = document.getElementById('renameReplace').value;
@@ -111,7 +127,7 @@ export const FILE_ACTIONS = `
         const newName = oldName.replace(s, r);
         if (oldName === newName) return true;
         const targetPath = p.substring(0, p.lastIndexOf('/') + 1) + newName;
-        await apiFetch('/admin/api/files/mutate', {
+        const data = await apiFetch('/admin/api/files/mutate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -120,7 +136,21 @@ export const FILE_ACTIONS = `
             newPath: targetPath
           })
         });
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          throw new Error(polled.error || 'Rename failed');
+        }
         return true;
+      },
+      onComplete: ({ total, failedItems }) => {
+        if (failedItems.length > 0) {
+          const noun = failedItems.length === 1 ? 'failure' : 'failures';
+          const details = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
+          showToast(\`Batch rename finished with \${failedItems.length}/\${total} \${noun}: \${details}\`, 'error');
+        } else if (total > 0) {
+          showToast(\`Renamed \${total} \${total === 1 ? 'item' : 'items'}\`, 'success');
+        }
       }
     });
   }
@@ -226,11 +256,16 @@ export const FILE_ACTIONS = `
       loaderText: 'Moving...',
       progressVerb: 'Moving',
       task: async (p) => {
-        await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
+        const data = await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetDir })
         });
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          throw new Error(polled.error || 'Move failed');
+        }
         return true;
       },
       onComplete: ({ total, failedItems }) => {

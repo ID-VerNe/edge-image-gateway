@@ -116,6 +116,7 @@ export const dbService = {
       INSERT INTO migration_tasks (id, source_path, target_path, status, file_size, source_repo_id, target_repo_id, error, start_time, last_update)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        source_path = excluded.source_path,
         status = excluded.status,
         file_size = excluded.file_size,
         source_repo_id = excluded.source_repo_id,
