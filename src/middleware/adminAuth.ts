@@ -4,6 +4,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { dbService } from '../services/database';
 import { generateHMAC, timingSafeEqual } from '../utils/hmac';
 import { normalizePath } from '../utils/path';
+import { escapeHtml } from '../utils/escape';
 
 export const checkPathPrefix = (tokenInfo: any, ...paths: (string | undefined | null)[]): { ok: boolean; error?: string } => {
   if (!tokenInfo?.pathPrefix) return { ok: true };
@@ -255,6 +256,165 @@ const verifySessionCookie = async (
   return email;
 };
 
+const renderAdminLockoutHtml = (options: {
+  appTitle: string;
+  notConfigured: boolean;
+  hasCfAccessConfig: boolean;
+  hasDbBinding: boolean;
+  retryPath: string;
+}): string => {
+  const safeTitle = escapeHtml(options.appTitle || 'Edge Image Gateway');
+  const safeRetryPath = escapeHtml(options.retryPath || '/admin');
+
+  const heading = options.notConfigured
+    ? 'Admin Access Not Configured'
+    : 'Admin Sign-In Required';
+
+  const summary = options.notConfigured
+    ? 'The admin panel is currently locked because no administrator allowlist is configured for this Worker.'
+    : 'Your request could not be authenticated for the admin panel. A valid Cloudflare Access session or active admin session cookie is required.';
+
+  const steps: string[] = options.notConfigured
+    ? [
+        'Set the <code>ADMIN_EMAILS</code> environment variable with a comma-separated list of authorized administrator emails.',
+        'Configure Cloudflare Access with <code>CF_ACCESS_TEAM_DOMAIN</code> and <code>CF_ACCESS_AUD</code> to protect <code>/admin</code>.',
+        'Ensure <code>SIGN_SECRET</code> (at least 16 characters) is configured for HMAC session cookies.',
+      ]
+    : [
+        'Sign in through Cloudflare Access using an allowlisted administrator email address, then reload this page.',
+        ...(!options.hasCfAccessConfig
+          ? ['Verify that both <code>CF_ACCESS_TEAM_DOMAIN</code> and <code>CF_ACCESS_AUD</code> are configured in the Worker environment.']
+          : []),
+        'If your session expired, clear stale site cookies or re-authenticate via Cloudflare Access.',
+      ];
+
+  if (!options.hasDbBinding) {
+    steps.push('Bind a Cloudflare D1 database as <code>DB</code> if you plan to manage API tokens, repositories, or audit logs.');
+  }
+
+  const stepsHtml = steps.map((step) => `<li>${step}</li>`).join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${safeTitle} - ${escapeHtml(heading)}</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+    }
+    .card {
+      width: 100%;
+      max-width: 540px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 12px;
+      padding: 32px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: rgba(248, 81, 73, 0.16);
+      color: #ff7b72;
+      border: 1px solid rgba(248, 81, 73, 0.4);
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 22px;
+      line-height: 1.3;
+      color: #f0f6fc;
+    }
+    p {
+      margin: 0 0 18px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #8b949e;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #c9d1d9;
+    }
+    ul {
+      margin: 0 0 24px;
+      padding-left: 20px;
+      font-size: 14px;
+      line-height: 1.65;
+      color: #c9d1d9;
+    }
+    li { margin-bottom: 8px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      color: #79c0ff;
+    }
+    .actions {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-block;
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      background: #238636;
+      color: #ffffff;
+      border: 1px solid rgba(240, 246, 252, 0.1);
+    }
+    .btn:hover { background: #2ea043; }
+    .btn-secondary {
+      background: transparent;
+      color: #58a6ff;
+      border: 1px solid #30363d;
+    }
+    .btn-secondary:hover { background: rgba(88, 166, 255, 0.1); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">HTTP 401 &middot; Unauthorized</div>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(summary)}</p>
+    <h2>Recovery Steps</h2>
+    <ul>${stepsHtml}</ul>
+    <div class="actions">
+      <a class="btn" href="${safeRetryPath}">Retry Admin Sign-In</a>
+      <a class="btn btn-secondary" href="/healthz">Check /healthz</a>
+    </div>
+  </main>
+</body>
+</html>`;
+};
+
 // @lat: [[adminAuth]]
 export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next) => {
   const adminEmailsStr = c.env.ADMIN_EMAILS || '';
@@ -270,56 +430,66 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
   let tokenInfo: any = null;
 
   // 1. Check API Token (Authorization: Bearer <token>)
+  // Fail fast whenever a Bearer header is supplied: never fall through to cookie/Access auth.
   const authHeader = c.req.header('Authorization');
-  if (authHeader?.startsWith('Bearer ')) {
-    const token = authHeader.substring(7);
-    
-    // Phase 3: D1 primary
-    if (c.env.DB) {
-      try {
-        tokenInfo = await dbService.getToken(c.env.DB, token);
-      } catch (e) {
-        console.error('D1 token check failed:', e);
+  if (authHeader && /^Bearer(?:\s|$)/i.test(authHeader.trim())) {
+    const token = authHeader.trim().slice(6).trim();
+    if (!token) {
+      return c.json({ error: 'Invalid API token' }, 401);
+    }
+
+    if (!c.env.DB) {
+      return c.json({ error: 'Token authentication unavailable' }, 503);
+    }
+
+    try {
+      tokenInfo = await dbService.getToken(c.env.DB, token);
+    } catch (e) {
+      console.error('D1 token check failed:', e);
+      return c.json({ error: 'Token authentication unavailable' }, 503);
+    }
+
+    if (!tokenInfo) {
+      return c.json({ error: 'Invalid API token' }, 401);
+    }
+
+    // Expiry check -> HTTP 401 (expired credentials)
+    if (tokenInfo.expiresAt && Date.now() > new Date(tokenInfo.expiresAt).getTime()) {
+      return c.json({ error: 'Token expired' }, 401);
+    }
+
+    // @lat: [[adminAuth#Token Path Prefix Check]]
+    // Path prefix check - Token with pathPrefix is restricted to file operations only -> HTTP 403
+    if (tokenInfo.pathPrefix) {
+      const reqPath = c.req.path.replace('/admin/api', '');
+      
+      const systemEndpoints = ['/repos/', '/providers/', '/audit', '/stats/', '/backfill/', '/cache/'];
+      const isSystemRequest = systemEndpoints.some(ep => reqPath.startsWith(ep) || reqPath === ep.replace(/\/$/, ''));
+      
+      if (isSystemRequest) {
+        return c.json({ error: 'Token with path restriction cannot access system endpoints' }, 403);
       }
     }
 
-    if (tokenInfo) {
-      // Expiry check
-      if (tokenInfo.expiresAt && Date.now() > new Date(tokenInfo.expiresAt).getTime()) {
-        return c.json({ error: 'Token expired' }, 403);
-      }
-
-      // @lat: [[adminAuth#Token Path Prefix Check]]
-      // Path prefix check - Token with pathPrefix is restricted to file operations only
-      if (tokenInfo.pathPrefix) {
-        const reqPath = c.req.path.replace('/admin/api', '');
-        
-        const systemEndpoints = ['/repos/', '/providers/', '/audit', '/stats/', '/backfill/', '/cache/'];
-        const isSystemRequest = systemEndpoints.some(ep => reqPath.startsWith(ep) || reqPath === ep.replace(/\/$/, ''));
-        
-        if (isSystemRequest) {
-          return c.json({ error: 'Token with path restriction cannot access system endpoints' }, 403);
-        }
-      }
-
-      // Scope check (POST, PUT, PATCH require 'write')
-      const method = c.req.method;
-      const scopes = tokenInfo.permissions || ['read', 'write', 'delete'];
-      if ((method === 'POST' || method === 'PUT' || method === 'PATCH') && !scopes.includes('write')) {
-        return c.json({ error: 'Write permission required' }, 403);
-      }
-      if (method === 'DELETE' && !scopes.includes('delete')) return c.json({ error: 'Delete permission required' }, 403);
-      if (method === 'GET' && !scopes.includes('read')) return c.json({ error: 'Read permission required' }, 403);
-
-      // Update last used timestamp (D1 only)
-      if (c.env.DB) {
-        c.executionCtx.waitUntil(dbService.updateTokenLastUsed(c.env.DB, token).catch(() => {}));
-      }
-
-      c.set('tokenInfo', tokenInfo);
-      c.set('user', { email: `token:${tokenInfo.name || token.substring(0, 8)}` });
-      return await next();
+    // Scope check (POST, PUT, PATCH require 'write') -> HTTP 403
+    const method = c.req.method;
+    const scopes = tokenInfo.permissions || ['read', 'write', 'delete'];
+    if ((method === 'POST' || method === 'PUT' || method === 'PATCH') && !scopes.includes('write')) {
+      return c.json({ error: 'Write permission required' }, 403);
     }
+    if (method === 'DELETE' && !scopes.includes('delete')) return c.json({ error: 'Delete permission required' }, 403);
+    if (method === 'GET' && !scopes.includes('read')) return c.json({ error: 'Read permission required' }, 403);
+
+    // Update last used timestamp (D1 only)
+    try {
+      c.executionCtx.waitUntil(dbService.updateTokenLastUsed(c.env.DB, token).catch(() => {}));
+    } catch {
+      // No ExecutionContext in direct unit tests
+    }
+
+    c.set('tokenInfo', tokenInfo);
+    c.set('user', { email: `token:${tokenInfo.name || token.substring(0, 8)}` });
+    return await next();
   }
 
   // 2. Check Cloudflare Access JWT (Cf-Access-Jwt-Assertion header or CF_Authorization cookie)
@@ -369,11 +539,41 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     }
   }
 
+  const accept = c.req.header('Accept') || '';
+  const isApiPath = c.req.path.startsWith('/admin/api/') || c.req.path === '/admin/api';
+  const wantsHtml = !isApiPath && accept.includes('text/html');
+
   if (adminEmails.length === 0) {
+    if (wantsHtml) {
+      c.header('Cache-Control', 'no-store');
+      return c.html(
+        renderAdminLockoutHtml({
+          appTitle: c.env.APP_TITLE || 'Edge Image Gateway',
+          notConfigured: true,
+          hasCfAccessConfig: !!(c.env.CF_ACCESS_TEAM_DOMAIN && c.env.CF_ACCESS_AUD),
+          hasDbBinding: !!c.env.DB,
+          retryPath: c.req.path || '/admin',
+        }),
+        401
+      );
+    }
     return c.json({ error: 'Unauthorized: Admin not configured' }, 401);
   }
 
   if (!isAuthenticated) {
+    if (wantsHtml) {
+      c.header('Cache-Control', 'no-store');
+      return c.html(
+        renderAdminLockoutHtml({
+          appTitle: c.env.APP_TITLE || 'Edge Image Gateway',
+          notConfigured: false,
+          hasCfAccessConfig: !!(c.env.CF_ACCESS_TEAM_DOMAIN && c.env.CF_ACCESS_AUD),
+          hasDbBinding: !!c.env.DB,
+          retryPath: c.req.path || '/admin',
+        }),
+        401
+      );
+    }
     return c.json({ error: 'Unauthorized: Access Denied' }, 401);
   }
 

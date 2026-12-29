@@ -40,6 +40,42 @@ describe('Edge Image Gateway Worker', () => {
     expect(body.ok).toBe(false);
     expect(body.version).toBe('1.0.0');
     expect(body.status).toBe('config_error');
+    expect(Array.isArray(body.warnings)).toBe(true);
+    expect(body.warnings.some((w: string) => w.includes('ADMIN_EMAILS'))).toBe(true);
+    expect(body.warnings.some((w: string) => w.includes('DB'))).toBe(true);
+  });
+
+  it('reports non-secret warnings on /healthz when ADMIN_EMAILS or DB is missing, and omits warnings when configured', async () => {
+    const coreEnv = {
+      GITHUB_USER: 'owner',
+      GITHUB_REPO: 'repo',
+      GITHUB_BRANCH: 'main',
+      GITHUB_TOKEN: 'ghp_secret_value_should_not_leak',
+      SIGN_SECRET: 'sign_secret_value_should_not_leak',
+    };
+
+    const ctx1 = createExecutionContext();
+    const resMissing = await app.fetch(new Request('http://localhost/healthz'), coreEnv as any, ctx1);
+    await waitOnExecutionContext(ctx1);
+    expect(resMissing.status).toBe(200);
+    const bodyMissing: any = await resMissing.json();
+    expect(bodyMissing.ok).toBe(true);
+    expect(bodyMissing.warnings).toHaveLength(2);
+    expect(JSON.stringify(bodyMissing)).not.toContain('ghp_secret_value_should_not_leak');
+    expect(JSON.stringify(bodyMissing)).not.toContain('sign_secret_value_should_not_leak');
+
+    const ctx2 = createExecutionContext();
+    const resComplete = await app.fetch(
+      new Request('http://localhost/healthz'),
+      { ...coreEnv, ADMIN_EMAILS: 'secret-admin@example.com', DB: {} } as any,
+      ctx2
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(resComplete.status).toBe(200);
+    const bodyComplete: any = await resComplete.json();
+    expect(bodyComplete.ok).toBe(true);
+    expect(bodyComplete.warnings).toBeUndefined();
+    expect(JSON.stringify(bodyComplete)).not.toContain('secret-admin@example.com');
   });
 
   describe('app.onError fail-closed error handling', () => {

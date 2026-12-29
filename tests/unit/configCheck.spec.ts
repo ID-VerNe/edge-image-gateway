@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { envSchema } from '../../src/utils/configCheck';
+import { envSchema, checkConfig } from '../../src/utils/configCheck';
 
 describe('envSchema (Zod Config Validation)', () => {
   it('基础合法配置 → 校验通过', () => {
@@ -90,5 +90,34 @@ describe('envSchema (Zod Config Validation)', () => {
       const errMsg = result.error.issues[0].message;
       expect(errMsg).toBe('TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must both be provided together');
     }
+  });
+});
+
+describe('checkConfig (Admin & D1 Diagnostic Warnings)', () => {
+  const validCoreEnv: any = {
+    GITHUB_USER: 'test-user',
+    GITHUB_REPO: 'test-repo',
+    GITHUB_BRANCH: 'main',
+    GITHUB_TOKEN: 'ghp_abc123',
+    SIGN_SECRET: 'secret_key_123456',
+  };
+
+  it('缺少 ADMIN_EMAILS 和 DB 绑定时返回非敏感字段名告警，但不破坏核心 ok 状态', () => {
+    const res = checkConfig(validCoreEnv);
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toHaveLength(2);
+    expect(res.warnings.some(w => w.includes('ADMIN_EMAILS'))).toBe(true);
+    expect(res.warnings.some(w => w.includes('DB'))).toBe(true);
+  });
+
+  it('配置了 ADMIN_EMAILS 和 DB 后不产生告警且不泄露邮箱值', () => {
+    const res = checkConfig({
+      ...validCoreEnv,
+      ADMIN_EMAILS: 'owner@example.com',
+      DB: {} as any,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toEqual([]);
+    expect(JSON.stringify(res)).not.toContain('owner@example.com');
   });
 });

@@ -3,8 +3,21 @@ import { AppEnvironment } from '../../../types/env';
 import { listAllRepos } from '../../../services/repoRouter';
 import { dbService } from '../../../services/database';
 import { logger } from '../../../utils/logger';
+import { sha256 } from '../../../utils/hash';
 
 const statsApi = new Hono<AppEnvironment>();
+
+const OPAQUE_ID_REGEX = /^[0-9a-f]{64}$/i;
+const FULL_TOKEN_REGEX = /^gt_[0-9a-f]{8,}$/i;
+
+export const computeOpaqueTokenId = async (token: string): Promise<string> => {
+  const bytes = new TextEncoder().encode(token);
+  return sha256(bytes.buffer as ArrayBuffer);
+};
+
+export const formatTokenPreview = (token: string): string => {
+  return token ? `${token.substring(0, 8)}****` : '';
+};
 
 statsApi.get('/', async (c) => {
   const repos = await listAllRepos(c.env);
@@ -42,13 +55,23 @@ statsApi.get('/tokens', async (c) => {
 
   if (c.env.DB) {
     try {
-      const { results } = await c.env.DB.prepare(`SELECT token as id, name, permissions, path_prefix as pathPrefix, created_at as createdAt, expires_at as expiresAt, last_used_at as lastUsedAt FROM auth_tokens ORDER BY created_at DESC`).all();
+      const { results } = await c.env.DB.prepare(
+        `SELECT token, name, permissions, path_prefix as pathPrefix, created_at as createdAt, expires_at as expiresAt, last_used_at as lastUsedAt FROM auth_tokens ORDER BY created_at DESC`
+      ).all();
       if (results.length > 0) {
-         return c.json(results.map((r: any) => ({
-           ...r,
-           id: r.id ? `${r.id.substring(0, 8)}****` : '',
-           permissions: r.permissions ? JSON.parse(r.permissions) : ['read', 'write', 'delete']
-         })));
+        const items = await Promise.all(
+          results.map(async (r: any) => ({
+            id: r.token ? await computeOpaqueTokenId(r.token) : '',
+            preview: formatTokenPreview(r.token),
+            name: r.name,
+            permissions: r.permissions ? JSON.parse(r.permissions) : ['read', 'write', 'delete'],
+            pathPrefix: r.pathPrefix,
+            createdAt: r.createdAt,
+            expiresAt: r.expiresAt,
+            lastUsedAt: r.lastUsedAt,
+          }))
+        );
+        return c.json(items);
       }
     } catch (e) {
       console.error('D1 token list failed:', e);
@@ -85,7 +108,9 @@ statsApi.post('/tokens', async (c) => {
     await dbService.upsertToken(c.env.DB, token, name, now, permissions, pathPrefix, expiresAtStr);
   }
 
-  return c.json({ success: true, token, name, permissions, pathPrefix, expiresAt: expiresAtStr });
+  const id = await computeOpaqueTokenId(token);
+  const preview = formatTokenPreview(token);
+  return c.json({ success: true, id, preview, token, name, permissions, pathPrefix, expiresAt: expiresAtStr });
 });
 
 statsApi.delete('/tokens/:id', async (c) => {
@@ -93,20 +118,40 @@ statsApi.delete('/tokens/:id', async (c) => {
     return c.json({ error: 'Admin access required' }, 403);
   }
 
-  // 支持两种形式：完整 token（gt_xxx...）或列表返回的脱敏 id（gt_abcd12****）
-  // 脱敏 id 取前缀做 LIKE 匹配，避免前端拿脱敏值删除 0 行却报成功
   const id = c.req.param('id');
-  const prefix = id.endsWith('****') ? id.slice(0, -4) : id;
-  if (!/^gt_[0-9a-f]{8,}$/i.test(prefix)) {
+  const isOpaqueId = OPAQUE_ID_REGEX.test(id);
+  const isFullToken = FULL_TOKEN_REGEX.test(id);
+  if (!isOpaqueId && !isFullToken) {
     return c.json({ error: 'Invalid token id' }, 400);
   }
 
   if (c.env.DB) {
-    const { meta } = await c.env.DB.prepare(
-      "DELETE FROM auth_tokens WHERE token = ? OR (token LIKE ? || '%')"
-    ).bind(id, prefix).run();
-    if (!meta.changes) {
-      return c.json({ error: 'Token not found' }, 404);
+    if (isFullToken) {
+      const { meta } = await c.env.DB.prepare(
+        'DELETE FROM auth_tokens WHERE token = ?'
+      ).bind(id).run();
+      if (!meta?.changes) {
+        return c.json({ error: 'Token not found' }, 404);
+      }
+    } else {
+      const targetId = id.toLowerCase();
+      const { results } = await c.env.DB.prepare('SELECT token FROM auth_tokens').all();
+      let matchedToken: string | null = null;
+      for (const row of results as Array<{ token?: string }>) {
+        if (row?.token && (await computeOpaqueTokenId(row.token)) === targetId) {
+          matchedToken = row.token;
+          break;
+        }
+      }
+      if (!matchedToken) {
+        return c.json({ error: 'Token not found' }, 404);
+      }
+      const { meta } = await c.env.DB.prepare(
+        'DELETE FROM auth_tokens WHERE token = ?'
+      ).bind(matchedToken).run();
+      if (!meta?.changes) {
+        return c.json({ error: 'Token not found' }, 404);
+      }
     }
   }
 
