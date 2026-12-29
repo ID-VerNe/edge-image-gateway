@@ -5,6 +5,39 @@ import { normalizeR2Path, r2VariantBaseKeys } from './r2Cache';
 const R2_PAGE_LIMIT = 1000;
 /** 轮次保护：极端情况下避免死循环（50 轮 × 1000 = 5 万对象/前缀）。 */
 export const R2_PURGE_MAX_ROUNDS = 50;
+/** 边缘缓存并发删除上限，避免耗尽 Worker 并发连接/子请求配额。 */
+const PURGE_CONCURRENCY = 8;
+
+/**
+ * 以受控并发度执行异步任务，返回每个任务的 settled 结果且永不整体抛错。
+ */
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  if (items.length === 0) return results;
+
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const current = nextIndex++;
+      if (current >= items.length) return;
+      try {
+        const value = await worker(items[current], current);
+        results[current] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[current] = { status: 'rejected', reason };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
 
 /**
  * 删除某个 prefix 下的全部 R2 对象。
@@ -54,48 +87,71 @@ export const recordCacheVariant = async (path: string, url: string, env: Binding
  * 3. All R2 objects with the path prefix
  */
 // @lat: [[cache#Granular Purge]]
-export const purgeFileCache = async (path: string, env: Bindings, origin: string) => {
-  const cache = caches.default;
+export const purgeFileCache = async (
+  path: string,
+  env: Bindings,
+  origin: string,
+  cache: EdgeCacheLike = caches.default,
+) => {
+  // 1. Base Edge Cache delete
+  const purgeBaseEdge = async () => {
+    try {
+      const baseUrl = `${origin}/${path}`;
+      await cache.delete(new Request(baseUrl));
+    } catch (err) {
+      console.error('Failed to purge base edge cache:', err);
+    }
+  };
 
-  // 1. Purge base URL from edge cache
-  try {
-    const baseUrl = `${origin}/${path}`;
-    await cache.delete(new Request(baseUrl));
-  } catch (err) {
-    console.error('Failed to purge base edge cache:', err);
-  }
-
-  // 2. Query all known variant URLs from D1 and purge each one
-  if (env.DB) {
+  // 2. Query all known variant URLs from D1 and purge them with bounded concurrency,
+  //    then clean up D1 records only after edge deletes settle.
+  const purgeD1Variants = async () => {
+    if (!env.DB) return;
     try {
       const { results } = await env.DB.prepare(
         `SELECT variant_url FROM cache_variants WHERE path = ?`
       ).bind(path).all();
-      for (const row of results as any[]) {
-        try {
-          await cache.delete(new Request(row.variant_url));
-        } catch { /* best-effort */ }
-      }
-      // Clean up D1 records
+      const variantUrls = ((results as any[]) || [])
+        .map(row => row?.variant_url)
+        .filter((url): url is string => typeof url === 'string' && url.length > 0);
+
+      await runWithConcurrency(variantUrls, PURGE_CONCURRENCY, async (url) => {
+        await cache.delete(new Request(url));
+      });
+
+      // Clean up D1 records only after edge deletes settle
       await env.DB.prepare(`DELETE FROM cache_variants WHERE path = ?`).bind(path).run();
     } catch (err) {
       console.error('Failed to purge variants from D1:', err);
     }
-  }
+  };
 
-  // 3. Delete from R2 by prefix (all stored variants)
-  if (env.CACHE_BUCKET) {
+  // 3. Delete from R2 by prefix in parallel + one batched delete for bare base keys
+  const purgeR2 = async () => {
+    if (!env.CACHE_BUCKET) return;
+    const bucket = env.CACHE_BUCKET;
     // 写入/清理两侧共用同一套 key 归一化（issue #9），并覆盖历史 `v2//...` 双斜杠存量对象
-    try {
-      for (const baseKey of r2VariantBaseKeys(path)) {
-        await deleteByPrefix(env.CACHE_BUCKET, `${baseKey}?`);
-        // 兜底删除无 query 的裸 key
-        await env.CACHE_BUCKET.delete(baseKey);
-      }
-    } catch (err) {
-      console.error('Failed to purge R2 variants:', err);
-    }
-  }
+    const baseKeys = r2VariantBaseKeys(path);
+    await Promise.allSettled([
+      ...baseKeys.map(async (baseKey) => {
+        try {
+          await deleteByPrefix(bucket, `${baseKey}?`);
+        } catch (err) {
+          console.error(`Failed to purge R2 variants under prefix "${baseKey}?":`, err);
+        }
+      }),
+      (async () => {
+        try {
+          // 兜底删除无 query 的裸 key（单次批量删除）
+          await bucket.delete(baseKeys);
+        } catch (err) {
+          console.error('Failed to purge R2 variants:', err);
+        }
+      })(),
+    ]);
+  };
+
+  await Promise.allSettled([purgeBaseEdge(), purgeD1Variants(), purgeR2()]);
 };
 
 /**
@@ -169,63 +225,91 @@ export const purgeDirectoryCache = async (
     return result;
   }
 
-  // 1. R2：按目录前缀一次清
-  const r2Prefixes = directoryR2Prefixes(normalized);
-  if (env.CACHE_BUCKET) {
-    for (const prefix of r2Prefixes) {
-      try {
-        result.r2Deleted += await deleteByPrefix(env.CACHE_BUCKET, prefix);
-      } catch (err) {
-        console.error(`Failed to purge R2 variants under directory prefix "${prefix}":`, err);
-      }
-    }
-  }
-
-  // 2. 边缘缓存：Cache API 没有前缀删除，只能逐条来
-  let budgetLeft = DIR_PURGE_MAX_EDGE_DELETES;
-  let failed = 0;
-  const deleteEdgeUrl = async (url: string): Promise<boolean> => {
-    if (budgetLeft <= 0) return false;
-    budgetLeft--;
-    try {
-      await cache.delete(new Request(url));
-      result.edgeDeleted++;
-      return true;
-    } catch {
-      failed++;
-      return false;
+  // 1. R2：4 个目录前缀并发清理，彼此错误隔离
+  const r2Stage = async () => {
+    if (!env.CACHE_BUCKET) return;
+    const bucket = env.CACHE_BUCKET;
+    const r2Prefixes = directoryR2Prefixes(normalized);
+    const settled = await Promise.allSettled(
+      r2Prefixes.map(async (prefix) => {
+        try {
+          return await deleteByPrefix(bucket, prefix);
+        } catch (err) {
+          console.error(`Failed to purge R2 variants under directory prefix "${prefix}":`, err);
+          return 0;
+        }
+      })
+    );
+    for (const s of settled) {
+      if (s.status === 'fulfilled') result.r2Deleted += s.value;
     }
   };
 
-  // 2a. 已删除文件的 base URL（无变换参数的原图条目）
-  for (const deletedPath of deletedPaths) {
-    await deleteEdgeUrl(`${origin}/${normalizeR2Path(deletedPath)}`);
-  }
-
-  // 2b. D1 里登记的变体 URL
+  // 2. 边缘缓存 + D1：预分配 200 条预算（先已删文件 base URL，再 D1 变体 URL），并发删除后再删 D1 记录
   let variantRows = 0;
   let variantsDeleted = 0;
-  if (env.DB) {
+  let failed = 0;
+
+  const edgeAndD1Stage = async () => {
+    const baseUrls = deletedPaths
+      .slice(0, DIR_PURGE_MAX_EDGE_DELETES)
+      .map(deletedPath => `${origin}/${normalizeR2Path(deletedPath)}`);
+    const remainingBudget = Math.max(0, DIR_PURGE_MAX_EDGE_DELETES - baseUrls.length);
+
     const dirPrefix = `${normalized}/`;
     const upperBound = prefixUpperBound(dirPrefix);
-    try {
-      const { results } = await env.DB.prepare(
-        `SELECT variant_url FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?) ORDER BY path LIMIT ?`
-      ).bind(normalized, dirPrefix, upperBound, DIR_PURGE_MAX_EDGE_DELETES + 1).all();
+    let variantUrlsToDelete: string[] = [];
+    let d1QuerySucceeded = false;
 
-      for (const row of (results as any[]) || []) {
-        if (row?.variant_url && await deleteEdgeUrl(row.variant_url)) variantsDeleted++;
+    if (env.DB) {
+      try {
+        const { results } = await env.DB.prepare(
+          `SELECT variant_url FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?) ORDER BY path LIMIT ?`
+        ).bind(normalized, dirPrefix, upperBound, DIR_PURGE_MAX_EDGE_DELETES + 1).all();
+
+        variantUrlsToDelete = ((results as any[]) || [])
+          .map(row => row?.variant_url)
+          .filter((url): url is string => typeof url === 'string' && url.length > 0)
+          .slice(0, remainingBudget);
+        d1QuerySucceeded = true;
+      } catch (err) {
+        console.error(`Failed to purge cache_variants under directory "${normalized}":`, err);
       }
-
-      // 先删边缘再删记录：顺序反了会丢失待删 URL
-      const del = await env.DB.prepare(
-        `DELETE FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?)`
-      ).bind(normalized, dirPrefix, upperBound).run();
-      variantRows = Number((del as any)?.meta?.changes ?? 0);
-    } catch (err) {
-      console.error(`Failed to purge cache_variants under directory "${normalized}":`, err);
     }
-  }
+
+    const edgeTasks: Array<{ url: string; isVariant: boolean }> = [
+      ...baseUrls.map(url => ({ url, isVariant: false })),
+      ...variantUrlsToDelete.map(url => ({ url, isVariant: true })),
+    ];
+
+    const settled = await runWithConcurrency(edgeTasks, PURGE_CONCURRENCY, async (item) => {
+      await cache.delete(new Request(item.url));
+      return item.isVariant;
+    });
+
+    for (const s of settled) {
+      if (s.status === 'fulfilled') {
+        result.edgeDeleted++;
+        if (s.value) variantsDeleted++;
+      } else {
+        failed++;
+      }
+    }
+
+    // 先删边缘再删记录：顺序反了会丢失待删 URL
+    if (env.DB && d1QuerySucceeded) {
+      try {
+        const del = await env.DB.prepare(
+          `DELETE FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?)`
+        ).bind(normalized, dirPrefix, upperBound).run();
+        variantRows = Number((del as any)?.meta?.changes ?? 0);
+      } catch (err) {
+        console.error(`Failed to purge cache_variants under directory "${normalized}":`, err);
+      }
+    }
+  };
+
+  await Promise.allSettled([r2Stage(), edgeAndD1Stage()]);
 
   result.edgeSkipped = Math.max(0, variantRows - variantsDeleted) + failed;
   if (result.edgeSkipped > 0) {

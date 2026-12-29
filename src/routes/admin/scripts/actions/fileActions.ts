@@ -70,12 +70,30 @@ export const FILE_ACTIONS = `
     if(modal) modal.style.display = 'none';
   }
 
+  async function pollMigrationTask(taskId, timeoutMs = 30000, intervalMs = 500) {
+    if (!taskId || taskId === 'noop') return { ok: true };
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const res = await fetch('/admin/api/files/migrations/' + encodeURIComponent(taskId));
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        return { ok: false, error: errData.error || 'Failed to check migration status' };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data.status === 'done') return { ok: true };
+      if (data.status === 'failed') return { ok: false, error: data.error || 'Migration failed' };
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
+    return { ok: false, error: 'Migration timed out' };
+  }
+
   async function applyBatchRename() {
     const s = document.getElementById('renameSearch').value;
     const r = document.getElementById('renameReplace').value;
     if(!s && !r) return;
 
     hideBatchRenameModal();
+    const failureDetails = [];
     await runBulkFileOp({
       loaderText: 'Renaming...',
       progressVerb: 'Renaming',
@@ -84,7 +102,7 @@ export const FILE_ACTIONS = `
         const newName = oldName.replace(s, r);
         if (oldName === newName) return true;
         const targetPath = p.substring(0, p.lastIndexOf('/') + 1) + newName;
-        await fetch('/admin/api/files/mutate', {
+        const res = await fetch('/admin/api/files/mutate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -93,7 +111,24 @@ export const FILE_ACTIONS = `
             newPath: targetPath
           })
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          failureDetails.push(\`\${oldName}: \${data.error || 'Rename failed'}\`);
+          return false;
+        }
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          failureDetails.push(\`\${oldName}: \${polled.error || 'Rename failed'}\`);
+          return false;
+        }
         return true;
+      },
+      onComplete: ({ total, failedItems }) => {
+        if (failedItems.length > 0) {
+          const summary = failureDetails.length > 0 ? failureDetails.join('\\n') : failedItems.join(', ');
+          alert(\`Batch rename finished with \${failedItems.length}/\${total} failure(s):\\n\\n\${summary}\`);
+        }
       }
     });
   }
@@ -188,19 +223,36 @@ export const FILE_ACTIONS = `
     if(!el) return;
     const targetDir = el.value;
     hideMoveModal();
+    const failureDetails = [];
     await runBulkFileOp({
       loaderText: 'Moving...',
       progressVerb: 'Moving',
       task: async (p) => {
-        await fetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
+        const fileName = p.split('/').pop();
+        const res = await fetch('/admin/api/files/' + encodeURIComponent(p) + '/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetDir })
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          failureDetails.push(\`\${fileName}: \${data.error || 'Move failed'}\`);
+          return false;
+        }
+        if (!data.taskId || data.taskId === 'noop') return true;
+        const polled = await pollMigrationTask(data.taskId);
+        if (!polled.ok) {
+          failureDetails.push(\`\${fileName}: \${polled.error || 'Move failed'}\`);
+          return false;
+        }
         return true;
       },
-      onComplete: () => {
+      onComplete: ({ total, failedItems }) => {
         el.value = '';
+        if (failedItems.length > 0) {
+          const summary = failureDetails.length > 0 ? failureDetails.join('\\n') : failedItems.join(', ');
+          alert(\`Bulk move finished with \${failedItems.length}/\${total} failure(s):\\n\\n\${summary}\`);
+        }
       }
     });
   }

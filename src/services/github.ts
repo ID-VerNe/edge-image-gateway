@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { ResolvedRepo } from './repoRouter';
 import { logger } from '../utils/logger';
 import { alertThrottled } from '../utils/notifications';
@@ -12,6 +13,8 @@ export interface GitHubItem {
   git_url: string;
   download_url: string;
   type: 'file' | 'dir';
+  content?: string;
+  encoding?: string;
 }
 
 // @lat: [[github]]
@@ -78,6 +81,52 @@ export class GitHubService {
     const res = await this.request(url, repo, {}, env, ctx);
     if (!res.ok) return null;
     return res.json();
+  }
+
+  /**
+   * Returns stripped base64 content for a repository file.
+   * For files <= 1 MB, uses the inline `content` field from `getFile`.
+   * For files > 1 MB where GitHub Contents API omits `content`, falls back to
+   * the Git Blobs API (`GET /repos/:owner/:repo/git/blobs/:sha`) and then `fetchRaw`.
+   */
+  async getFileContentBase64(
+    path: string,
+    repo: ResolvedRepo,
+    fileData?: GitHubItem | null,
+    env?: any,
+    ctx?: any
+  ): Promise<string> {
+    const item = fileData ?? await this.getFile(path, repo, env, ctx);
+    if (!item || Array.isArray(item)) {
+      throw new Error('Source file not found');
+    }
+
+    if (typeof item.content === 'string') {
+      const stripped = item.content.replace(/\s+/g, '');
+      if (stripped.length > 0 || item.size === 0) {
+        return stripped;
+      }
+    }
+
+    // Fallback 1: Git Blobs API supports files up to 100 MB in base64
+    if (item.sha) {
+      const blobUrl = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/git/blobs/${encodeURIComponent(item.sha)}`;
+      const blobRes = await this.request(blobUrl, repo, {}, env, ctx);
+      if (blobRes.ok) {
+        const blobData = await blobRes.json() as { content?: string; encoding?: string };
+        if (blobData?.encoding === 'base64' && typeof blobData.content === 'string') {
+          return blobData.content.replace(/\s+/g, '');
+        }
+      }
+    }
+
+    // Fallback 2: Raw file fetch encoded safely via Buffer (avoids call-stack overflow on large files)
+    const rawRes = await this.fetchRaw(path, repo, undefined, env, ctx);
+    if (!rawRes.ok) {
+      throw new Error(`Failed to fetch raw file content (HTTP ${rawRes.status})`);
+    }
+    const buf = await rawRes.arrayBuffer();
+    return Buffer.from(buf).toString('base64');
   }
 
   async putFile(path: string, repo: ResolvedRepo, contentBase64: string, message: string, env?: any, ctx?: any): Promise<Response> {

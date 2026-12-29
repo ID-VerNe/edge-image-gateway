@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../types/env';
 import { resolveForWrite, resolveForRead, RepoMeta } from '../../../services/repoRouter';
@@ -104,22 +105,192 @@ export const detectMimeFromBytes = (buffer: ArrayBuffer): string | null => {
   return null;
 };
 
+interface StructuredUploadError {
+  status: ContentfulStatusCode;
+  body: {
+    error: string;
+    code: string;
+    retryable: boolean;
+  };
+}
+
+const sanitizeUpstreamMessage = (raw: unknown): string => {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .split(/\r?\n/)[0]
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+};
+
+const mapGitHubUploadError = async (githubRes: Response): Promise<StructuredUploadError> => {
+  let upstreamMessage = '';
+  try {
+    const parsed = await githubRes.json() as { message?: unknown };
+    upstreamMessage = sanitizeUpstreamMessage(parsed?.message);
+  } catch {
+    // Ignore non-JSON upstream error bodies
+  }
+
+  const status = githubRes.status;
+  if (status === 401) {
+    return {
+      status: 401,
+      body: {
+        error: upstreamMessage || 'Storage authentication failed',
+        code: 'STORAGE_AUTH_ERROR',
+        retryable: false,
+      },
+    };
+  }
+
+  if (status === 403) {
+    const remaining = githubRes.headers.get('X-RateLimit-Remaining');
+    const hasRetryAfter = githubRes.headers.has('Retry-After');
+    const isRateLimited = remaining === '0' || hasRetryAfter || /rate limit|abuse/i.test(upstreamMessage);
+    if (isRateLimited) {
+      return {
+        status: 429,
+        body: {
+          error: upstreamMessage || 'Storage rate limit exceeded',
+          code: 'STORAGE_RATE_LIMITED',
+          retryable: true,
+        },
+      };
+    }
+    return {
+      status: 403,
+      body: {
+        error: upstreamMessage || 'Storage permission denied',
+        code: 'STORAGE_FORBIDDEN',
+        retryable: false,
+      },
+    };
+  }
+
+  if (status === 404) {
+    return {
+      status: 404,
+      body: {
+        error: upstreamMessage || 'Storage repository or branch not found',
+        code: 'STORAGE_NOT_FOUND',
+        retryable: false,
+      },
+    };
+  }
+
+  if (status === 409) {
+    return {
+      status: 409,
+      body: {
+        error: upstreamMessage || 'Storage conflict while uploading file',
+        code: 'STORAGE_CONFLICT',
+        retryable: true,
+      },
+    };
+  }
+
+  if (status === 422) {
+    return {
+      status: 422,
+      body: {
+        error: upstreamMessage || 'Storage rejected upload payload',
+        code: 'STORAGE_UNPROCESSABLE',
+        retryable: false,
+      },
+    };
+  }
+
+  if (status === 429) {
+    return {
+      status: 429,
+      body: {
+        error: upstreamMessage || 'Storage rate limit exceeded',
+        code: 'STORAGE_RATE_LIMITED',
+        retryable: true,
+      },
+    };
+  }
+
+  if (status >= 500) {
+    return {
+      status: 502,
+      body: {
+        error: upstreamMessage || 'Upstream storage service error',
+        code: 'STORAGE_UPSTREAM_ERROR',
+        retryable: true,
+      },
+    };
+  }
+
+  return {
+    status: 502,
+    body: {
+      error: upstreamMessage || `Upstream storage error (HTTP ${status})`,
+      code: 'STORAGE_UPLOAD_FAILED',
+      retryable: false,
+    },
+  };
+};
+
+const classifyCaughtUploadError = (err: unknown): StructuredUploadError => {
+  const name = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+
+  if (
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    /network|fetch failed|timeout|timed out|econnreset|socket/i.test(msg)
+  ) {
+    return {
+      status: 502,
+      body: {
+        error: 'Storage network error during upload',
+        code: 'STORAGE_NETWORK_ERROR',
+        retryable: true,
+      },
+    };
+  }
+
+  if (/quota|capacity|storage full/i.test(msg)) {
+    return {
+      status: 507,
+      body: {
+        error: 'Storage capacity exceeded',
+        code: 'STORAGE_CAPACITY_EXCEEDED',
+        retryable: false,
+      },
+    };
+  }
+
+  return {
+    status: 500,
+    body: {
+      error: 'Upload failed',
+      code: 'UPLOAD_INTERNAL_ERROR',
+      retryable: false,
+    },
+  };
+};
+
 uploadApi.post('/', async (c) => {
   try {
     const contentLength = c.req.header('Content-Length');
     if (contentLength && parseInt(contentLength, 10) > MAX_UPLOAD_SIZE) {
-      return c.json({ error: 'File too large (max 25MB)' }, 413);
+      return c.json({ error: 'File too large (max 25MB)', code: 'FILE_TOO_LARGE', retryable: false }, 413);
     }
 
     const body = await c.req.parseBody();
     const file = body['file'];
 
     if (!file || !(file instanceof File)) {
-      return c.json({ error: 'No file provided' }, 400);
+      return c.json({ error: 'No file provided', code: 'NO_FILE_PROVIDED', retryable: false }, 400);
     }
 
     if (file.size > MAX_UPLOAD_SIZE) {
-      return c.json({ error: 'File too large (max 25MB)' }, 400);
+      return c.json({ error: 'File too large (max 25MB)', code: 'FILE_TOO_LARGE', retryable: false }, 413);
     }
 
     let ext = (file.name.split('.').pop() || 'png').toLowerCase();
@@ -225,7 +396,8 @@ uploadApi.post('/', async (c) => {
     });
 
     if (!githubRes.ok) {
-      return c.json({ error: 'Upload failed' }, 500);
+      const mapped = await mapGitHubUploadError(githubRes);
+      return c.json(mapped.body, mapped.status);
     }
 
     const result = {
@@ -258,7 +430,8 @@ uploadApi.post('/', async (c) => {
 
   } catch (err: any) {
     logger.captureError(c, err, { event: 'upload_failed' });
-    return c.json({ error: 'Upload failed' }, 500);
+    const classified = classifyCaughtUploadError(err);
+    return c.json(classified.body, classified.status);
   }
 });
 
