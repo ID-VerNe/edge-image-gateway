@@ -53,7 +53,8 @@ export const TOKEN_ACTIONS = `
     showLoader('Revoking token...');
     try {
       const res = await fetch(\`/admin/api/stats/tokens/\${encodeURIComponent(id)}\`, { method: 'DELETE' });
-      if(!res.ok) throw new Error('Failed to revoke token');
+      const data = await res.json().catch(() => ({}));
+      if(!res.ok) throw new Error(data.error || 'Failed to revoke token');
       loadTokens();
       showToast('Token revoked');
     } catch(e) { alert(e.message); }
@@ -84,6 +85,7 @@ export const TOKEN_ACTIONS = `
       const expiresText = t.expiresAt ? \`<div style="font-size:0.75rem;color:\${new Date(t.expiresAt).getTime() < Date.now() ? 'red' : '#57606a'}">Exp: \${new Date(t.expiresAt).toLocaleString()}</div>\` : '';
       const lastUsedText = t.lastUsedAt ? \`<div style="font-size:0.75rem;color:#57606a">Used: \${new Date(t.lastUsedAt).toLocaleString()}</div>\` : '';
       const eid = encodeURIComponent(t.id);
+      const preview = t.preview || (t.id ? t.id.substring(0, 8) + '****' : '');
 
       html += \`
         <div class="file-row" style="grid-template-columns: 1.5fr 1.5fr 1fr 80px;">
@@ -97,7 +99,7 @@ export const TOKEN_ACTIONS = `
             \${expiresText}
             \${lastUsedText}
           </div>
-          <div style="font-family:monospace; color:#57606a;">\${eHtml(t.id.substring(0, 8))}...</div>
+          <div style="font-family:monospace; color:#57606a;">\${eHtml(preview)}</div>
           <div>
             <button class="btn btn-mini btn-danger" onclick="deleteToken('\${eid}')">Revoke</button>
           </div>

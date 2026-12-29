@@ -24,6 +24,7 @@ app.get('/healthz', async (c) => {
     status: cfg.ok ? 'ok' : 'config_error',
     // 仅返回字段名级诊断信息（不含值），供管理员定位缺失配置
     ...(cfg.ok ? {} : { issues: cfg.issues }),
+    ...(cfg.warnings.length > 0 ? { warnings: cfg.warnings } : {}),
     version: '1.0.0'
   });
 });
