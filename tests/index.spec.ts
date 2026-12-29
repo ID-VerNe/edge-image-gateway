@@ -26,20 +26,43 @@ describe('Edge Image Gateway Worker', () => {
     clearJwksCache();
   });
 
-  it('responds with ok on /healthz', async () => {
+  it('responds with 503 on /healthz when required config is missing', async () => {
     const request = new Request('http://localhost/healthz');
     const ctx = createExecutionContext();
 
-    // We pass empty environment since healthz doesn't need it
+    // We pass empty environment since healthz checks required bindings
     const response = await app.fetch(request, {} as any, ctx);
     await waitOnExecutionContext(ctx);
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
     const body: any = await response.json();
     // 空环境必然缺少 GITHUB_USER 等必填项 → ok=false + config_error
     expect(body.ok).toBe(false);
     expect(body.version).toBe('1.0.0');
     expect(body.status).toBe('config_error');
+  });
+
+  it('responds with 200 on /healthz when required config is present', async () => {
+    const request = new Request('http://localhost/healthz');
+    const ctx = createExecutionContext();
+
+    const response = await app.fetch(
+      request,
+      {
+        GITHUB_USER: 'octocat',
+        GITHUB_REPO: 'images',
+        GITHUB_TOKEN: 'ghp_test_token',
+        ADMIN_EMAILS: 'admin@example.test',
+        SIGN_SECRET: 'inert-test-secret-at-least-16-chars',
+      } as any,
+      ctx
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(200);
+    const body: any = await response.json();
+    expect(body.ok).toBe(true);
+    expect(body.status).toBe('ok');
   });
 
   describe('app.onError fail-closed error handling', () => {

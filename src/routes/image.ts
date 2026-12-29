@@ -29,7 +29,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     const desc = escapeHtml(c.env.APP_DESCRIPTION || 'Ready to serve images.');
     return c.html(`
       <!DOCTYPE html>
-      <html>
+      <html lang="en">
         <head>
           <meta charset="utf-8">
           <title>${title}</title>
@@ -41,10 +41,13 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
           <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
           <style>
             :root {
+              color-scheme: light dark;
               --bg: #F8FAFC;
               --text-1: #0F172A;
-              --text-2: #64748B;
+              --text-2: #475569;
               --primary: #4F46E5;
+              --primary-text: #4338CA;
+              --primary-on-fill: #FFFFFF;
               --radius: 12px;
             }
             @media (prefers-color-scheme: dark) {
@@ -52,6 +55,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
                 --bg: #0B0E14;
                 --text-1: #F8FAFC;
                 --text-2: #94A3B8;
+                --primary: #4F46E5;
+                --primary-text: #A5B4FC;
               }
             }
             body { 
@@ -59,7 +64,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
               display: flex; 
               justify-content: center; 
               align-items: center; 
-              height: 100vh; 
+              min-height: 100vh; 
               margin: 0; 
               background-color: var(--bg);
               color: var(--text-1);
@@ -75,7 +80,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
               font-weight: 800;
               margin-bottom: 1rem; 
               letter-spacing: -0.04em;
-              background: linear-gradient(135deg, var(--text-1) 0%, var(--primary) 100%);
+              color: var(--primary-text);
+              background: linear-gradient(135deg, var(--text-1) 0%, var(--primary-text) 100%);
               -webkit-background-clip: text;
               -webkit-text-fill-color: transparent;
             }
@@ -89,7 +95,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
               display: inline-block;
               padding: 0.5rem 1rem;
               background: var(--primary);
-              color: white;
+              color: var(--primary-on-fill);
               border-radius: 999px;
               font-size: 0.875rem;
               font-weight: 600;
@@ -99,11 +105,11 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
           </style>
         </head>
         <body>
-          <div class="container">
+          <main class="container">
             <div class="badge">Edge Image Gateway</div>
             <h1>${title}</h1>
             <p>${desc}</p>
-          </div>
+          </main>
         </body>
       </html>
     `);

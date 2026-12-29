@@ -10,6 +10,11 @@ export const UTILS = `
       .replace(/>/g, '&gt;');
   }
 
+  // Attribute-safe escaping helper
+  function eAttr(str) {
+    return eHtml(str);
+  }
+
   // Safe decode for URI-encoded path segments (handles already-decoded strings safely)
   function safeDecode(str) {
     if (!str || str.indexOf('%') === -1) return str;
@@ -22,43 +27,167 @@ export const UTILS = `
     return encodeURI(str).replace(/'/g, '%27').replace(/"/g, '%22');
   }
 
-  function showToast(m) {
-    const t = document.getElementById('toast'); 
-    if (!t) return;
-    t.innerText = m; 
-    t.style.display = 'block';
-    setTimeout(() => t.style.display = 'none', 3000);
+  // Shared client-side decorative SVG icon helper
+  function renderIconSvg(name, size = 16) {
+    const paths = {
+      home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline>',
+      folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>',
+      grid: '<rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect>',
+      list: '<line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line>',
+      trash: '<path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>',
+    };
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (paths[name] || '') + '</svg>';
   }
-  
+
+  function renderDeleteIconBtn(safePath, name, type) {
+    const label = 'Delete ' + (type === 'dir' ? 'folder' : 'file') + ' ' + name;
+    return '<button type="button" class="btn btn-mini btn-danger" aria-label="' + eAttr(label) + '" title="' + eAttr(label) + '" data-action="delete-item" data-path="' + safePath + '" data-type="' + eAttr(type) + '">' + renderIconSvg('trash', 14) + '</button>';
+  }
+
+  function bytesToCapacityUnit(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return { value: 5, unit: 'GB' };
+    const gb = 1024 * 1024 * 1024;
+    const mb = 1024 * 1024;
+    if (n >= gb) {
+      return { value: parseFloat((n / gb).toFixed(2)), unit: 'GB' };
+    }
+    return { value: parseFloat((n / mb).toFixed(2)), unit: 'MB' };
+  }
+
+  function capacityUnitToBytes(value, unit) {
+    const num = parseFloat(value);
+    if (!Number.isFinite(num) || num <= 0) return NaN;
+    const multiplier = unit === 'MB' ? 1024 * 1024 : 1024 * 1024 * 1024;
+    return Math.round(num * multiplier);
+  }
+
+  // Centralized ARIA live announcer hub (WCAG 2.2 SC 4.1.3)
+  const srTimers = {};
+  const srLastAnnouncedAt = {};
+
+  function announceStatus(message, options = {}) {
+    if (!message) return;
+    const politeness = options.politeness === 'assertive' ? 'assertive' : 'polite';
+    const dedupeKey = options.dedupeKey || politeness;
+    const throttleMs = options.throttleMs || 0;
+    const now = Date.now();
+    if (throttleMs > 0 && srLastAnnouncedAt[dedupeKey] && (now - srLastAnnouncedAt[dedupeKey]) < throttleMs) {
+      return;
+    }
+    srLastAnnouncedAt[dedupeKey] = now;
+
+    const targetId = politeness === 'assertive' ? 'sr-alert' : 'sr-status';
+    const node = document.getElementById(targetId);
+    if (!node) return;
+
+    if (srTimers[targetId]) clearTimeout(srTimers[targetId]);
+    node.textContent = '';
+    srTimers[targetId] = setTimeout(() => {
+      node.textContent = String(message);
+    }, 50);
+  }
+
+  function setTopLayerVisible(el, visible, visibleClass) {
+    if (!el) return;
+    if (visible) {
+      if (visibleClass) el.classList.add(visibleClass);
+      el.style.display = visibleClass === 'loader-visible' ? 'flex' : 'block';
+      if (typeof el.showPopover === 'function') {
+        try {
+          if (!el.matches(':popover-open')) el.showPopover();
+        } catch (e) {}
+      }
+    } else {
+      if (typeof el.hidePopover === 'function') {
+        try {
+          if (el.matches(':popover-open')) el.hidePopover();
+        } catch (e) {}
+      }
+      if (visibleClass) el.classList.remove(visibleClass);
+      el.style.display = 'none';
+    }
+  }
+
+  let toastHideTimer = null;
+
+  function showToast(m, variant = 'info') {
+    const t = document.getElementById('toast');
+    if (toastHideTimer) {
+      clearTimeout(toastHideTimer);
+      toastHideTimer = null;
+    }
+    if (t) {
+      t.textContent = m;
+      t.className = 'toast-' + variant;
+      setTopLayerVisible(t, true, 'toast-visible');
+      const duration = variant === 'error' ? 5000 : 3200;
+      toastHideTimer = setTimeout(() => {
+        setTopLayerVisible(t, false, 'toast-visible');
+        toastHideTimer = null;
+      }, duration);
+    }
+    announceStatus(m, { politeness: variant === 'error' ? 'assertive' : 'polite', dedupeKey: 'toast' });
+  }
+
   // Alias for legacy support
   const toast = showToast;
 
-  function showLoader(m = 'Processing...') { 
+  function showLoader(m = 'Processing...') {
     const el = document.getElementById('loader-status');
-    if(el) el.innerText = m;
+    if (el) el.textContent = m;
     const loader = document.getElementById('global-loader');
-    if(loader) loader.style.display = 'flex'; 
+    setTopLayerVisible(loader, true, 'loader-visible');
+    announceStatus(m, { politeness: 'polite', dedupeKey: 'loader' });
   }
 
-  function hideLoader() { 
+  function hideLoader() {
     const loader = document.getElementById('global-loader');
-    if(loader) loader.style.display = 'none'; 
+    setTopLayerVisible(loader, false, 'loader-visible');
   }
-  
+
+  let lastProgressFileKey = '';
+  let lastProgressMilestone = -1;
+
   function showProgress(show) {
     const container = document.getElementById('upload-progress-container');
     const text = document.getElementById('upload-progress-text');
-    if(container) container.style.display = show ? 'block' : 'none';
-    if(text) text.style.display = show ? 'block' : 'none';
+    const bar = document.getElementById('upload-progress-bar');
+    if (container) container.style.display = show ? 'block' : 'none';
+    if (text) text.style.display = show ? 'block' : 'none';
+    if (!show) {
+      lastProgressFileKey = '';
+      lastProgressMilestone = -1;
+      if (bar) {
+        bar.style.width = '0%';
+        bar.setAttribute('aria-valuenow', '0');
+      }
+      if (text) text.textContent = '';
+    }
   }
-  
+
   function updateProgress(percent, text) {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
     const bar = document.getElementById('upload-progress-bar');
     const txt = document.getElementById('upload-progress-text');
-    if(bar) bar.style.width = percent + '%';
-    if(txt) txt.innerText = text;
+    if (bar) {
+      bar.style.width = clamped + '%';
+      bar.setAttribute('aria-valuenow', String(clamped));
+    }
+    if (txt) txt.textContent = text;
+
+    const fileKey = String(text || '').replace(/\s*\(\d+%\)\s*$/, '');
+    const milestone = Math.floor(clamped / 25) * 25;
+    if (fileKey && fileKey !== lastProgressFileKey) {
+      lastProgressFileKey = fileKey;
+      lastProgressMilestone = milestone;
+      announceStatus(text, { politeness: 'polite', dedupeKey: 'progress' });
+    } else if (milestone > lastProgressMilestone && milestone > 0) {
+      lastProgressMilestone = milestone;
+      announceStatus(text, { politeness: 'polite', dedupeKey: 'progress' });
+    }
   }
-  
+
   function formatBytes(bytes, decimals = 2) {
     const n = Number(bytes);
     if (!Number.isFinite(n) || n <= 0) return '0 Bytes';
@@ -67,6 +196,55 @@ export const UTILS = `
     const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
     const i = Math.max(0, Math.min(sizes.length - 1, Math.floor(Math.log(n) / Math.log(k))));
     return parseFloat((n / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+  }
+
+  // Shared client API fetch with Content-Type check, Retry-After handling, and structured errors
+  async function apiFetch(url, options = {}) {
+    const res = await fetch(url, options);
+    const contentType = (res.headers && typeof res.headers.get === 'function')
+      ? (res.headers.get('content-type') || '')
+      : '';
+    let data = null;
+    let rawText = '';
+
+    if (contentType.includes('application/json')) {
+      data = await res.json().catch(() => null);
+    } else {
+      rawText = await res.text().catch(() => '');
+      if (rawText) {
+        try { data = JSON.parse(rawText); } catch (e) { data = null; }
+      }
+    }
+
+    if (!res.ok) {
+      const retryAfterHeader = (res.headers && typeof res.headers.get === 'function')
+        ? res.headers.get('retry-after')
+        : null;
+      const retryAfter = (data && data.retryAfter) || (retryAfterHeader ? parseInt(retryAfterHeader, 10) : null);
+      let msg = (data && (data.error || data.message)) || rawText.trim() || ('HTTP ' + res.status);
+      if (res.status === 429 && retryAfter) {
+        msg = msg + ' (retry in ' + retryAfter + 's)';
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      err.retryAfter = retryAfter;
+      err.data = data;
+      throw err;
+    }
+
+    return data !== null ? data : {};
+  }
+
+  function renderErrorState(container, message, retryTarget) {
+    if (!container) return;
+    const safeMsg = eHtml(message || 'Request failed');
+    const safeTarget = eAttr(retryTarget || '');
+    container.innerHTML =
+      '<div class="error-banner" role="alert">' +
+      '<div class="error-banner-msg">' + safeMsg + '</div>' +
+      (safeTarget ? '<button type="button" class="btn btn-secondary btn-mini" data-action="retry-load" data-retry-target="' + safeTarget + '">Retry</button>' : '') +
+      '</div>';
+    announceStatus(message || 'Request failed', { politeness: 'assertive', dedupeKey: 'error-' + retryTarget });
   }
 
   async function apiRequest(url, options = {}) {
@@ -86,19 +264,16 @@ export const UTILS = `
         fetchOpts.headers = { 'Content-Type': 'application/json' };
         fetchOpts.body = JSON.stringify(body);
       }
-      const res = await fetch(url, fetchOpts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || data.message || errorFallback);
-      }
+      const data = await apiFetch(url, fetchOpts);
       if (validate) {
-        const validationError = validate(data, res);
+        const validationError = validate(data);
         if (validationError) throw new Error(validationError);
       }
-      if (onSuccess) await onSuccess(data, res);
+      if (onSuccess) await onSuccess(data);
       return data;
     } catch (e) {
-      alert(alertPrefix + e.message);
+      const msg = (e && e.message) ? e.message : errorFallback;
+      showToast(alertPrefix + msg, 'error');
       return null;
     } finally {
       hideLoader();
@@ -108,46 +283,62 @@ export const UTILS = `
   async function runBulkFileOp({ loaderText, progressVerb, task, onComplete }) {
     showLoader(loaderText);
     showProgress(true);
-    const total = selectedFiles.size;
+    const items = Array.from(selectedFiles);
+    const total = items.length;
     const failedItems = [];
+    const failedPaths = new Set();
     let i = 0;
-    for (const p of selectedFiles) {
-      updateProgress((i / total) * 100, progressVerb + ' ' + (i + 1) + '/' + total);
+    for (const p of items) {
+      const name = p.split('/').pop() || p;
+      updateProgress((i / total) * 100, progressVerb + ' ' + (i + 1) + '/' + total + ': ' + name);
       try {
         const ok = await task(p);
-        if (ok === false) failedItems.push(p.split('/').pop());
+        if (ok === false) {
+          failedItems.push({ path: p, name, error: 'Operation failed' });
+          failedPaths.add(p);
+        }
       } catch (e) {
-        failedItems.push(p.split('/').pop());
+        failedItems.push({ path: p, name, error: (e && e.message) ? e.message : 'Operation failed' });
+        failedPaths.add(p);
       }
       i++;
     }
     showProgress(false);
     hideLoader();
-    if (onComplete) onComplete({ total, failedItems });
-    selectedFiles.clear();
+
+    selectedFiles = failedPaths;
     updateBulkToolbar();
-    loadFiles(currentPath);
+    await loadFiles(currentPath, { preserveSelection: true });
+
+    if (onComplete) {
+      onComplete({ total, failedItems });
+    } else if (failedItems.length > 0) {
+      const summary = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
+      showToast(progressVerb + ' finished with ' + failedItems.length + '/' + total + ' failure' + (failedItems.length === 1 ? '' : 's') + ': ' + summary, 'error');
+    } else if (total > 0) {
+      showToast(progressVerb + ' completed for ' + total + ' item' + (total === 1 ? '' : 's'), 'success');
+    }
   }
 
   async function copyWithFeedback(text, btn) {
     try {
       await navigator.clipboard.writeText(text);
-      const oldText = btn.tagName === 'INPUT' ? btn.value : btn.innerText;
-      const isInput = btn.tagName === 'INPUT';
-      
-      if (isInput) {
-        toast('✓ Copied to clipboard');
+      const isInput = btn && btn.tagName === 'INPUT';
+
+      if (!btn || isInput) {
+        showToast('Copied to clipboard', 'success');
       } else {
-        btn.innerText = '✓ Copied';
-        btn.style.color = '#10B981'; // Emerald-500
+        const oldText = btn.textContent;
+        btn.textContent = 'Copied';
+        btn.style.color = 'var(--success-text)';
+        announceStatus('Copied to clipboard', { politeness: 'polite', dedupeKey: 'copy' });
         setTimeout(() => {
-          btn.innerText = oldText;
+          btn.textContent = oldText;
           btn.style.color = '';
         }, 1500);
       }
     } catch (err) {
-      toast('Failed to copy');
+      showToast('Failed to copy', 'error');
     }
   }
 `;
-

@@ -25,7 +25,7 @@ app.get('/healthz', async (c) => {
     // 仅返回字段名级诊断信息（不含值），供管理员定位缺失配置
     ...(cfg.ok ? {} : { issues: cfg.issues }),
     version: '1.0.0'
-  });
+  }, cfg.ok ? 200 : 503);
 });
 
 app.use('/*', async (c, next) => {

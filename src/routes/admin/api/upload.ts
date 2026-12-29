@@ -9,6 +9,7 @@ import { logger } from '../../../utils/logger';
 import { dbService } from '../../../services/database';
 import { normalizePath } from '../../../utils/path';
 import { checkPathPrefix } from '../../../middleware/adminAuth';
+import { mapGitHubError } from '../../../utils/githubError';
 
 const uploadApi = new Hono<AppEnvironment>();
 
@@ -88,7 +89,7 @@ uploadApi.post('/', async (c) => {
     }
 
     if (file.size > MAX_UPLOAD_SIZE) {
-      return c.json({ error: 'File too large (max 25MB)' }, 400);
+      return c.json({ error: 'File too large (max 25MB)' }, 413);
     }
 
     let ext = (file.name.split('.').pop() || 'png').toLowerCase();
@@ -195,7 +196,8 @@ uploadApi.post('/', async (c) => {
     });
 
     if (!githubRes.ok) {
-      return c.json({ error: 'Upload failed' }, 500);
+      const mapped = mapGitHubError(githubRes.status, 'Upload failed');
+      return c.json({ error: mapped.error }, mapped.status as any);
     }
 
     const result = {

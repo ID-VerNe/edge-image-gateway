@@ -8,6 +8,7 @@ import { logger } from '../../../../utils/logger';
 import { dbService } from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
 import { checkPathPrefix } from '../../../../middleware/adminAuth';
+import { mapGitHubError, sanitizeErrorMessage } from '../../../../utils/githubError';
 
 const mutateApi = new Hono<AppEnvironment>();
 
@@ -40,7 +41,8 @@ mutateApi.post('/mkdir', async (c) => {
     );
 
     if (!githubRes.ok) {
-      return c.json({ error: 'Failed to create folder' }, 500);
+      const mapped = mapGitHubError(githubRes.status, 'Failed to create folder');
+      return c.json({ error: mapped.error }, mapped.status as any);
     }
 
     if (c.env.DB) {
@@ -256,7 +258,7 @@ const runMigration = async (taskId: string, c: any) => {
             content,
             `Move ${t.sourcePath} (Task: ${taskId})`
           );
-          if (!res.ok) throw new Error(`Copy failed: ${await res.text()}`);
+          if (!res.ok) throw new Error(`Copy failed: HTTP ${res.status}`);
           return res;
         }, 'putFile');
 
@@ -344,7 +346,7 @@ const runMigration = async (taskId: string, c: any) => {
           sourcePath: task?.sourcePath || '',
           targetPath: task?.targetPath || '',
           status: 'failed',
-          error: 'Migration failed',
+          error: sanitizeErrorMessage(err, 'Migration failed'),
           startTime: task?.startTime || Date.now(),
           lastUpdate: Date.now()
         };
