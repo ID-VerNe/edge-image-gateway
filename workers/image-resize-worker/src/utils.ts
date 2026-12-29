@@ -11,9 +11,24 @@ import type { InputFormat, FitMode } from './types';
 
 // 24MP total — fits 4K×6K camera output. Peak RGBA = 96MB.
 // DO NOT raise total above ~26MP without tiling or a WASM decoder.
-const MAX_INPUT_PIXELS = 24_000_000;
+export const MAX_INPUT_PIXELS = 24_000_000;
 // Allow long-edge up to 8000 (covers 4000×6000 and 6000×4000).
-const MAX_DIM = 8000;
+export const MAX_DIM = 8000;
+
+/**
+ * Constant-time UTF-8 byte comparison for secrets such as API keys.
+ */
+export function timingSafeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
 
 /** Detect image format from magic bytes; returns null if unknown. */
 export function detectFormat(bytes: Uint8Array): InputFormat | null {
@@ -29,6 +44,91 @@ export function detectFormat(bytes: Uint8Array): InputFormat | null {
     bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
     bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
   ) return 'webp';
+  return null;
+}
+
+/**
+ * Read PNG dimensions from the 24-byte signature + IHDR header without decoding.
+ * Returns null if truncated, missing the PNG signature/IHDR chunk, or zero-sized.
+ */
+export function readPngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 24) return null;
+  // 8-byte PNG signature
+  if (
+    bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a
+  ) {
+    return null;
+  }
+  // IHDR chunk length (must be 13) and type ('IHDR')
+  const ihdrLen =
+    ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
+  if (
+    ihdrLen !== 13 ||
+    bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52
+  ) {
+    return null;
+  }
+  const width =
+    ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height =
+    ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  if (width === 0 || height === 0) return null;
+  return { width, height };
+}
+
+/**
+ * Read JPEG dimensions by scanning SOF0..SOF15 markers (excluding DHT 0xC4,
+ * JPG 0xC8, and DAC 0xCC) and stopping at SOS (0xDA) or EOI (0xD9).
+ * Returns null if the stream is truncated, malformed, or has no readable SOF.
+ */
+export function readJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+
+  let offset = 2;
+  while (offset < bytes.length) {
+    // Markers must begin with 0xFF; skip any 0xFF fill bytes.
+    if (bytes[offset] !== 0xff) return null;
+    while (offset < bytes.length && bytes[offset] === 0xff) {
+      offset++;
+    }
+    if (offset >= bytes.length) return null;
+
+    const marker = bytes[offset++];
+
+    // Standalone markers with no length field
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    // Byte-stuffed 0x00 outside entropy-coded data, EOI, or SOS: stop scanning
+    if (marker === 0x00 || marker === 0xd9 || marker === 0xda) {
+      return null;
+    }
+
+    // All remaining markers carry a 2-byte big-endian segment length (including the 2 length bytes)
+    if (offset + 2 > bytes.length) return null;
+    const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+    if (segLen < 2 || offset + segLen > bytes.length) return null;
+
+    // SOF0..SOF15 (0xC0..0xCF), excluding DHT (0xC4), JPG (0xC8), DAC (0xCC)
+    const isSof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+
+    if (isSof) {
+      if (segLen < 7 || offset + 7 > bytes.length) return null;
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      if (width === 0 || height === 0) return null;
+      return { width, height };
+    }
+
+    offset += segLen;
+  }
+
   return null;
 }
 

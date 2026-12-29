@@ -21,7 +21,7 @@
  *   fit             — cover | contain | inside | fill (default cover)
  *   lossless        — 1/true for lossless WebP
  *
- * Auth: X-Api-Key header or ?key= query param.
+ * Auth: X-Api-Key header.
  *
  * Returns: 200 image/webp, 401 unauthorized, 413 too large, 415 bad format,
  *          422 bad params, 500 server error.
@@ -32,23 +32,12 @@ define('MAX_INPUT_PIXELS', 24_000_000);  // 24MP (e.g. 4000×6000)
 define('MAX_DIM', 8000);                 // Long edge cap
 define('UNSHARP_MAX_PX', 8_000_000);     // Unsharp only for ≤8MP target
 
-// ⚠️ Set this to your RESIZE_API_KEY value (same as the old worker).
-// In production, read from environment or a config file outside web root.
-$API_KEY = '_cR4R421WwktWo85UooDs7TRMOTytnFK';
-
-// ─── POST size check ─────────────────────────────────────────────────────────
-// PHP's built-in server may silently truncate the body if post_max_size is too
-// small. We detect this by comparing Content-Length against what we received.
-$contentLength = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
-$rawInput = file_get_contents('php://input');
-$receivedLen = strlen($rawInput);
-if ($contentLength > 0 && $receivedLen < $contentLength) {
-    jsonError(
-        "request body truncated: received {$receivedLen} of {$contentLength} bytes"
-        . " (try increasing post_max_size/upload_max_filesize in php.ini)",
-        413
-    );
+// Load RESIZE_API_KEY from environment. Fails closed if unset/empty.
+$envApiKey = getenv('RESIZE_API_KEY');
+if (!is_string($envApiKey) || $envApiKey === '') {
+    $envApiKey = $_SERVER['RESIZE_API_KEY'] ?? '';
 }
+$API_KEY = is_string($envApiKey) ? $envApiKey : '';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -75,19 +64,41 @@ function numVal($v): ?float {
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
-$providedKey = $_SERVER['HTTP_X_API_KEY'] ?? $_GET['key'] ?? '';
-if ($API_KEY !== '' && $providedKey !== $API_KEY) {
+if ($API_KEY === '') {
+    jsonError('RESIZE_API_KEY is not configured', 500);
+}
+
+$providedKey = $_SERVER['HTTP_X_API_KEY'] ?? '';
+if (!is_string($providedKey) || $providedKey === '' || !hash_equals($API_KEY, $providedKey)) {
     jsonError('unauthorized', 401);
+}
+
+// ─── POST size check & single input read ─────────────────────────────────────
+// PHP's built-in server may silently truncate the body if post_max_size is too
+// small. Read php://input exactly once and compare against Content-Length.
+$contentLength = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+$rawInput = file_get_contents('php://input');
+if ($rawInput === false) {
+    $rawInput = '';
+}
+$receivedLen = strlen($rawInput);
+if ($contentLength > 0 && $receivedLen < $contentLength) {
+    unset($rawInput);
+    jsonError(
+        "request body truncated: received {$receivedLen} of {$contentLength} bytes"
+        . " (try increasing post_max_size/upload_max_filesize in php.ini)",
+        413
+    );
 }
 
 // ─── Parse request ───────────────────────────────────────────────────────────
 
-$contentType = $_SERVER['CONTENT_TYPE'] ?? '';
+$contentType = strtolower($_SERVER['CONTENT_TYPE'] ?? '');
 
 if (str_contains($contentType, 'application/json')) {
-    $input = file_get_contents('php://input');
-    $body = json_decode($input, true);
-    if (!$body || !isset($body['image'])) {
+    $body = json_decode($rawInput, true);
+    unset($rawInput);
+    if (!$body || !isset($body['image']) || !is_string($body['image'])) {
         jsonError('json body must contain "image" field', 400);
     }
     $imageBytes = base64_decode($body['image'], true);
@@ -99,12 +110,15 @@ if (str_contains($contentType, 'application/json')) {
     $quality = numVal($body['quality'] ?? null);
     $fit     = $body['fit'] ?? 'cover';
     $lossless = !empty($body['lossless']);
+    unset($body);
 } else {
     // Raw binary body
-    $imageBytes = file_get_contents('php://input');
-    if ($imageBytes === false || strlen($imageBytes) === 0) {
+    if ($receivedLen === 0) {
+        unset($rawInput);
         jsonError('empty request body', 400);
     }
+    $imageBytes = $rawInput;
+    unset($rawInput);
     $width   = numVal($_GET['w'] ?? $_GET['width'] ?? null);
     $height  = numVal($_GET['h'] ?? $_GET['height'] ?? null);
     $quality = numVal($_GET['q'] ?? $_GET['quality'] ?? null);
@@ -120,6 +134,17 @@ $quality = max(1, min(100, (int)$quality));
 $fmt = detectFormat($imageBytes);
 if (!$fmt) {
     jsonError('unsupported input format', 415);
+}
+
+// ─── Header preflight (before GD bitmap allocation) ──────────────────────────
+
+$imgInfo = @getimagesizefromstring($imageBytes);
+if ($imgInfo !== false) {
+    $preflightW = (int)($imgInfo[0] ?? 0);
+    $preflightH = (int)($imgInfo[1] ?? 0);
+    if ($preflightW > MAX_DIM || $preflightH > MAX_DIM || ($preflightW * $preflightH) > MAX_INPUT_PIXELS) {
+        jsonError("input image too large: {$preflightW}x{$preflightH}", 413);
+    }
 }
 
 // ─── Decode ──────────────────────────────────────────────────────────────────
@@ -141,6 +166,7 @@ if ($fmt === 'jpeg') {
     imagealphablending($src, true);
     imagesavealpha($src, true);
 }
+unset($imageBytes);
 
 $srcW = imagesx($src);
 $srcH = imagesy($src);

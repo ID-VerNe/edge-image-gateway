@@ -11,6 +11,11 @@ export interface Env {
    * (resize.img.yuuverne.site) must present the same key.
    */
   RESIZE_API_KEY?: string;
+  /**
+   * Explicit local-dev bypass flag ('true' or '1'). When RESIZE_API_KEY is
+   * unset, requests fail closed unless this flag is explicitly enabled.
+   */
+  ALLOW_UNAUTHENTICATED_DEV?: string;
 }
 
 export type InputFormat = 'jpeg' | 'png' | 'webp';

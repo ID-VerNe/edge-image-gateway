@@ -17,12 +17,18 @@
  */
 
 import { Hono } from 'hono';
-// @ts-expect-error — node:crypto is available at runtime via nodejs_compat
+// @ts-ignore — node:crypto is available at runtime via nodejs_compat
 import { createDecipheriv } from 'node:crypto';
 
 export interface Env {
   /** Shared secret for auth gate. */
   RESIZE_API_KEY?: string;
+
+  /**
+   * Explicit local-dev bypass flag ('true' or '1'). When RESIZE_API_KEY is
+   * unset, /resize fails closed unless this flag is explicitly enabled.
+   */
+  ALLOW_UNAUTHENTICATED_DEV?: string;
 
   /** The PHP resize server URL (behind JS challenge). */
   RESIZE_PHP_BACKEND?: string;
@@ -165,11 +171,29 @@ async function getCookie(env: Env, forceFresh = false): Promise<string> {
 
 // ─── Auth gate (protect /resize, not /health) ───────────────────────────────────
 
+function timingSafeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
 app.use('/resize', async (c, next) => {
-  const expected = c.env.RESIZE_API_KEY;
-  if (!expected) return next();
+  const expected = c.env?.RESIZE_API_KEY;
+  if (!expected) {
+    const allowDev = c.env?.ALLOW_UNAUTHENTICATED_DEV;
+    if (allowDev === 'true' || allowDev === '1') {
+      return next();
+    }
+    return c.json({ error: 'RESIZE_API_KEY is not configured' }, 500 as any);
+  }
   const provided = c.req.header('x-api-key');
-  if (!provided || provided !== expected) {
+  if (!provided || !timingSafeEqual(provided, expected)) {
     return c.json({ error: 'unauthorized' }, 401 as any);
   }
   await next();
