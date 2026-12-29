@@ -1,4 +1,6 @@
 export const SELECTION = `
+  let lastAnnouncedSelectionCount = 0;
+
   function toggleSelection(path) {
     path = safeDecode(path);
     if (selectedFiles.has(path)) selectedFiles.delete(path);
@@ -43,15 +45,25 @@ export const SELECTION = `
     selectNone();
   }
 
-  function updateBulkToolbar() {
+  function updateBulkToolbar(options = {}) {
     const tb = document.getElementById('bulk-toolbar');
-    if (!tb) return;
-    if (selectedFiles.size > 0) {
-      tb.style.display = 'flex';
-      const count = document.getElementById('selected-count');
-      if(count) count.innerText = \`\${selectedFiles.size} items selected\`;
-    } else {
-      tb.style.display = 'none';
+    const countSize = selectedFiles.size;
+    if (tb) {
+      if (countSize > 0) {
+        tb.style.display = 'flex';
+        const count = document.getElementById('selected-count');
+        if (count) count.textContent = countSize + (countSize === 1 ? ' item selected' : ' items selected');
+      } else {
+        tb.style.display = 'none';
+      }
     }
+
+    if (!options.silent && countSize !== lastAnnouncedSelectionCount) {
+      const msg = countSize > 0
+        ? (countSize + (countSize === 1 ? ' item selected' : ' items selected'))
+        : 'Selection cleared';
+      announceStatus(msg, { politeness: 'polite', dedupeKey: 'selection' });
+    }
+    lastAnnouncedSelectionCount = countSize;
   }
 `;

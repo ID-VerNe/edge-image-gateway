@@ -26,7 +26,7 @@ app.get('/healthz', async (c) => {
     ...(cfg.ok ? {} : { issues: cfg.issues }),
     ...(cfg.warnings.length > 0 ? { warnings: cfg.warnings } : {}),
     version: '1.0.0'
-  });
+  }, cfg.ok ? 200 : 503);
 });
 
 app.use('/*', async (c, next) => {
