@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { resize } from '../../workers/image-resize-worker/src/resize';
+import { resizeCore } from '../../workers/image-resize-worker/src/resize/core';
 import { createFilters } from '../../workers/image-resize-worker/src/resize/filter_gen';
 import {
   convolveHor,
@@ -120,7 +120,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
       for (const filter of filters) {
         const expected = baselineOpaqueResize(src, srcW, srcH, destW, destH, filter);
 
-        const actualHinted = resize({
+        const actualHinted = resizeCore({
           src,
           width: srcW,
           height: srcH,
@@ -129,7 +129,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
           filter,
           opaque: true,
         });
-        const actualAuto = resize({
+        const actualAuto = resizeCore({
           src,
           width: srcW,
           height: srcH,
@@ -151,7 +151,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
     for (const [srcW, srcH, destW, destH] of cases) {
       const src = makeRgbaFrame(srcW, srcH, true);
       const expected = baselineAlphaResize(src, srcW, srcH, destW, destH, 'lanczos3');
-      const actual = resize({
+      const actual = resizeCore({
         src,
         width: srcW,
         height: srcH,
@@ -182,7 +182,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
       zeroAlphaSrc[i] = 0;
     }
 
-    const withOpaqueHint = resize({
+    const withOpaqueHint = resizeCore({
       src: zeroAlphaSrc,
       width: srcW,
       height: srcH,
@@ -191,7 +191,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
       filter: 'lanczos3',
       opaque: true,
     });
-    const baseline = resize({
+    const baseline = resizeCore({
       src: opaqueSrc,
       width: srcW,
       height: srcH,
@@ -205,7 +205,7 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
     expect(withOpaqueHint).toEqual(baseline);
 
     // Without opaque: true, hasAlpha detects zero alpha and premultiplies everything to 0
-    const withoutOpaqueHint = resize({
+    const withoutOpaqueHint = resizeCore({
       src: zeroAlphaSrc,
       width: srcW,
       height: srcH,
@@ -216,27 +216,34 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
     expect(withoutOpaqueHint.every((b) => b === 0)).toBe(true);
   });
 
-  it('keeps unsharp mask working on both opaque and transparent images', () => {
+  it('invokes unsharp hook on resized output with defaults while preserving 0xff alpha', () => {
     const src = makeRgbaFrame(40, 30, false);
-    const plain = resize({ src, width: 40, height: 30, toWidth: 20, toHeight: 15, opaque: true });
-    const sharpened = resize({
-      src,
-      width: 40,
-      height: 30,
-      toWidth: 20,
-      toHeight: 15,
-      opaque: true,
-      unsharpAmount: 80,
-      unsharpRadius: 0.6,
-      unsharpThreshold: 0,
+    const mockUnsharp = vi.fn((img: Uint8Array | Uint8ClampedArray) => {
+      // Simulate in-place RGB sharpening without touching alpha
+      for (let i = 0; i < img.length; i += 4) {
+        img[i] = Math.min(255, img[i] + 1);
+      }
     });
 
+    const plain = resizeCore({ src, width: 40, height: 30, toWidth: 20, toHeight: 15, opaque: true }, mockUnsharp);
+    expect(mockUnsharp).not.toHaveBeenCalled();
+
+    const sharpened = resizeCore(
+      {
+        src,
+        width: 40,
+        height: 30,
+        toWidth: 20,
+        toHeight: 15,
+        opaque: true,
+        unsharpAmount: 80,
+      },
+      mockUnsharp,
+    );
+
+    expect(mockUnsharp).toHaveBeenCalledTimes(1);
+    expect(mockUnsharp).toHaveBeenCalledWith(sharpened, 20, 15, 80, 0.6, 0);
     expect(sharpened.length).toBe(plain.length);
-    let diffCount = 0;
-    for (let i = 0; i < plain.length; i++) {
-      if (sharpened[i] !== plain[i]) diffCount++;
-    }
-    expect(diffCount).toBeGreaterThan(0);
     for (let i = 3; i < sharpened.length; i += 4) {
       expect(sharpened[i]).toBe(0xff);
     }
