@@ -10,7 +10,12 @@
  */
 import { createFilters } from './filter_gen';
 import type { FilterName } from './filter_info';
-import { convolveHorRgb, convolveVertRgb, convolveHorWithPre, convolveVertWithPre } from './convolve';
+import {
+  convolveHorRgb,
+  convolveVertRgb,
+  convolveHorWithPre,
+  convolveVertWithPre,
+} from './convolve';
 
 export interface ResizeOptions {
   src: Uint8Array | Uint8ClampedArray;

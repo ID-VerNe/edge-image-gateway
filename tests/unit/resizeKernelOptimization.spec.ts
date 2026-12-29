@@ -18,7 +18,7 @@ function makeRgbaFrame(width: number, height: number, withAlpha: boolean): Uint8
       buf[i] = (x * 17 + y * 31) & 0xff;
       buf[i + 1] = (x * 23 + y * 13 + 70) & 0xff;
       buf[i + 2] = (x * 7 + y * 41 + 140) & 0xff;
-      buf[i + 3] = withAlpha ? ((x * 11 + y * 19) % 256) : 0xff;
+      buf[i + 3] = withAlpha ? (x * 11 + y * 19) % 256 : 0xff;
     }
   }
   return buf;
@@ -65,12 +65,23 @@ function baselineAlphaResize(
 
 function makeJpegHeader(width: number, height: number): Uint8Array {
   const out = new Uint8Array([
-    0xff, 0xd8, // SOI
-    0xff, 0xc0, 0x00, 0x0b, 0x08,
-    (height >> 8) & 0xff, height & 0xff,
-    (width >> 8) & 0xff, width & 0xff,
-    0x01, 0x01, 0x11, 0x00,
-    0xff, 0xd9, // EOI
+    0xff,
+    0xd8, // SOI
+    0xff,
+    0xc0,
+    0x00,
+    0x0b,
+    0x08,
+    (height >> 8) & 0xff,
+    height & 0xff,
+    (width >> 8) & 0xff,
+    width & 0xff,
+    0x01,
+    0x01,
+    0x11,
+    0x00,
+    0xff,
+    0xd9, // EOI
   ]);
   return out;
 }
@@ -108,10 +119,10 @@ function makeVp8xWebpHeader(width: number, height: number): Uint8Array {
 describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', () => {
   const filters: FilterName[] = ['lanczos3', 'lanczos2', 'box', 'hamming', 'mks2013'];
   const cases: Array<[number, number, number, number]> = [
-    [64, 48, 23, 17],   // non-integer downscale
-    [120, 90, 40, 30],  // 3:1 downscale
-    [16, 12, 35, 27],   // upscale
-    [37, 29, 13, 11],   // prime dimensions
+    [64, 48, 23, 17], // non-integer downscale
+    [120, 90, 40, 30], // 3:1 downscale
+    [16, 12, 35, 27], // upscale
+    [37, 29, 13, 11], // prime dimensions
   ];
 
   it('produces pixel-exact output on opaque RGBA images across filters and dimensions', () => {
@@ -162,9 +173,10 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
 
       expect(actual).toEqual(expected);
       // Confirm non-opaque alpha values are preserved
-      const hasSemiTransparent = Array.from({ length: destW * destH }, (_, idx) => actual[idx * 4 + 3]).some(
-        (a) => a !== 0xff,
-      );
+      const hasSemiTransparent = Array.from(
+        { length: destW * destH },
+        (_, idx) => actual[idx * 4 + 3],
+      ).some((a) => a !== 0xff);
       expect(hasSemiTransparent).toBe(true);
     }
   });
@@ -225,7 +237,10 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
       }
     });
 
-    const plain = resizeCore({ src, width: 40, height: 30, toWidth: 20, toHeight: 15, opaque: true }, mockUnsharp);
+    const plain = resizeCore(
+      { src, width: 40, height: 30, toWidth: 20, toHeight: 15, opaque: true },
+      mockUnsharp,
+    );
     expect(mockUnsharp).not.toHaveBeenCalled();
 
     const sharpened = resizeCore(
@@ -269,7 +284,11 @@ describe('createResizeApp opaque hint forwarding', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    const decoded = { width: 20, height: 20, data: makeRgbaFrame(20, 20, false) };
+    const decoded = {
+      width: 20,
+      height: 20,
+      data: makeRgbaFrame(20, 20, false),
+    };
     mockDecodeJpeg.mockResolvedValue(decoded);
     mockDecodePng.mockResolvedValue(decoded);
     mockDecodeWebp.mockResolvedValue(decoded);
@@ -284,7 +303,10 @@ describe('createResizeApp opaque hint forwarding', () => {
       'http://localhost/resize?w=10',
       {
         method: 'POST',
-        headers: { 'X-Api-Key': TEST_ENV.RESIZE_API_KEY, 'Content-Type': 'application/octet-stream' },
+        headers: {
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          'Content-Type': 'application/octet-stream',
+        },
         body: makeJpegHeader(20, 20),
       },
       TEST_ENV,
@@ -296,7 +318,10 @@ describe('createResizeApp opaque hint forwarding', () => {
       'http://localhost/resize?w=10',
       {
         method: 'POST',
-        headers: { 'X-Api-Key': TEST_ENV.RESIZE_API_KEY, 'Content-Type': 'application/octet-stream' },
+        headers: {
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          'Content-Type': 'application/octet-stream',
+        },
         body: makePngHeader(20, 20),
       },
       TEST_ENV,
@@ -308,7 +333,10 @@ describe('createResizeApp opaque hint forwarding', () => {
       'http://localhost/resize?w=10',
       {
         method: 'POST',
-        headers: { 'X-Api-Key': TEST_ENV.RESIZE_API_KEY, 'Content-Type': 'application/octet-stream' },
+        headers: {
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          'Content-Type': 'application/octet-stream',
+        },
         body: makeVp8xWebpHeader(20, 20),
       },
       TEST_ENV,

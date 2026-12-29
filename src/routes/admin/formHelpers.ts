@@ -68,7 +68,7 @@ export interface CapacityFieldOptions {
 
 export function renderTextField(opts: TextFieldOptions): string {
   const type = opts.type || 'text';
-  const hintId = opts.hint ? (opts.hintId || `${opts.id}-hint`) : '';
+  const hintId = opts.hint ? opts.hintId || `${opts.id}-hint` : '';
   const describedBy = hintId ? ` aria-describedby="${escapeHtml(hintId)}"` : '';
   const placeholderAttr = opts.placeholder ? ` placeholder="${escapeHtml(opts.placeholder)}"` : '';
   const valueAttr = opts.value !== undefined ? ` value="${escapeHtml(opts.value)}"` : '';
@@ -87,14 +87,14 @@ export function renderTextField(opts: TextFieldOptions): string {
 }
 
 export function renderSelectField(opts: SelectFieldOptions): string {
-  const hintId = opts.hint ? (opts.hintId || `${opts.id}-hint`) : '';
+  const hintId = opts.hint ? opts.hintId || `${opts.id}-hint` : '';
   const describedBy = hintId ? ` aria-describedby="${escapeHtml(hintId)}"` : '';
   const onchangeAttr = opts.onchange ? ` onchange="${escapeHtml(opts.onchange)}"` : '';
   const labelClass = opts.labelClass ? ` ${escapeHtml(opts.labelClass)}` : '';
   const optionsHtml = opts.options
     .map(
       (o) =>
-        `<option value="${escapeHtml(o.value)}"${o.selected ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
+        `<option value="${escapeHtml(o.value)}"${o.selected ? ' selected' : ''}>${escapeHtml(o.label)}</option>`,
     )
     .join('');
 
@@ -108,7 +108,7 @@ export function renderSelectField(opts: SelectFieldOptions): string {
 }
 
 export function renderTextareaField(opts: TextareaFieldOptions): string {
-  const hintId = opts.hint ? (opts.hintId || `${opts.id}-hint`) : '';
+  const hintId = opts.hint ? opts.hintId || `${opts.id}-hint` : '';
   const describedBy = hintId ? ` aria-describedby="${escapeHtml(hintId)}"` : '';
   const placeholderAttr = opts.placeholder ? ` placeholder="${escapeHtml(opts.placeholder)}"` : '';
   const readonlyAttr = opts.readonly ? ' readonly' : '';
@@ -155,7 +155,7 @@ export function renderCopyField(opts: CopyFieldOptions): string {
 }
 
 export function renderCapacityField(opts: CapacityFieldOptions): string {
-  const hintId = opts.hint ? (opts.hintId || `${opts.valueId}-hint`) : '';
+  const hintId = opts.hint ? opts.hintId || `${opts.valueId}-hint` : '';
   const describedBy = hintId ? ` aria-describedby="${escapeHtml(hintId)}"` : '';
   return `
     <div class="form-field">

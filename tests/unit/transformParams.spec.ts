@@ -45,7 +45,16 @@ describe('transformParams 归一化与 clamp (#11)', () => {
   });
 
   it('非法（非数字）参数被丢弃，不透传后端', () => {
-    for (const qs of ['w=abc', 'w=', 'w=12px', 'w=0x10', 'w=1e3', 'w=Infinity', 'h=NaN', 'q=high']) {
+    for (const qs of [
+      'w=abc',
+      'w=',
+      'w=12px',
+      'w=0x10',
+      'w=1e3',
+      'w=Infinity',
+      'h=NaN',
+      'q=high',
+    ]) {
       const t = norm(qs);
       expect(t).toEqual({});
       expect(hasTransformParams(t)).toBe(false);
@@ -91,8 +100,15 @@ describe('transformParams 归一化与 clamp (#11)', () => {
   });
 
   it('toSearchParams 只输出存活参数，顺序稳定', () => {
-    expect(norm('fit=cover&q=0&h=1&w=1')).toEqual({ w: 16, h: 16, q: 1, fit: 'cover' });
-    expect(toSearchParams(norm('fit=cover&q=0&h=1&w=1')).toString()).toBe('w=16&h=16&q=1&fit=cover');
+    expect(norm('fit=cover&q=0&h=1&w=1')).toEqual({
+      w: 16,
+      h: 16,
+      q: 1,
+      fit: 'cover',
+    });
+    expect(toSearchParams(norm('fit=cover&q=0&h=1&w=1')).toString()).toBe(
+      'w=16&h=16&q=1&fit=cover',
+    );
     expect(toSearchParams(norm('enlarge=true&fit=cover&q=80&h=200&w=300')).toString()).toBe(
       'w=300&h=200&q=80&fit=cover&enlarge=1',
     );
@@ -155,7 +171,9 @@ describe('clamp 后 key / URL / 后端参数一致 (#11)', () => {
   });
 
   it('变体 URL 的 query 与 R2 key 完全一致（同源保证，含 enlarge=1）', () => {
-    const reqUrl = new URL('https://img.example.com/a.jpg?w=1&h=99999&q=0&fit=bogus&enlarge=true&foo=bar');
+    const reqUrl = new URL(
+      'https://img.example.com/a.jpg?w=1&h=99999&q=0&fit=bogus&enlarge=true&foo=bar',
+    );
     const t = normalizeTransformParams(reqUrl.searchParams);
     const variantUrl = buildVariantUrl(reqUrl, t);
     const key = r2Cache.generateKey('/a.jpg', toSearchParams(t));
@@ -163,7 +181,10 @@ describe('clamp 后 key / URL / 后端参数一致 (#11)', () => {
     // 非变换参数不进入缓存 key，被丢弃的非法值同样不进入
     expect(variantUrl).toBe('https://img.example.com/a.jpg?w=16&h=4096&q=1&enlarge=1');
 
-    const keyQuery = key.slice(key.indexOf('?') + 1).split('&').sort();
+    const keyQuery = key
+      .slice(key.indexOf('?') + 1)
+      .split('&')
+      .sort();
     const urlQuery = new URL(variantUrl).searchParams;
     const urlPairs = [...urlQuery.entries()].map(([k, v]) => `${k}=${v}`).sort();
     expect(urlPairs).toEqual(keyQuery);

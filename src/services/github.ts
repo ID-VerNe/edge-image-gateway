@@ -38,7 +38,13 @@ export class GitHubService {
     return headers;
   }
 
-  private async request(url: string, repo: ResolvedRepo, options: RequestInit = {}, env?: any, ctx?: any): Promise<Response> {
+  private async request(
+    url: string,
+    repo: ResolvedRepo,
+    options: RequestInit = {},
+    env?: any,
+    ctx?: any,
+  ): Promise<Response> {
     const headers = this.authHeaders(repo.token, options.headers);
 
     const res = await fetch(url, { ...options, headers });
@@ -47,9 +53,12 @@ export class GitHubService {
     // Monitor Rate Limit — alert when low, no KV writes
     const remaining = res.headers.get('X-RateLimit-Remaining');
     if (remaining && parseInt(remaining, 10) < 1000 && env) {
-      alertThrottled('gh_rate_limit',
+      alertThrottled(
+        'gh_rate_limit',
         `🛑 <b>GitHub API Rate Limit Warning</b>\nRemaining: <b>${remaining}</b> / ${res.headers.get('X-RateLimit-Limit')}\nReset: ${new Date(parseInt(res.headers.get('X-RateLimit-Reset') || '0', 10) * 1000).toLocaleString()}`,
-        env, 2, ctx
+        env,
+        2,
+        ctx,
       );
     }
 
@@ -57,7 +66,10 @@ export class GitHubService {
   }
 
   private encodePath(path: string): string {
-    return path.split('/').map(segment => encodeURIComponent(segment)).join('/');
+    return path
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
   }
 
   private contentsUrl(path: string, repo: ResolvedRepo, includeRef: boolean = false): string {
@@ -71,13 +83,25 @@ export class GitHubService {
     return this.request(url, repo, {}, env, ctx);
   }
 
-  async fetchRaw(path: string, repo: ResolvedRepo, cfOptions?: RequestInitCfProperties, env?: any, ctx?: any): Promise<Response> {
+  async fetchRaw(
+    path: string,
+    repo: ResolvedRepo,
+    cfOptions?: RequestInitCfProperties,
+    env?: any,
+    ctx?: any,
+  ): Promise<Response> {
     const url = this.contentsUrl(path, repo, true);
-    return this.request(url, repo, {
-      method: 'GET',
-      headers: { 'Accept': 'application/vnd.github.v3.raw' },
-      cf: cfOptions
-    }, env, ctx);
+    return this.request(
+      url,
+      repo,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.github.v3.raw' },
+        cf: cfOptions,
+      },
+      env,
+      ctx,
+    );
   }
 
   async fileExists(path: string, repo: ResolvedRepo, env?: any, ctx?: any): Promise<boolean> {
@@ -86,7 +110,12 @@ export class GitHubService {
     return res.status === 200;
   }
 
-  async getFile(path: string, repo: ResolvedRepo, env?: any, ctx?: any): Promise<GitHubItem | null> {
+  async getFile(
+    path: string,
+    repo: ResolvedRepo,
+    env?: any,
+    ctx?: any,
+  ): Promise<GitHubItem | null> {
     const url = this.contentsUrl(path, repo, true);
     const res = await this.request(url, repo, {}, env, ctx);
     if (!res.ok) return null;
@@ -104,9 +133,9 @@ export class GitHubService {
     repo: ResolvedRepo,
     fileData?: GitHubItem | null,
     env?: any,
-    ctx?: any
+    ctx?: any,
   ): Promise<string> {
-    const item = fileData ?? await this.getFile(path, repo, env, ctx);
+    const item = fileData ?? (await this.getFile(path, repo, env, ctx));
     if (!item || Array.isArray(item)) {
       throw new Error('Source file not found');
     }
@@ -123,7 +152,10 @@ export class GitHubService {
       const blobUrl = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/git/blobs/${encodeURIComponent(item.sha)}`;
       const blobRes = await this.request(blobUrl, repo, {}, env, ctx);
       if (blobRes.ok) {
-        const blobData = await blobRes.json() as { content?: string; encoding?: string };
+        const blobData = (await blobRes.json()) as {
+          content?: string;
+          encoding?: string;
+        };
         if (blobData?.encoding === 'base64' && typeof blobData.content === 'string') {
           return blobData.content.replace(/\s+/g, '');
         }
@@ -139,33 +171,64 @@ export class GitHubService {
     return Buffer.from(buf).toString('base64');
   }
 
-  async putFile(path: string, repo: ResolvedRepo, contentBase64: string, message: string, env?: any, ctx?: any): Promise<Response> {
+  async putFile(
+    path: string,
+    repo: ResolvedRepo,
+    contentBase64: string,
+    message: string,
+    env?: any,
+    ctx?: any,
+  ): Promise<Response> {
     const url = this.contentsUrl(path, repo);
-    return this.request(url, repo, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        content: contentBase64,
-        branch: repo.meta.branch
-      })
-    }, env, ctx);
+    return this.request(
+      url,
+      repo,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          content: contentBase64,
+          branch: repo.meta.branch,
+        }),
+      },
+      env,
+      ctx,
+    );
   }
 
-  async deleteFile(path: string, repo: ResolvedRepo, sha: string, message: string, env?: any, ctx?: any): Promise<Response> {
+  async deleteFile(
+    path: string,
+    repo: ResolvedRepo,
+    sha: string,
+    message: string,
+    env?: any,
+    ctx?: any,
+  ): Promise<Response> {
     const url = this.contentsUrl(path, repo);
-    return this.request(url, repo, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        sha,
-        branch: repo.meta.branch
-      })
-    }, env, ctx);
+    return this.request(
+      url,
+      repo,
+      {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          sha,
+          branch: repo.meta.branch,
+        }),
+      },
+      env,
+      ctx,
+    );
   }
 
-  async getTree(repo: ResolvedRepo, recursive: boolean = false, env?: any, ctx?: any): Promise<any> {
+  async getTree(
+    repo: ResolvedRepo,
+    recursive: boolean = false,
+    env?: any,
+    ctx?: any,
+  ): Promise<any> {
     const url = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/git/trees/${repo.meta.branch}${recursive ? '?recursive=1' : ''}`;
     const res = await this.request(url, repo, {}, env, ctx);
     if (!res.ok) return null;
@@ -174,7 +237,9 @@ export class GitHubService {
 
   async createRepository(name: string, token: string): Promise<Response> {
     const url = 'https://api.github.com/user/repos';
-    const headers = this.authHeaders(token, { 'Content-Type': 'application/json' });
+    const headers = this.authHeaders(token, {
+      'Content-Type': 'application/json',
+    });
 
     return fetch(url, {
       method: 'POST',
@@ -183,8 +248,8 @@ export class GitHubService {
         name,
         private: true,
         description: 'Image storage for Edge Image Gateway',
-        auto_init: false
-      })
+        auto_init: false,
+      }),
     });
   }
 }
@@ -192,6 +257,12 @@ export class GitHubService {
 export const githubService = new GitHubService();
 
 // Keep backward compatibility for image routing
-export const fetchFromGitHub = async (path: string, repo: ResolvedRepo, cfOptions?: RequestInitCfProperties, env?: any, ctx?: any) => {
+export const fetchFromGitHub = async (
+  path: string,
+  repo: ResolvedRepo,
+  cfOptions?: RequestInitCfProperties,
+  env?: any,
+  ctx?: any,
+) => {
   return githubService.fetchRaw(path, repo, cfOptions, env, ctx);
 };

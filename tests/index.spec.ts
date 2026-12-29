@@ -55,7 +55,11 @@ describe('Edge Image Gateway Worker', () => {
     };
 
     const ctx1 = createExecutionContext();
-    const resMissing = await app.fetch(new Request('http://localhost/healthz'), coreEnv as any, ctx1);
+    const resMissing = await app.fetch(
+      new Request('http://localhost/healthz'),
+      coreEnv as any,
+      ctx1,
+    );
     await waitOnExecutionContext(ctx1);
     expect(resMissing.status).toBe(200);
     const bodyMissing: any = await resMissing.json();
@@ -68,7 +72,7 @@ describe('Edge Image Gateway Worker', () => {
     const resComplete = await app.fetch(
       new Request('http://localhost/healthz'),
       { ...coreEnv, ADMIN_EMAILS: 'secret-admin@example.com', DB: {} } as any,
-      ctx2
+      ctx2,
     );
     await waitOnExecutionContext(ctx2);
     expect(resComplete.status).toBe(200);
@@ -91,7 +95,7 @@ describe('Edge Image Gateway Worker', () => {
         ADMIN_EMAILS: 'admin@example.test',
         SIGN_SECRET: 'inert-test-secret-at-least-16-chars',
       } as any,
-      ctx
+      ctx,
     );
     await waitOnExecutionContext(ctx);
 
@@ -104,7 +108,11 @@ describe('Edge Image Gateway Worker', () => {
   describe('app.onError fail-closed error handling', () => {
     it('hides message and stack when ENVIRONMENT is undefined', async () => {
       const ctx = createExecutionContext();
-      const res = await app.fetch(new Request('http://localhost/healthz'), createThrowingEnv(undefined), ctx);
+      const res = await app.fetch(
+        new Request('http://localhost/healthz'),
+        createThrowingEnv(undefined),
+        ctx,
+      );
       await waitOnExecutionContext(ctx);
 
       expect(res.status).toBe(500);
@@ -118,7 +126,11 @@ describe('Edge Image Gateway Worker', () => {
     it('hides message and stack when ENVIRONMENT is production or misspelled', async () => {
       for (const envName of ['production', 'prod', 'staging']) {
         const ctx = createExecutionContext();
-        const res = await app.fetch(new Request('http://localhost/healthz'), createThrowingEnv(envName), ctx);
+        const res = await app.fetch(
+          new Request('http://localhost/healthz'),
+          createThrowingEnv(envName),
+          ctx,
+        );
         await waitOnExecutionContext(ctx);
 
         expect(res.status).toBe(500);
@@ -132,7 +144,11 @@ describe('Edge Image Gateway Worker', () => {
 
     it('includes message and stack only when ENVIRONMENT is development', async () => {
       const ctx = createExecutionContext();
-      const res = await app.fetch(new Request('http://localhost/healthz'), createThrowingEnv('development'), ctx);
+      const res = await app.fetch(
+        new Request('http://localhost/healthz'),
+        createThrowingEnv('development'),
+        ctx,
+      );
       await waitOnExecutionContext(ctx);
 
       expect(res.status).toBe(500);
@@ -159,10 +175,12 @@ describe('Edge Image Gateway Worker', () => {
       const ctx = createExecutionContext();
       const spoofRes = await app.fetch(
         new Request('http://localhost/admin/api/stats', {
-          headers: { 'Cf-Access-Authenticated-User-Email': 'admin@example.test' },
+          headers: {
+            'Cf-Access-Authenticated-User-Email': 'admin@example.test',
+          },
         }),
         baseEnv,
-        ctx
+        ctx,
       );
       await waitOnExecutionContext(ctx);
 
@@ -187,7 +205,7 @@ describe('Edge Image Gateway Worker', () => {
           headers: { Cookie: `admin_session=${cookieValue}` },
         }),
         baseEnv,
-        ctx
+        ctx,
       );
       await waitOnExecutionContext(ctx);
 
@@ -196,7 +214,11 @@ describe('Edge Image Gateway Worker', () => {
 
     it('rejects %7C pipe bypass on /private/ and under EMERGENCY_LOCKDOWN=true', async () => {
       const ctx1 = createExecutionContext();
-      const controlRes = await app.fetch(new Request('http://localhost/private/normal.png'), baseEnv, ctx1);
+      const controlRes = await app.fetch(
+        new Request('http://localhost/private/normal.png'),
+        baseEnv,
+        ctx1,
+      );
       await waitOnExecutionContext(ctx1);
       expect(controlRes.status).toBe(403);
 
@@ -204,7 +226,7 @@ describe('Edge Image Gateway Worker', () => {
       const privatePipeRes = await app.fetch(
         new Request('http://localhost/private/test%7Cmarker.png'),
         baseEnv,
-        ctx2
+        ctx2,
       );
       await waitOnExecutionContext(ctx2);
       expect(privatePipeRes.status).toBe(400);
@@ -215,7 +237,7 @@ describe('Edge Image Gateway Worker', () => {
           headers: { 'Sec-Fetch-Dest': 'image' },
         }),
         { ...baseEnv, EMERGENCY_LOCKDOWN: 'true' },
-        ctx3
+        ctx3,
       );
       await waitOnExecutionContext(ctx3);
       expect(lockdownPipeRes.status).toBe(400);
@@ -228,7 +250,7 @@ describe('Edge Image Gateway Worker', () => {
           headers: { Referer: 'https://blocked.example/page' },
         }),
         baseEnv,
-        ctx1
+        ctx1,
       );
       await waitOnExecutionContext(ctx1);
       expect(resBypassReferer.status).toBe(403);
@@ -237,7 +259,7 @@ describe('Edge Image Gateway Worker', () => {
       const resBypassEmpty = await app.fetch(
         new Request('https://gateway.example/public/sample.png?sig=1'),
         baseEnv,
-        ctx2
+        ctx2,
       );
       await waitOnExecutionContext(ctx2);
       expect(resBypassEmpty.status).toBe(403);

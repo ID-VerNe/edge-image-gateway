@@ -19,7 +19,9 @@
 export function normalizePath(rawPath: string): string | null {
   if (!rawPath) return '/';
 
-  if (rawPath.includes('\0') || /[\x00-\x1f]/.test(rawPath)) return null;
+  for (let i = 0; i < rawPath.length; i++) {
+    if (rawPath.charCodeAt(i) <= 0x1f) return null;
+  }
 
   let path: string = rawPath;
 
@@ -27,7 +29,11 @@ export function normalizePath(rawPath: string): string | null {
     let decoded = decodeURIComponent(path);
     while (decoded !== path) {
       path = decoded;
-      try { decoded = decodeURIComponent(path); } catch { break; }
+      try {
+        decoded = decodeURIComponent(path);
+      } catch {
+        break;
+      }
     }
   } catch {
     // Use partially decoded path

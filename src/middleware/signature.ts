@@ -35,7 +35,11 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   // 2. Emergency Lockdown Switch
   const isLockdown = c.env.EMERGENCY_LOCKDOWN === 'true';
   if (isLockdown) {
-    if (!sig) return c.text('Forbidden: Emergency Lockdown Active. All access requires valid signature.', 403);
+    if (!sig)
+      return c.text(
+        'Forbidden: Emergency Lockdown Active. All access requires valid signature.',
+        403,
+      );
   }
 
   // 3. Trusted Source Identification (The "Crawler Barrier")
@@ -49,7 +53,8 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
   // Logic: Is this a trusted browser-based request from our allowed sites?
   // Note: Empty referer is NOT trusted by default.
-  const isTrustedSource = (isAllowedSource(referer) || isAllowedSource(origin)) && (fetchDest === 'image' || !fetchDest);
+  const isTrustedSource =
+    (isAllowedSource(referer) || isAllowedSource(origin)) && (fetchDest === 'image' || !fetchDest);
 
   // @lat: [[signature#Tiered Path Defense]]
   // 4. Tiered Path Defense
@@ -91,7 +96,10 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
   const secret = c.env.SIGN_SECRET;
   if (!secret) {
-    logger.error('invalid_signature', { path, provided: sig.slice(0, 8) + '...' });
+    logger.error('invalid_signature', {
+      path,
+      provided: sig.slice(0, 8) + '...',
+    });
     return c.text('Forbidden: Invalid Signature', 403);
   }
 
@@ -99,7 +107,10 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const expectedSig = await generateHMAC(message, secret);
 
   if (!timingSafeEqual(sig, expectedSig)) {
-    logger.error('invalid_signature', { path, provided: sig.slice(0, 8) + '...' });
+    logger.error('invalid_signature', {
+      path,
+      provided: sig.slice(0, 8) + '...',
+    });
     return c.text('Forbidden: Invalid Signature', 403);
   }
 

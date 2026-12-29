@@ -87,8 +87,15 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     m.r2Get.mockResolvedValue(null);
     m.resolveForRead.mockResolvedValue({
       meta: {
-        id: 'repo-1', owner: 'u', name: 'r', branch: 'main', status: 'active',
-        createdAt: '', sizeBytes: 0, fileCount: 0, capacityLimitBytes: 1e9,
+        id: 'repo-1',
+        owner: 'u',
+        name: 'r',
+        branch: 'main',
+        status: 'active',
+        createdAt: '',
+        sizeBytes: 0,
+        fileCount: 0,
+        capacityLimitBytes: 1e9,
         tokenSecretName: 'GITHUB_TOKEN',
       },
       token: 't',
@@ -113,7 +120,13 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
 
   it('带 ?w=100 且后端成功：查询一次 R2 并只写一次 R2 变体', async () => {
     m.fetchFromGitHub.mockResolvedValue(originResponse());
-    const workerFetch = vi.fn(async () => new Response(RESIZED_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } }));
+    const workerFetch = vi.fn(
+      async () =>
+        new Response(RESIZED_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        }),
+    );
 
     const res = await request('http://localhost/images/b.jpg?w=100', baseEnv(workerFetch));
 

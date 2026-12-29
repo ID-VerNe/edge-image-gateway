@@ -19,14 +19,17 @@ const app = new Hono<AppEnvironment>();
 app.get('/healthz', async (c) => {
   const cfg = checkConfig(c.env);
 
-  return c.json({
-    ok: cfg.ok,
-    status: cfg.ok ? 'ok' : 'config_error',
-    // 仅返回字段名级诊断信息（不含值），供管理员定位缺失配置
-    ...(cfg.ok ? {} : { issues: cfg.issues }),
-    ...(cfg.warnings.length > 0 ? { warnings: cfg.warnings } : {}),
-    version: '1.0.0'
-  }, cfg.ok ? 200 : 503);
+  return c.json(
+    {
+      ok: cfg.ok,
+      status: cfg.ok ? 'ok' : 'config_error',
+      // 仅返回字段名级诊断信息（不含值），供管理员定位缺失配置
+      ...(cfg.ok ? {} : { issues: cfg.issues }),
+      ...(cfg.warnings.length > 0 ? { warnings: cfg.warnings } : {}),
+      version: '1.0.0',
+    },
+    cfg.ok ? 200 : 503,
+  );
 });
 
 app.use('/*', async (c, next) => {
@@ -48,11 +51,20 @@ app.use('/*', async (c, next) => {
     c.header('X-Frame-Options', 'DENY');
   }
   if (isAdminPage) {
-    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'");
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'self'; form-action 'self'",
+    );
   } else if (contentType.includes('image/svg+xml')) {
-    c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
   } else {
-    c.header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; base-uri 'self'");
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; base-uri 'self'",
+    );
   }
 });
 
@@ -87,18 +99,31 @@ app.onError((err, c) => {
   const isDev = c.env.ENVIRONMENT === 'development';
 
   console.error(`[${errorId}]`, err.stack ?? err);
-  logger.captureError(c, err, { path: c.req.path, method: c.req.method, errorId });
+  logger.captureError(c, err, {
+    path: c.req.path,
+    method: c.req.method,
+    errorId,
+  });
 
   // Telegram 告警附带错误摘要（管理员私有频道，非对外泄露）；HTML 转义防止消息解析失败
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  c.executionCtx.waitUntil(alertThrottled('global_500',
-    `🔥 <b>Critical System Error (500)</b>\nPath: <code>${esc(c.req.path)}</code>\nMethod: <b>${c.req.method}</b>\nError ID: <code>${errorId}</code>\nError: <code>${esc(err.message || String(err))}</code>`,
-    c.env, 1
-  ));
+  c.executionCtx.waitUntil(
+    alertThrottled(
+      'global_500',
+      `🔥 <b>Critical System Error (500)</b>\nPath: <code>${esc(c.req.path)}</code>\nMethod: <b>${c.req.method}</b>\nError ID: <code>${errorId}</code>\nError: <code>${esc(err.message || String(err))}</code>`,
+      c.env,
+      1,
+    ),
+  );
 
   // 生产环境保留 errorId 供报障关联日志，但不暴露 message/stack
   const body = isDev
-    ? { error: 'Unhandled Exception', message: err.message, stack: err.stack, errorId }
+    ? {
+        error: 'Unhandled Exception',
+        message: err.message,
+        stack: err.stack,
+        errorId,
+      }
     : { error: 'Internal Server Error', errorId };
 
   return c.json(body, 500);
@@ -122,13 +147,15 @@ app.get('/*', handleImageRequest);
 export default {
   fetch: app.fetch,
   scheduled: async (_event: any, env: AppEnvironment['Bindings'], ctx: any) => {
-    ctx.waitUntil((async () => {
-      try {
-        const results = await syncCapacity(env, ctx);
-        logger.info('cron_sync_capacity', { results });
-      } catch (err: any) {
-        logger.error('cron_sync_capacity_error', { message: err.message });
-      }
-    })());
-  }
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const results = await syncCapacity(env, ctx);
+          logger.info('cron_sync_capacity', { results });
+        } catch (err: any) {
+          logger.error('cron_sync_capacity_error', { message: err.message });
+        }
+      })(),
+    );
+  },
 };

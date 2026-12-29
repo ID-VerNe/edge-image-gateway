@@ -113,7 +113,9 @@ export const r2Cache = {
         `R2 变体写入失败（可能桶满 / 配额超限，缓存命中率将持续下滑）\n` +
         `key: ${escapeHtml(sanitizeForAlert(key))}\n` +
         `error: ${escapeHtml(reason)}`;
-      void Promise.resolve(alertThrottled(PUT_ALERT_KEY, message, env, PUT_ALERT_WINDOW_HOURS, ctx)).catch(() => {});
+      void Promise.resolve(
+        alertThrottled(PUT_ALERT_KEY, message, env, PUT_ALERT_WINDOW_HOURS, ctx),
+      ).catch(() => {});
     }
-  }
+  },
 };

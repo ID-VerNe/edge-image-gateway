@@ -52,7 +52,7 @@ export interface ResizeRequest {
 }
 
 export interface DecodedImage {
-  data: Uint8Array;   // RGBA, 4 bytes/pixel
+  data: Uint8Array; // RGBA, 4 bytes/pixel
   width: number;
   height: number;
 }

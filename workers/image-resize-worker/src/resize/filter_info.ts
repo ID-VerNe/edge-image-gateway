@@ -28,7 +28,7 @@ export const FILTERS: Record<FilterName, FilterInfo> = {
     fn(x: number) {
       if (x < 0) x = -x;
       if (x >= 1.0) return 0.0;
-      if (x < 1.19209290e-07) return 1.0;
+      if (x < 1.1920929e-7) return 1.0;
       const xpi = x * Math.PI;
       return (Math.sin(xpi) / xpi) * (0.54 + 0.46 * Math.cos(xpi / 1.0));
     },
@@ -39,7 +39,7 @@ export const FILTERS: Record<FilterName, FilterInfo> = {
     fn(x: number) {
       if (x < 0) x = -x;
       if (x >= 2.0) return 0.0;
-      if (x < 1.19209290e-07) return 1.0;
+      if (x < 1.1920929e-7) return 1.0;
       const xpi = x * Math.PI;
       return (Math.sin(xpi) / xpi) * (Math.sin(xpi / 2.0) / (xpi / 2.0));
     },
@@ -50,7 +50,7 @@ export const FILTERS: Record<FilterName, FilterInfo> = {
     fn(x: number) {
       if (x < 0) x = -x;
       if (x >= 3.0) return 0.0;
-      if (x < 1.19209290e-07) return 1.0;
+      if (x < 1.1920929e-7) return 1.0;
       const xpi = x * Math.PI;
       return (Math.sin(xpi) / xpi) * (Math.sin(xpi / 3.0) / (xpi / 3.0));
     },

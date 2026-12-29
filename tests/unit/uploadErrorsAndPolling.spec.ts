@@ -7,7 +7,9 @@ import { ResolvedRepo } from '../../src/services/repoRouter';
 import { FILE_ACTIONS } from '../../src/routes/admin/scripts/actions/fileActions';
 import { UTILS } from '../../src/routes/admin/scripts/utils';
 
-const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
+const VALID_PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00,
+]);
 
 const baseEnv = {
   GITHUB_USER: 'owner',
@@ -48,11 +50,11 @@ describe('Structured upload errors (POST /admin/api/upload)', () => {
         body: 'tiny',
       }),
       baseEnv,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(res.status).toBe(413);
-    const data = await res.json() as any;
+    const data = (await res.json()) as any;
     expect(data).toEqual({
       error: 'File too large (max 25MB)',
       code: 'FILE_TOO_LARGE',
@@ -62,18 +64,23 @@ describe('Structured upload errors (POST /admin/api/upload)', () => {
 
   it('returns HTTP 413 with structured error when parsed file.size exceeds 25MB without Content-Length header', async () => {
     const app = makeUploadApp();
-    const oversized = new File([new Uint8Array(25 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' });
+    const oversized = new File([new Uint8Array(25 * 1024 * 1024 + 1)], 'huge.png', {
+      type: 'image/png',
+    });
     const form = new FormData();
     form.append('file', oversized);
 
     const res = await app.fetch(
-      new Request('http://localhost/admin/api/upload', { method: 'POST', body: form }),
+      new Request('http://localhost/admin/api/upload', {
+        method: 'POST',
+        body: form,
+      }),
       baseEnv,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(res.status).toBe(413);
-    const data = await res.json() as any;
+    const data = (await res.json()) as any;
     expect(data.code).toBe('FILE_TOO_LARGE');
     expect(data.retryable).toBe(false);
     expect(typeof data.error).toBe('string');
@@ -91,7 +98,9 @@ describe('Structured upload errors (POST /admin/api/upload)', () => {
     }> = [
       {
         upstreamStatus: 401,
-        body: { message: 'Bad credentials for Bearer ghp_super_secret_token_123456' },
+        body: {
+          message: 'Bad credentials for Bearer ghp_super_secret_token_123456',
+        },
         expectedStatus: 401,
         expectedCode: 'STORAGE_AUTH_ERROR',
         expectedRetryable: false,
@@ -136,17 +145,23 @@ describe('Structured upload errors (POST /admin/api/upload)', () => {
 
     for (const tc of cases) {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-        new Response(JSON.stringify(tc.body), { status: tc.upstreamStatus, headers: tc.headers })
+        new Response(JSON.stringify(tc.body), {
+          status: tc.upstreamStatus,
+          headers: tc.headers,
+        }),
       );
 
       const res = await app.fetch(
-        new Request('http://localhost/admin/api/upload', { method: 'POST', body: makePngForm() }),
+        new Request('http://localhost/admin/api/upload', {
+          method: 'POST',
+          body: makePngForm(),
+        }),
         baseEnv,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
 
       expect(res.status, `upstream=${tc.upstreamStatus}`).toBe(tc.expectedStatus);
-      const data = await res.json() as any;
+      const data = (await res.json()) as any;
       expect(data.code).toBe(tc.expectedCode);
       expect(data.retryable).toBe(tc.expectedRetryable);
       expect(typeof data.error).toBe('string');
@@ -158,26 +173,36 @@ describe('Structured upload errors (POST /admin/api/upload)', () => {
     const app = makeUploadApp();
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('fetch failed: network timeout ghp_secret999'));
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(
+      new TypeError('fetch failed: network timeout ghp_secret999'),
+    );
     const res1 = await app.fetch(
-      new Request('http://localhost/admin/api/upload', { method: 'POST', body: makePngForm() }),
+      new Request('http://localhost/admin/api/upload', {
+        method: 'POST',
+        body: makePngForm(),
+      }),
       baseEnv,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(res1.status).toBe(502);
-    const data1 = await res1.json() as any;
+    const data1 = (await res1.json()) as any;
     expect(data1.code).toBe('STORAGE_NETWORK_ERROR');
     expect(data1.retryable).toBe(true);
     expect(data1.error).not.toContain('ghp_secret999');
 
-    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('unexpected internal crash with ghp_secret999'));
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(
+      new Error('unexpected internal crash with ghp_secret999'),
+    );
     const res2 = await app.fetch(
-      new Request('http://localhost/admin/api/upload', { method: 'POST', body: makePngForm() }),
+      new Request('http://localhost/admin/api/upload', {
+        method: 'POST',
+        body: makePngForm(),
+      }),
       baseEnv,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(res2.status).toBe(500);
-    const data2 = await res2.json() as any;
+    const data2 = (await res2.json()) as any;
     expect(data2.code).toBe('UPLOAD_INTERNAL_ERROR');
     expect(data2.retryable).toBe(false);
     expect(data2.error).toBe('Upload failed');
@@ -232,7 +257,9 @@ describe('githubService.getFileContentBase64 (>1 MB fallback)', () => {
 
   it('falls back to Git Blobs API when content is omitted for >1 MB files', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ content: 'YmxvYg==\n', encoding: 'base64' }), { status: 200 })
+      new Response(JSON.stringify({ content: 'YmxvYg==\n', encoding: 'base64' }), {
+        status: 200,
+      }),
     );
 
     const result = await githubService.getFileContentBase64('big.png', repo, {
@@ -258,7 +285,8 @@ describe('githubService.getFileContentBase64 (>1 MB fallback)', () => {
     const largeBytes = new Uint8Array(1.5 * 1024 * 1024);
     for (let i = 0; i < largeBytes.length; i++) largeBytes[i] = i & 0xff;
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response('not found', { status: 404 })) // Git Blobs API fails
       .mockResolvedValueOnce(new Response(largeBytes, { status: 200 })); // fetchRaw succeeds
 
@@ -333,7 +361,7 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
       const _origShowToast = showToast;
       showToast = (m, variant = 'info') => { onToast(m, variant); return _origShowToast(m, variant); };
       ${FILE_ACTIONS}
-      return { pollMigrationTask, applyBatchRename, bulkMove };`
+      return { pollMigrationTask, applyBatchRename, bulkMove };`,
     );
 
     const api = factory(
@@ -346,7 +374,7 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
       [],
       updateBulkToolbar,
       loadFiles,
-      (message: string, variant: string) => toasts.push({ message, variant })
+      (message: string, variant: string) => toasts.push({ message, variant }),
     );
     return { api, toasts, selectedFiles, elements };
   };
@@ -370,9 +398,15 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
     expect(await api.pollMigrationTask('t-done', 500, 5)).toEqual({ ok: true });
     expect(calls).toBe(2);
 
-    expect(await api.pollMigrationTask('t-fail', 500, 5)).toEqual({ ok: false, error: 'Copy failed (422)' });
+    expect(await api.pollMigrationTask('t-fail', 500, 5)).toEqual({
+      ok: false,
+      error: 'Copy failed (422)',
+    });
 
-    expect(await api.pollMigrationTask('t-stuck', 20, 5)).toEqual({ ok: false, error: 'Migration timed out' });
+    expect(await api.pollMigrationTask('t-stuck', 20, 5)).toEqual({
+      ok: false,
+      error: 'Migration timed out',
+    });
   });
 
   it('bulkMove checks res.ok, skips noop polling, polls active tasks, and reports per-file failure reasons', async () => {
@@ -386,7 +420,8 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
       }
       polledUrls.push(url);
       if (url.includes('task-ok')) return jsonRes({ status: 'done' });
-      if (url.includes('task-fail')) return jsonRes({ status: 'failed', error: 'Source file not found' });
+      if (url.includes('task-fail'))
+        return jsonRes({ status: 'failed', error: 'Source file not found' });
       return jsonRes({ status: 'done' });
     });
 
@@ -399,7 +434,7 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
 
     expect(polledUrls).toContain('/admin/api/files/migrations/task-ok');
     expect(polledUrls).toContain('/admin/api/files/migrations/task-fail');
-    expect(polledUrls.some(u => u.includes('noop'))).toBe(false);
+    expect(polledUrls.some((u) => u.includes('noop'))).toBe(false);
     expect(toasts).toHaveLength(1);
     expect(toasts[0].variant).toBe('error');
     expect(toasts[0].message).toContain('2/4 failures');

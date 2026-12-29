@@ -8,12 +8,9 @@ import * as repoRouter from '../../src/services/repoRouter';
 import { dbService } from '../../src/services/database';
 
 const PNG_BYTES = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-  0x89, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
-  0x44, 0xae, 0x42, 0x60, 0x82,
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
 
 describe('GitHubService consolidation', () => {
@@ -26,7 +23,7 @@ describe('GitHubService consolidation', () => {
       new Response(JSON.stringify({ size: 123 }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      })
+      }),
     );
 
     const repo: repoRouter.ResolvedRepo = {
@@ -82,7 +79,7 @@ describe('GitHubService consolidation', () => {
       new Response(JSON.stringify({ size: 512 }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      })
+      }),
     );
 
     const results = await syncCapacity({
@@ -96,7 +93,7 @@ describe('GitHubService consolidation', () => {
         meta: expect.objectContaining({ id: 'repo-main' }),
       }),
       expect.anything(),
-      undefined
+      undefined,
     );
     expect(results).toEqual([{ id: 'repo-main', actualSizeBytes: 512 * 1024, updated: true }]);
   });
@@ -122,8 +119,11 @@ describe('GitHubService consolidation', () => {
     const putSpy = vi.spyOn(githubService, 'putFile').mockResolvedValueOnce(
       new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
         status: 403,
-        headers: { 'X-RateLimit-Remaining': '0', 'Content-Type': 'application/json' },
-      })
+        headers: {
+          'X-RateLimit-Remaining': '0',
+          'Content-Type': 'application/json',
+        },
+      }),
     );
 
     const app = new Hono<AppEnvironment>();
@@ -136,7 +136,7 @@ describe('GitHubService consolidation', () => {
     const res = await app.fetch(
       new Request('http://localhost/upload', { method: 'POST', body: fd }),
       {} as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(putSpy).toHaveBeenCalledTimes(1);

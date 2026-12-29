@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { AppEnvironment } from '../../src/types/env';
-import mutateApi, { MigrationTask, runMigration, sanitizeMigrationError } from '../../src/routes/admin/api/files/mutate';
+import mutateApi, {
+  MigrationTask,
+  runMigration,
+  sanitizeMigrationError,
+} from '../../src/routes/admin/api/files/mutate';
 import { githubService } from '../../src/services/github';
 import { dbService } from '../../src/services/database';
 import * as repoRouter from '../../src/services/repoRouter';
@@ -79,11 +83,15 @@ describe('Single-file move optimization (runMigration)', () => {
       encoding: 'base64',
     });
     const putFileSpy = vi.spyOn(githubService, 'putFile').mockResolvedValue(
-      new Response(JSON.stringify({ content: { sha: 'sha-dst-1' } }), { status: 201 })
+      new Response(JSON.stringify({ content: { sha: 'sha-dst-1' } }), {
+        status: 201,
+      }),
     );
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists').mockResolvedValue(true);
     const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockResolvedValue(
-      new Response(JSON.stringify({ commit: { sha: 'c1' } }), { status: 200 })
+      new Response(JSON.stringify({ commit: { sha: 'c1' } }), {
+        status: 200,
+      }),
     );
 
     const persistedStatuses: string[] = [];
@@ -108,14 +116,22 @@ describe('Single-file move optimization (runMigration)', () => {
       new Request('http://localhost/admin/api/files/mutate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'rename', path: 'dir/a.png', newPath: 'dir/b.png' }),
+        body: JSON.stringify({
+          action: 'rename',
+          path: 'dir/a.png',
+          newPath: 'dir/b.png',
+        }),
       }),
       { DB: db } as any,
-      { waitUntil: (p: Promise<any>) => { waitUntilPromises.push(p); } } as any
+      {
+        waitUntil: (p: Promise<any>) => {
+          waitUntilPromises.push(p);
+        },
+      } as any,
     );
 
     expect(res.status).toBe(200);
-    const body = await res.json() as any;
+    const body = (await res.json()) as any;
     expect(body.success).toBe(true);
     expect(body.taskId).toBeTruthy();
 
@@ -159,9 +175,13 @@ describe('Single-file move optimization (runMigration)', () => {
       encoding: 'base64',
     });
     // Missing content.sha in putFile response
-    vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response(JSON.stringify({}), { status: 201 }));
+    vi.spyOn(githubService, 'putFile').mockResolvedValue(
+      new Response(JSON.stringify({}), { status: 201 }),
+    );
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists').mockResolvedValue(true);
-    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    const deleteFileSpy = vi
+      .spyOn(githubService, 'deleteFile')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
 
     const persistedStatuses: string[] = [];
     const upsertSpy = vi.spyOn(dbService, 'upsertTask').mockImplementation(async (_db, task) => {
@@ -188,7 +208,11 @@ describe('Single-file move optimization (runMigration)', () => {
         body: JSON.stringify({ targetDir: 'archive' }),
       }),
       { DB: db } as any,
-      { waitUntil: (p: Promise<any>) => { waitUntilPromises.push(p); } } as any
+      {
+        waitUntil: (p: Promise<any>) => {
+          waitUntilPromises.push(p);
+        },
+      } as any,
     );
 
     expect(res.status).toBe(200);
@@ -218,7 +242,8 @@ describe('Single-file move optimization (runMigration)', () => {
     };
     db.tasks.set(task.id, task);
 
-    const resolveReadSpy = vi.spyOn(repoRouter, 'resolveForRead')
+    const resolveReadSpy = vi
+      .spyOn(repoRouter, 'resolveForRead')
       .mockResolvedValueOnce(makeRepo('dst'))
       .mockResolvedValueOnce(makeRepo('src'));
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists').mockResolvedValue(true);
@@ -233,7 +258,9 @@ describe('Single-file move optimization (runMigration)', () => {
       download_url: '',
       type: 'file',
     });
-    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    const deleteFileSpy = vi
+      .spyOn(githubService, 'deleteFile')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
     const persistedStatuses: string[] = [];
     vi.spyOn(dbService, 'upsertTask').mockImplementation(async (_db, t) => {
       persistedStatuses.push(t.status);
@@ -247,7 +274,10 @@ describe('Single-file move optimization (runMigration)', () => {
 
     const ctx: any = {
       env: { DB: db },
-      req: { url: 'https://img.example.com/admin/api/files/mutate', header: () => null },
+      req: {
+        url: 'https://img.example.com/admin/api/files/mutate',
+        header: () => null,
+      },
       executionCtx: { waitUntil: () => {} },
       get: () => ({ email: 'admin@example.com' }),
     };
@@ -257,7 +287,12 @@ describe('Single-file move optimization (runMigration)', () => {
     expect(resolveReadSpy).toHaveBeenCalledTimes(2);
     expect(fileExistsSpy).toHaveBeenCalledTimes(1);
     expect(getFileSpy).toHaveBeenCalledTimes(1);
-    expect(deleteFileSpy).toHaveBeenCalledWith('a/old.png', expect.anything(), 'resumed-sha', expect.any(String));
+    expect(deleteFileSpy).toHaveBeenCalledWith(
+      'a/old.png',
+      expect.anything(),
+      'resumed-sha',
+      expect.any(String),
+    );
     expect(persistedStatuses).toEqual(['verified', 'done']);
   });
 
@@ -289,7 +324,9 @@ describe('Single-file move optimization (runMigration)', () => {
       encoding: 'base64',
     });
     vi.spyOn(githubService, 'putFile').mockRejectedValue(
-      new Error('GitHub rejected Bearer secret_jwt_tok with ghp_secret1234567890\n' + 'x'.repeat(400))
+      new Error(
+        'GitHub rejected Bearer secret_jwt_tok with ghp_secret1234567890\n' + 'x'.repeat(400),
+      ),
     );
     const deleteFileSpy = vi.spyOn(githubService, 'deleteFile');
 
@@ -335,7 +372,7 @@ describe('Single-file move optimization (runMigration)', () => {
     vi.spyOn(repoRouter, 'resolveForRead').mockResolvedValue(makeRepo('src'));
     vi.spyOn(repoRouter, 'resolveForWrite').mockResolvedValue(makeRepo('dst'));
     vi.spyOn(githubService, 'getFile').mockImplementation(async () => {
-      await new Promise(r => setTimeout(r, 15));
+      await new Promise((r) => setTimeout(r, 15));
       bytesTransferred += bigBase64.length;
       return {
         name: 'large.png',
@@ -352,11 +389,11 @@ describe('Single-file move optimization (runMigration)', () => {
       };
     });
     vi.spyOn(githubService, 'putFile').mockImplementation(async () => {
-      await new Promise(r => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 10));
       return new Response(JSON.stringify({ content: { sha: 'sha-large-dst' } }), { status: 201 });
     });
     vi.spyOn(githubService, 'deleteFile').mockImplementation(async () => {
-      await new Promise(r => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 10));
       return new Response('{}', { status: 200 });
     });
     vi.spyOn(dbService, 'upsertTask').mockImplementation(async (_db, t) => {
@@ -381,7 +418,10 @@ describe('Single-file move optimization (runMigration)', () => {
     const start = performance.now();
     await runMigration(task.id, {
       env: { DB: db },
-      req: { url: 'https://img.example.com/admin/api/files/mutate', header: () => null },
+      req: {
+        url: 'https://img.example.com/admin/api/files/mutate',
+        header: () => null,
+      },
       executionCtx: { waitUntil: () => {} },
       get: () => ({ email: 'admin@example.com' }),
     });

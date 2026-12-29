@@ -1,11 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import resizeProxyApp, { resetCookieCacheForTests, type Env } from '../../workers/resize-proxy/src/index';
+import resizeProxyApp, {
+  resetCookieCacheForTests,
+  type Env,
+} from '../../workers/resize-proxy/src/index';
 
 const WEBP_BYTES = new Uint8Array([
-  0x52, 0x49, 0x46, 0x46, // RIFF
-  0x10, 0x00, 0x00, 0x00,
-  0x57, 0x45, 0x42, 0x50, // WEBP
-  0x56, 0x50, 0x38, 0x20,
+  0x52,
+  0x49,
+  0x46,
+  0x46, // RIFF
+  0x10,
+  0x00,
+  0x00,
+  0x00,
+  0x57,
+  0x45,
+  0x42,
+  0x50, // WEBP
+  0x56,
+  0x50,
+  0x38,
+  0x20,
 ]);
 
 const CHALLENGE_HTML =
@@ -61,14 +76,18 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     let phpCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
         expect(init?.signal).toBeDefined();
         await sleep(25);
         return new Response(
-          JSON.stringify({ cookie: 'cold-start-cookie', expires: Date.now() + 3600_000 }),
+          JSON.stringify({
+            cookie: 'cold-start-cookie',
+            expires: Date.now() + 3600_000,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -82,14 +101,19 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
         phpCalls += 1;
         expect(init?.signal).toBeDefined();
         expect(getHeader(init, 'cookie')).toContain('__test=cold-start-cookie');
-        return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
     const responses = await Promise.all(
-      Array.from({ length: 20 }, () => resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV)),
+      Array.from({ length: 20 }, () =>
+        resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV),
+      ),
     );
 
     expect(bridgeCalls).toBe(1);
@@ -106,26 +130,36 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     let bridgeCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, _init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
         if (bridgeCalls === 1) {
           // expires - 60000 <= now => immediately expired on next request
           return new Response(
-            JSON.stringify({ cookie: 'expiring-cookie', expires: Date.now() + 30_000 }),
+            JSON.stringify({
+              cookie: 'expiring-cookie',
+              expires: Date.now() + 30_000,
+            }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
         await sleep(25);
         return new Response(
-          JSON.stringify({ cookie: 'renewed-cookie', expires: Date.now() + 3600_000 }),
+          JSON.stringify({
+            cookie: 'renewed-cookie',
+            expires: Date.now() + 3600_000,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
 
       if (url.includes('/resize/resize.php')) {
-        return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
@@ -138,7 +172,9 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
 
     // Burst of 20 concurrent requests sees expired cookie -> single coalesced refresh
     const burst = await Promise.all(
-      Array.from({ length: 20 }, () => resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV)),
+      Array.from({ length: 20 }, () =>
+        resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV),
+      ),
     );
 
     expect(bridgeCalls).toBe(2);
@@ -153,24 +189,31 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     let activeCookie = 'cookie-gen-1';
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
         await sleep(20);
         const cookie = bridgeCalls === 1 ? 'cookie-gen-1' : 'cookie-gen-2';
-        return new Response(
-          JSON.stringify({ cookie, expires: Date.now() + 3600_000 }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ cookie, expires: Date.now() + 3600_000 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
 
       if (url.includes('/resize/resize.php')) {
         const cookieHeader = getHeader(init, 'cookie') ?? '';
         if (!cookieHeader.includes(`__test=${activeCookie}`)) {
-          return new Response(CHALLENGE_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+          return new Response(CHALLENGE_HTML, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
         }
-        return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
@@ -184,7 +227,9 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     // Backend rotates required cookie to gen 2; all 20 concurrent requests hit challenge HTML
     activeCookie = 'cookie-gen-2';
     const burst = await Promise.all(
-      Array.from({ length: 20 }, () => resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV)),
+      Array.from({ length: 20 }, () =>
+        resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV),
+      ),
     );
 
     expect(bridgeCalls).toBe(2); // Only 1 refresh for the entire 20-request retry burst
@@ -203,42 +248,57 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     });
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
         const cookie = bridgeCalls === 1 ? 'cookie-gen-1' : 'cookie-gen-2';
-        return new Response(
-          JSON.stringify({ cookie, expires: Date.now() + 3600_000 }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ cookie, expires: Date.now() + 3600_000 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
 
       if (url.includes('/resize/resize.php')) {
         const cookieHeader = getHeader(init, 'cookie') ?? '';
         if (cookieHeader.includes('__test=cookie-gen-2')) {
-          return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+          return new Response(WEBP_BYTES, {
+            status: 200,
+            headers: { 'Content-Type': 'image/webp' },
+          });
         }
 
         phpAttempt += 1;
         if (phpAttempt === 1) {
           // Prime request succeeds with gen 1
-          return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+          return new Response(WEBP_BYTES, {
+            status: 200,
+            headers: { 'Content-Type': 'image/webp' },
+          });
         }
         if (phpAttempt === 2) {
           // Request A gets challenge HTML immediately
-          return new Response(CHALLENGE_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+          return new Response(CHALLENGE_HTML, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
         }
         // Request B (also sent with gen 1) waits until Request A has already refreshed to gen 2
         await slowRequestGate;
-        return new Response(CHALLENGE_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+        return new Response(CHALLENGE_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
     // 1. Prime cache with gen 1
-    expect((await resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV)).status).toBe(200);
+    expect((await resizeProxyApp.request(makeResizeRequest(), undefined, BASE_ENV)).status).toBe(
+      200,
+    );
     expect(bridgeCalls).toBe(1);
 
     // 2. Start Request A and Request B concurrently (both grab gen 1 from cache)
@@ -267,7 +327,8 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     let bridgeCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
@@ -275,17 +336,25 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
           return new Response('bridge down', { status: 503 });
         }
         return new Response(
-          JSON.stringify({ cookie: 'recovered-cookie', expires: Date.now() + 3600_000 }),
+          JSON.stringify({
+            cookie: 'recovered-cookie',
+            expires: Date.now() + 3600_000,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
 
       if (url.endsWith('/api/api.php')) {
-        return new Response('<html>no challenge ciphertext</html>', { status: 200 });
+        return new Response('<html>no challenge ciphertext</html>', {
+          status: 200,
+        });
       }
 
       if (url.includes('/resize/resize.php')) {
-        return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
@@ -314,7 +383,8 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         bridgeCalls += 1;
@@ -339,12 +409,18 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
       if (url.endsWith('/api/api.php')) {
         challengeCalls += 1;
         expect(init?.signal).toBeDefined();
-        return new Response(CHALLENGE_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+        return new Response(CHALLENGE_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
       }
 
       if (url.includes('/resize/resize.php')) {
         receivedCookie = getHeader(init, 'cookie') ?? '';
-        return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
       }
 
       throw new Error(`Unexpected fetch URL: ${url}`);
@@ -352,7 +428,9 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
 
     const t0 = Date.now();
     const responses = await Promise.all(
-      Array.from({ length: 20 }, () => resizeProxyApp.request(makeResizeRequest(), undefined, envWithShortTimeout)),
+      Array.from({ length: 20 }, () =>
+        resizeProxyApp.request(makeResizeRequest(), undefined, envWithShortTimeout),
+      ),
     );
     const elapsedMs = Date.now() - t0;
 
@@ -375,11 +453,15 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
       if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
         return new Response(
-          JSON.stringify({ cookie: 'valid-cookie', expires: Date.now() + 3600_000 }),
+          JSON.stringify({
+            cookie: 'valid-cookie',
+            expires: Date.now() + 3600_000,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -402,7 +484,11 @@ describe('resize-proxy isolate cookie coalescing and fetch timeouts', () => {
     });
 
     const t0 = Date.now();
-    const res = await resizeProxyApp.request(makeResizeRequest(), undefined, envWithShortPhpTimeout);
+    const res = await resizeProxyApp.request(
+      makeResizeRequest(),
+      undefined,
+      envWithShortPhpTimeout,
+    );
     const elapsedMs = Date.now() - t0;
 
     expect(phpAborted).toBe(true);

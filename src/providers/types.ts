@@ -10,7 +10,7 @@ export type ProviderStatus = 'active' | 'readonly' | 'draining' | 'archived';
 export interface ProviderConfig {
   id: string;
   type: ProviderType;
-  name: string;         // Display name
+  name: string; // Display name
   status: ProviderStatus;
   capacityLimitBytes: number;
   usedBytes: number;

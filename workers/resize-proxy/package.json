@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "main": "src/index.ts",
+  "packageManager": "pnpm@10.27.0",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

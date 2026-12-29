@@ -29,7 +29,11 @@ describe('image-resize-worker API key hardening', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockDecodePng.mockResolvedValue({ width: 2, height: 2, data: new Uint8Array(16) });
+    mockDecodePng.mockResolvedValue({
+      width: 2,
+      height: 2,
+      data: new Uint8Array(16),
+    });
     mockEncodeWebp.mockResolvedValue(
       new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]),
     );
@@ -128,14 +132,20 @@ describe('resize-proxy API key hardening', () => {
     const res = await resizeProxyApp.request(
       'http://localhost/resize?w=2',
       { method: 'POST', body: new Uint8Array(0) },
-      { ALLOW_UNAUTHENTICATED_DEV: '1', RESIZE_PHP_BACKEND: 'https://php.example.com' },
+      {
+        ALLOW_UNAUTHENTICATED_DEV: '1',
+        RESIZE_PHP_BACKEND: 'https://php.example.com',
+      },
     );
     // Auth passed, route handler rejected empty body with 400
     expect(res.status).toBe(400);
   });
 
   it('rejects missing X-Api-Key, wrong X-Api-Key, and ?key= query param with HTTP 401', async () => {
-    const env = { RESIZE_API_KEY: SECRET, RESIZE_PHP_BACKEND: 'https://php.example.com' };
+    const env = {
+      RESIZE_API_KEY: SECRET,
+      RESIZE_PHP_BACKEND: 'https://php.example.com',
+    };
 
     const missingRes = await resizeProxyApp.request(
       'http://localhost/resize?w=2',
@@ -164,7 +174,10 @@ describe('resize-proxy API key hardening', () => {
   });
 
   it('accepts valid X-Api-Key header and proceeds to route handler', async () => {
-    const env = { RESIZE_API_KEY: SECRET, RESIZE_PHP_BACKEND: 'https://php.example.com' };
+    const env = {
+      RESIZE_API_KEY: SECRET,
+      RESIZE_PHP_BACKEND: 'https://php.example.com',
+    };
     const res = await resizeProxyApp.request(
       'http://localhost/resize?w=2',
       {

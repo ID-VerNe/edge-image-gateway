@@ -43,21 +43,24 @@ adminApp.post('/api/cache/purge', async (c) => {
 
   if (!zoneId || !apiToken) {
     const message = 'CF_ZONE_ID or CF_API_TOKEN not configured. Please set them as secrets.';
-    return c.json({ 
-      success: false, 
-      error: message,
-      message
-    }, 400);
+    return c.json(
+      {
+        success: false,
+        error: message,
+        message,
+      },
+      400,
+    );
   }
 
   try {
     const cfRes = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${apiToken}`,
-        'Content-Type': 'application/json'
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ purge_everything: true })
+      body: JSON.stringify({ purge_everything: true }),
     });
 
     if (!cfRes.ok) {
@@ -76,8 +79,7 @@ adminApp.post('/api/cache/purge', async (c) => {
 
 // JSON 值内联进 <script> 时转义 < 为 \u003c，
 // 防止值中包含 </script> 提前闭合标签导致页面破坏/XSS
-const jsonForScript = (v: unknown): string =>
-  JSON.stringify(v ?? '').replace(/</g, '\\u003c');
+const jsonForScript = (v: unknown): string => JSON.stringify(v ?? '').replace(/</g, '\\u003c');
 
 adminApp.get('/', (c) => {
   const user = c.get('user') as any;

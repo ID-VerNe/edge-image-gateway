@@ -64,7 +64,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
       return c.json(
         retryAfter ? { error: message, retryAfter } : { error: message },
         status,
-        headers
+        headers,
       );
     }
     return c.text(message, status, headers);
@@ -93,7 +93,9 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
           return respondBlocked(403, 'Forbidden: Temporarily banned.');
         }
         setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS, now);
-      } catch { /* KV 不可用时降级为纯内存限流，不缓存错误 */ }
+      } catch {
+        /* KV 不可用时降级为纯内存限流，不缓存错误 */
+      }
     }
   }
 
@@ -133,7 +135,10 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     const errorCount = errorRecord ? errorRecord.count : 0;
     const newErrorCount = errorCount + 1;
 
-    localCache.set(errorKey, { count: newErrorCount, expires: (minuteBucket + 2) * 60000 });
+    localCache.set(errorKey, {
+      count: newErrorCount,
+      expires: (minuteBucket + 2) * 60000,
+    });
 
     // 超阈值 → 封禁 5 分钟：本地 + KV（跨 isolate 生效）
     if (newErrorCount > 20) {
@@ -143,7 +148,9 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
       if (kv) {
         try {
           await kv.put(`ban::${ip}`, String(now), { expirationTtl: 300 });
-        } catch { /* KV 写失败不影响本地封禁 */ }
+        } catch {
+          /* KV 写失败不影响本地封禁 */
+        }
       }
     }
   }

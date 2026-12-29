@@ -54,7 +54,8 @@ export interface Env {
 
 const app = new Hono<{ Bindings: Env }>();
 
-const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+const CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
 
 const DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS = 3000;
 const DEFAULT_CHALLENGE_TIMEOUT_MS = 5000;
@@ -127,7 +128,10 @@ function extractCiphertext(html: string): string | null {
   return match?.[1] ?? null;
 }
 
-async function solveChallengeLocally(backendBase: string, timeoutMs: number): Promise<string | null> {
+async function solveChallengeLocally(
+  backendBase: string,
+  timeoutMs: number,
+): Promise<string | null> {
   const challengeUrl = `${backendBase.replace(/\/+$/, '')}/api/api.php`;
 
   const resp = await fetch(challengeUrl, {
@@ -149,7 +153,10 @@ async function solveChallengeLocally(backendBase: string, timeoutMs: number): Pr
 }
 
 async function refreshCookie(env: Env): Promise<CookieEntry> {
-  const bridgeTimeoutMs = parseTimeoutMs(env.COOKIE_BRIDGE_TIMEOUT_MS, DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS);
+  const bridgeTimeoutMs = parseTimeoutMs(
+    env.COOKIE_BRIDGE_TIMEOUT_MS,
+    DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS,
+  );
   const challengeTimeoutMs = parseTimeoutMs(env.CHALLENGE_TIMEOUT_MS, DEFAULT_CHALLENGE_TIMEOUT_MS);
 
   // 1. Try cookie-bridge first (if configured in environment)
@@ -167,13 +174,17 @@ async function refreshCookie(env: Env): Promise<CookieEntry> {
       });
 
       if (bridgeResp.ok) {
-        const data = await bridgeResp.json() as { cookie?: string; expires?: number };
+        const data = (await bridgeResp.json()) as {
+          cookie?: string;
+          expires?: number;
+        };
         if (data?.cookie) {
           const refreshedAt = Date.now();
           cachedCookie = data.cookie;
-          cookieExpiry = data.expires && data.expires > refreshedAt
-            ? data.expires - 60000
-            : refreshedAt + 5 * 60 * 60 * 1000;
+          cookieExpiry =
+            data.expires && data.expires > refreshedAt
+              ? data.expires - 60000
+              : refreshedAt + 5 * 60 * 60 * 1000;
           cookieGeneration += 1;
           return { cookie: cachedCookie, generation: cookieGeneration };
         }
@@ -313,9 +324,9 @@ app.post('/resize', async (c) => {
       headers: {
         'Content-Type': 'application/octet-stream',
         'User-Agent': CHROME_UA,
-        'Cookie': cookieStr,
-        'Referer': `${backend.replace(/\/+$/, '')}/?i=2`,
-        'Origin': backend.replace(/\/+$/, ''),
+        Cookie: cookieStr,
+        Referer: `${backend.replace(/\/+$/, '')}/?i=2`,
+        Origin: backend.replace(/\/+$/, ''),
         ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
       },
       body: imageBytes,
@@ -327,29 +338,40 @@ app.post('/resize', async (c) => {
 
     if (!phpResp.ok) {
       const text = new TextDecoder().decode(respBody);
-      return c.json({ error: `php resize failed: ${phpResp.status}`, detail: text.slice(0, 500) }, phpResp.status as any);
+      return c.json(
+        {
+          error: `php resize failed: ${phpResp.status}`,
+          detail: text.slice(0, 500),
+        },
+        phpResp.status as any,
+      );
     }
 
     // Check if the response is valid WebP (starts with RIFF header)
-    const isWebP = respBytes.length >= 12 &&
-      respBytes[0] === 0x52 && respBytes[1] === 0x49 &&
-      respBytes[2] === 0x46 && respBytes[3] === 0x46;
+    const isWebP =
+      respBytes.length >= 12 &&
+      respBytes[0] === 0x52 &&
+      respBytes[1] === 0x49 &&
+      respBytes[2] === 0x46 &&
+      respBytes[3] === 0x46;
 
     if (!isWebP) {
       const text = new TextDecoder().decode(respBody);
       // If challenge HTML returned, refresh cookie (coalesced by generation) and retry once
       if (text.includes('aes.js') || text.includes('toNumbers')) {
         try {
-          const freshEntry = await getCookie(c.env, { failedGeneration: cookieEntry.generation });
+          const freshEntry = await getCookie(c.env, {
+            failedGeneration: cookieEntry.generation,
+          });
           const freshCookieStr = `__test=${freshEntry.cookie}; CONSENT=YES+`;
           const retryResp = await fetch(phpUrl.toString(), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/octet-stream',
               'User-Agent': CHROME_UA,
-              'Cookie': freshCookieStr,
-              'Referer': `${backend.replace(/\/+$/, '')}/?i=2`,
-              'Origin': backend.replace(/\/+$/, ''),
+              Cookie: freshCookieStr,
+              Referer: `${backend.replace(/\/+$/, '')}/?i=2`,
+              Origin: backend.replace(/\/+$/, ''),
               ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
             },
             body: imageBytes,
@@ -358,9 +380,12 @@ app.post('/resize', async (c) => {
 
           const retryBody = await retryResp.arrayBuffer();
           const retryBytes = new Uint8Array(retryBody);
-          const retryWebP = retryBytes.length >= 12 &&
-            retryBytes[0] === 0x52 && retryBytes[1] === 0x49 &&
-            retryBytes[2] === 0x46 && retryBytes[3] === 0x46;
+          const retryWebP =
+            retryBytes.length >= 12 &&
+            retryBytes[0] === 0x52 &&
+            retryBytes[1] === 0x49 &&
+            retryBytes[2] === 0x46 &&
+            retryBytes[3] === 0x46;
 
           if (retryWebP) {
             return new Response(retryBody, {
@@ -373,13 +398,22 @@ app.post('/resize', async (c) => {
           }
 
           const retryText = new TextDecoder().decode(retryBody);
-          return c.json({ error: 'cookie rejected (retry)', detail: retryText.slice(0, 500) }, 502 as any);
+          return c.json(
+            {
+              error: 'cookie rejected (retry)',
+              detail: retryText.slice(0, 500),
+            },
+            502 as any,
+          );
         } catch (retryErr: any) {
           return c.json({ error: `retry failed: ${retryErr.message}` }, 502 as any);
         }
       }
 
-      return c.json({ error: 'response is not valid WebP', detail: text.slice(0, 500) }, 502 as any);
+      return c.json(
+        { error: 'response is not valid WebP', detail: text.slice(0, 500) },
+        502 as any,
+      );
     }
 
     return new Response(respBody, {

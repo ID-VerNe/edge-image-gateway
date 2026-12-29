@@ -17,7 +17,10 @@ export function parseAllowedDomains(allowedReferers?: string): string[] {
  * - 'disallowed': URL is valid but does not match any allowed domain
  * - 'invalid': URL cannot be parsed
  */
-export function matchAllowedReferer(targetUrl: string, allowedDomains: string[]): RefererMatchResult {
+export function matchAllowedReferer(
+  targetUrl: string,
+  allowedDomains: string[],
+): RefererMatchResult {
   let url: URL;
   try {
     url = new URL(targetUrl);
@@ -31,7 +34,7 @@ export function matchAllowedReferer(targetUrl: string, allowedDomains: string[])
   const host = url.host.toLowerCase();
 
   const isAllowed = allowedDomains.some(
-    (domain) => hostname === domain || hostname.endsWith(`.${domain}`) || host === domain
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`) || host === domain,
   );
 
   return isAllowed ? 'allowed' : 'disallowed';

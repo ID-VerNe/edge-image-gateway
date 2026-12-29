@@ -22,7 +22,7 @@ const createRsaKeyPair = async (kid: string) => {
       hash: 'SHA-256',
     },
     true,
-    ['sign', 'verify']
+    ['sign', 'verify'],
   )) as CryptoKeyPair;
 
   const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
@@ -36,7 +36,7 @@ const createRsaKeyPair = async (kid: string) => {
 const signJwt = async (
   privateKey: CryptoKey,
   header: Record<string, unknown>,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
 ): Promise<string> => {
   const encodedHeader = toBase64Url(JSON.stringify(header));
   const encodedPayload = toBase64Url(JSON.stringify(payload));
@@ -79,7 +79,7 @@ describe('adminAuthGuard', () => {
       new Response(JSON.stringify({ keys: [key.publicJwk] }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      })
+      }),
     );
 
     const now = Math.floor(Date.now() / 1000);
@@ -92,7 +92,7 @@ describe('adminAuthGuard', () => {
         exp: now + 300,
         nbf: now - 10,
         email: adminEmail,
-      }
+      },
     );
 
     const app = createTestApp();
@@ -119,7 +119,7 @@ describe('adminAuthGuard', () => {
     expect(setCookie).toContain('admin_session=');
     expect(fetchSpy).toHaveBeenCalledWith(
       `https://${teamDomain}/cdn-cgi/access/certs`,
-      expect.any(Object)
+      expect.any(Object),
     );
 
     // Extract minted admin_session cookie and verify 3-part format works on subsequent request
@@ -130,7 +130,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Cookie: `admin_session=${cookieVal}` },
       }),
-      env
+      env,
     );
     expect(replayRes.status).toBe(200);
   });
@@ -138,14 +138,19 @@ describe('adminAuthGuard', () => {
   it('允许通过 CF_Authorization Cookie 传递的合法 RS256 JWT', async () => {
     const key = await createRsaKeyPair('kid-cookie');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 })
+      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 }),
     );
 
     const now = Math.floor(Date.now() / 1000);
     const jwt = await signJwt(
       key.privateKey,
       { alg: 'RS256', kid: key.kid },
-      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
     );
 
     const app = createTestApp();
@@ -159,7 +164,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Cookie: `CF_Authorization=${jwt}` },
       }),
-      env
+      env,
     );
     expect(res.status).toBe(200);
   });
@@ -170,22 +175,36 @@ describe('adminAuthGuard', () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ keys: [key1.publicJwk] }), { status: 200 })
+        new Response(JSON.stringify({ keys: [key1.publicJwk] }), {
+          status: 200,
+        }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ keys: [key2.publicJwk] }), { status: 200 })
+        new Response(JSON.stringify({ keys: [key2.publicJwk] }), {
+          status: 200,
+        }),
       );
 
     const now = Math.floor(Date.now() / 1000);
     const jwt1 = await signJwt(
       key1.privateKey,
       { alg: 'RS256', kid: key1.kid },
-      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
     );
     const jwt2 = await signJwt(
       key2.privateKey,
       { alg: 'RS256', kid: key2.kid },
-      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
     );
 
     const app = createTestApp();
@@ -200,7 +219,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { 'Cf-Access-Jwt-Assertion': jwt1 },
       }),
-      env
+      env,
     );
     expect(res1.status).toBe(200);
 
@@ -208,7 +227,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { 'Cf-Access-Jwt-Assertion': jwt2 },
       }),
-      env
+      env,
     );
     expect(res2.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -237,7 +256,12 @@ describe('adminAuthGuard', () => {
     const jwt = await signJwt(
       key.privateKey,
       { alg: 'RS256', kid: key.kid },
-      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
     );
 
     const app = createTestApp();
@@ -248,7 +272,7 @@ describe('adminAuthGuard', () => {
           'Cf-Access-Authenticated-User-Email': adminEmail,
         },
       }),
-      { ADMIN_EMAILS: adminEmail, SIGN_SECRET: secret }
+      { ADMIN_EMAILS: adminEmail, SIGN_SECRET: secret },
     );
     expect(res.status).toBe(401);
     expect(res.headers.get('Set-Cookie')).toBeNull();
@@ -258,7 +282,7 @@ describe('adminAuthGuard', () => {
     const key = await createRsaKeyPair('kid-check');
     const otherKey = await createRsaKeyPair('kid-check');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 })
+      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 }),
     );
 
     const now = Math.floor(Date.now() / 1000);
@@ -275,37 +299,68 @@ describe('adminAuthGuard', () => {
       await signJwt(
         key.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: `https://${teamDomain}`, aud: [aud], exp: now - 10, email: adminEmail }
+        {
+          iss: `https://${teamDomain}`,
+          aud: [aud],
+          exp: now - 10,
+          email: adminEmail,
+        },
       ),
       // Wrong audience
       await signJwt(
         key.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: `https://${teamDomain}`, aud: ['wrong-aud'], exp: now + 300, email: adminEmail }
+        {
+          iss: `https://${teamDomain}`,
+          aud: ['wrong-aud'],
+          exp: now + 300,
+          email: adminEmail,
+        },
       ),
       // Wrong issuer
       await signJwt(
         key.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: 'https://evil.cloudflareaccess.com', aud: [aud], exp: now + 300, email: adminEmail }
+        {
+          iss: 'https://evil.cloudflareaccess.com',
+          aud: [aud],
+          exp: now + 300,
+          email: adminEmail,
+        },
       ),
       // Future nbf
       await signJwt(
         key.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: `https://${teamDomain}`, aud: [aud], exp: now + 600, nbf: now + 120, email: adminEmail }
+        {
+          iss: `https://${teamDomain}`,
+          aud: [aud],
+          exp: now + 600,
+          nbf: now + 120,
+          email: adminEmail,
+        },
       ),
       // Signed with different RSA key (invalid signature)
       await signJwt(
         otherKey.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+        {
+          iss: `https://${teamDomain}`,
+          aud: [aud],
+          exp: now + 300,
+          email: adminEmail,
+        },
       ),
       // Non-allowlisted email
       await signJwt(
         key.privateKey,
         { alg: 'RS256', kid: key.kid },
-        { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: 'other@example.com' }
+        {
+          iss: `https://${teamDomain}`,
+          aud: [aud],
+          exp: now + 300,
+          email: 'other@example.com',
+        },
       ),
     ];
 
@@ -314,7 +369,7 @@ describe('adminAuthGuard', () => {
         new Request('http://localhost/admin/api/test', {
           headers: { 'Cf-Access-Jwt-Assertion': jwt },
         }),
-        env
+        env,
       );
       expect(res.status).toBe(401);
       expect(res.headers.get('Set-Cookie')).toBeNull();
@@ -334,7 +389,10 @@ describe('adminAuthGuard', () => {
 
   it('允许带有有效 HMAC 签名与未过期时间戳的 3 段式 Session Cookie（含带点号邮箱）', async () => {
     const app = createTestApp();
-    const env = { ADMIN_EMAILS: `${adminEmail},${dottedEmail}`, SIGN_SECRET: secret };
+    const env = {
+      ADMIN_EMAILS: `${adminEmail},${dottedEmail}`,
+      SIGN_SECRET: secret,
+    };
     const exp = Math.floor(Date.now() / 1000) + 3600;
     const sig = await generateHMAC(`session:${dottedEmail}|${exp}`, secret);
     const req = new Request('http://localhost/admin/api/test', {
@@ -356,9 +414,11 @@ describe('adminAuthGuard', () => {
     const expiredSig = await generateHMAC(`session:${adminEmail}|${expiredExp}`, secret);
     const resExpired = await app.fetch(
       new Request('http://localhost/admin/api/test', {
-        headers: { Cookie: `admin_session=${adminEmail}.${expiredExp}.${expiredSig}` },
+        headers: {
+          Cookie: `admin_session=${adminEmail}.${expiredExp}.${expiredSig}`,
+        },
       }),
-      env
+      env,
     );
     expect(resExpired.status).toBe(401);
 
@@ -367,9 +427,11 @@ describe('adminAuthGuard', () => {
     const validSig = await generateHMAC(`session:${adminEmail}|${validExp}`, secret);
     const resTampered = await app.fetch(
       new Request('http://localhost/admin/api/test', {
-        headers: { Cookie: `admin_session=${adminEmail}.${validExp + 100}.${validSig}` },
+        headers: {
+          Cookie: `admin_session=${adminEmail}.${validExp + 100}.${validSig}`,
+        },
       }),
-      env
+      env,
     );
     expect(resTampered.status).toBe(401);
 
@@ -377,9 +439,11 @@ describe('adminAuthGuard', () => {
     const badExpSig = await generateHMAC(`session:${adminEmail}|notanumber`, secret);
     const resNonNumeric = await app.fetch(
       new Request('http://localhost/admin/api/test', {
-        headers: { Cookie: `admin_session=${adminEmail}.notanumber.${badExpSig}` },
+        headers: {
+          Cookie: `admin_session=${adminEmail}.notanumber.${badExpSig}`,
+        },
       }),
-      env
+      env,
     );
     expect(resNonNumeric.status).toBe(401);
 
@@ -389,7 +453,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Cookie: `admin_session=${adminEmail}.${legacySig}` },
       }),
-      env
+      env,
     );
     expect(resLegacy.status).toBe(401);
   });
@@ -420,14 +484,19 @@ describe('adminAuthGuard', () => {
   it('无效 Bearer Token 立即返回 401，绝不回退到有效的 admin_session Cookie 或 Cloudflare Access JWT', async () => {
     const key = await createRsaKeyPair('kid-no-fallthrough');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 })
+      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 }),
     );
 
     const now = Math.floor(Date.now() / 1000);
     const jwt = await signJwt(
       key.privateKey,
       { alg: 'RS256', kid: key.kid },
-      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
     );
     const exp = now + 3600;
     const sig = await generateHMAC(`session:${adminEmail}|${exp}`, secret);
@@ -457,7 +526,7 @@ describe('adminAuthGuard', () => {
           Cookie: `admin_session=${adminEmail}.${exp}.${sig}`,
         },
       }),
-      env
+      env,
     );
 
     expect(res.status).toBe(401);
@@ -486,7 +555,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Authorization: 'Bearer gt_expired_token' },
       }),
-      env
+      env,
     );
 
     expect(res.status).toBe(401);
@@ -502,7 +571,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Authorization: 'Bearer gt_some_token' },
       }),
-      env
+      env,
     );
 
     expect(res.status).toBe(503);
@@ -521,7 +590,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin', {
         headers: { Accept: 'text/html,application/xhtml+xml' },
       }),
-      env
+      env,
     );
     expect(htmlRes.status).toBe(401);
     expect(htmlRes.headers.get('Content-Type')).toContain('text/html');
@@ -540,7 +609,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin', {
         headers: { Accept: 'text/html' },
       }),
-      { SIGN_SECRET: secret }
+      { SIGN_SECRET: secret },
     );
     expect(unconfiguredRes.status).toBe(401);
     expect(unconfiguredRes.headers.get('Content-Type')).toContain('text/html');
@@ -553,7 +622,7 @@ describe('adminAuthGuard', () => {
       new Request('http://localhost/admin/api/test', {
         headers: { Accept: 'text/html' },
       }),
-      env
+      env,
     );
     expect(apiRes.status).toBe(401);
     expect(apiRes.headers.get('Content-Type')).toContain('application/json');

@@ -15,17 +15,18 @@ import { alertThrottled } from '../../src/utils/notifications';
 import { createMockR2Bucket } from '../helpers/mockR2';
 
 /** 最小 Bindings：purge 只需要 CACHE_BUCKET 与可选的 DB（这里返回空结果集）。 */
-const makeEnv = (bucket: any) => ({
-  CACHE_BUCKET: bucket,
-  DB: {
-    prepare: () => ({
-      bind: () => ({
-        all: async () => ({ results: [] }),
-        run: async () => ({}),
+const makeEnv = (bucket: any) =>
+  ({
+    CACHE_BUCKET: bucket,
+    DB: {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => ({ results: [] }),
+          run: async () => ({}),
+        }),
       }),
-    }),
-  },
-} as any);
+    },
+  }) as any;
 
 // console.* 的 spy 若写在用例里手动 mockRestore，一旦断言抛错就不会执行，
 // 替身会泄漏到后续用例（issue #20）。afterEach 无论成败都会跑，故统一在此还原。
@@ -51,7 +52,7 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
 
     // 前缀不匹配的对象必须保留
     expect(bucket.keys()).toEqual(['v2/images/other.jpg?w=100']);
-    expect(bucket.listCalls().every(c => c.limit <= 1000)).toBe(true);
+    expect(bucket.listCalls().every((c) => c.limit <= 1000)).toBe(true);
     // 锁死完整文案：条数 2 与前缀都要在，否则「删了多少」被改成常量也无人发现
     // （只匹配 'R2 purge: removed' 前缀时，把 ${deleted} 改成 0 测试仍全绿）
     expect(logSpy).toHaveBeenCalledTimes(1);
@@ -70,7 +71,10 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
       truncated: true,
       cursor: 'same-cursor',
     });
-    const bucket = { list, delete: vi.fn().mockResolvedValue(undefined) } as any;
+    const bucket = {
+      list,
+      delete: vi.fn().mockResolvedValue(undefined),
+    } as any;
 
     await purgeFileCache('images/a.jpg', makeEnv(bucket), 'https://img.example.com');
 
@@ -84,7 +88,7 @@ describe('purgeFileCache R2 清理可观测性 (issue #12)', () => {
     const expectedWarn =
       'R2 purge: hit round cap (50 × 1000) after 50 object(s), ' +
       '可能仍有残留 under prefix "v2/images/a.jpg?"';
-    expect(warnSpy.mock.calls.map(c => String(c[0]))).toContain(expectedWarn);
+    expect(warnSpy.mock.calls.map((c) => String(c[0]))).toContain(expectedWarn);
     // 恰好 4 条：r2VariantBaseKeys 产出 v2/、v2//、v1/、v1// 四个前缀，
     // 每个前缀都会打满 50 轮上限并各留一条残留告警。少一条说明某个前缀被漏清，
     // 此时 toContain 仍会通过，必须靠总条数兜住（只锁文案不锁条数会漏掉这类回归）。

@@ -23,12 +23,23 @@ const resizeWorkerApp = createResizeApp({
 /** Minimal valid baseline JPEG header (SOI + SOF0 + EOI) for app pipeline tests. */
 function makeJpegHeader(width: number, height: number): Uint8Array {
   return new Uint8Array([
-    0xff, 0xd8,
-    0xff, 0xc0, 0x00, 0x0b, 0x08,
-    (height >> 8) & 0xff, height & 0xff,
-    (width >> 8) & 0xff, width & 0xff,
-    0x01, 0x01, 0x11, 0x00,
-    0xff, 0xd9,
+    0xff,
+    0xd8,
+    0xff,
+    0xc0,
+    0x00,
+    0x0b,
+    0x08,
+    (height >> 8) & 0xff,
+    height & 0xff,
+    (width >> 8) & 0xff,
+    width & 0xff,
+    0x01,
+    0x01,
+    0x11,
+    0x00,
+    0xff,
+    0xd9,
   ]);
 }
 
@@ -129,7 +140,9 @@ describe('computeTarget: fit=cover center crop, default no-upscaling, enlarge, q
 
   it('supports quality-only pass-through dims when allowQualityOnly=true and rejects otherwise', () => {
     expect(
-      computeTarget(1200, 800, undefined, undefined, 'cover', { allowQualityOnly: true }),
+      computeTarget(1200, 800, undefined, undefined, 'cover', {
+        allowQualityOnly: true,
+      }),
     ).toEqual({
       w: 1200,
       h: 800,
@@ -140,7 +153,9 @@ describe('computeTarget: fit=cover center crop, default no-upscaling, enlarge, q
       ResizeValidationError,
     );
     expect(() =>
-      computeTarget(1200, 800, 0, undefined, 'cover', { allowQualityOnly: true }),
+      computeTarget(1200, 800, 0, undefined, 'cover', {
+        allowQualityOnly: true,
+      }),
     ).toThrow(ResizeValidationError);
   });
 });
@@ -170,35 +185,42 @@ describe('cropRgba', () => {
     expect(cropped.width).toBe(2);
     expect(cropped.height).toBe(2);
     expect(Array.from(cropped.data)).toEqual([
-      1, 0, 100, 255,
-      2, 0, 100, 255,
-      1, 1, 100, 255,
-      2, 1, 100, 255,
+      1, 0, 100, 255, 2, 0, 100, 255, 1, 1, 100, 255, 2, 1, 100, 255,
     ]);
   });
 });
 
 describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality-only', () => {
   const TEST_ENV = { RESIZE_API_KEY: 'test-secret-key' };
-  const FAKE_WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+  const FAKE_WEBP = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+  ]);
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockEncodeWebp.mockResolvedValue(FAKE_WEBP);
-    mockResize.mockImplementation((opts: { toWidth: number; toHeight: number }) =>
-      new Uint8Array(opts.toWidth * opts.toHeight * 4),
+    mockResize.mockImplementation(
+      (opts: { toWidth: number; toHeight: number }) =>
+        new Uint8Array(opts.toWidth * opts.toHeight * 4),
     );
   });
 
   it('allows quality-only ?q=80 without calling resize() and encodes at quality 80', async () => {
     const srcData = new Uint8Array(4 * 2 * 4);
-    mockDecodeJpeg.mockResolvedValueOnce({ width: 4, height: 2, data: srcData });
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 4,
+      height: 2,
+      data: srcData,
+    });
 
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?q=80',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Api-Key': TEST_ENV.RESIZE_API_KEY },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
         body: makeJpegHeader(4, 2),
       },
       TEST_ENV,
@@ -214,13 +236,20 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
   });
 
   it('rejects requests with none of w, h, q, or lossless with HTTP 422', async () => {
-    mockDecodeJpeg.mockResolvedValueOnce({ width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) });
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 4,
+      height: 2,
+      data: new Uint8Array(4 * 2 * 4),
+    });
 
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?lossless=0',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Api-Key': TEST_ENV.RESIZE_API_KEY },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
         body: makeJpegHeader(4, 2),
       },
       TEST_ENV,
@@ -233,13 +262,20 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
 
   it('crops RGBA before calling resize() for dual-dimension fit=cover', async () => {
     // 12x8 source -> 3x3 cover -> centered 8x8 crop -> resize 8x8 to 3x3
-    mockDecodeJpeg.mockResolvedValueOnce({ width: 12, height: 8, data: new Uint8Array(12 * 8 * 4) });
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 12,
+      height: 8,
+      data: new Uint8Array(12 * 8 * 4),
+    });
 
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?w=3&h=3&fit=cover',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Api-Key': TEST_ENV.RESIZE_API_KEY },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
         body: makeJpegHeader(12, 8),
       },
       TEST_ENV,
@@ -258,13 +294,20 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
 
   it('skips resize() when small-source fit=cover crop already matches capped target dims', async () => {
     // 4x2 source requested as 6x6 cover without enlarge -> capped 2x2, crop 2x2 -> no resize()
-    mockDecodeJpeg.mockResolvedValueOnce({ width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) });
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 4,
+      height: 2,
+      data: new Uint8Array(4 * 2 * 4),
+    });
 
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?w=6&h=6&fit=cover',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Api-Key': TEST_ENV.RESIZE_API_KEY },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
         body: makeJpegHeader(4, 2),
       },
       TEST_ENV,
@@ -279,13 +322,20 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
   });
 
   it('parses enlarge=1 (and JSON enlarge:true) to allow upscaling', async () => {
-    mockDecodeJpeg.mockResolvedValueOnce({ width: 4, height: 2, data: new Uint8Array(4 * 2 * 4) });
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 4,
+      height: 2,
+      data: new Uint8Array(4 * 2 * 4),
+    });
 
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?w=6&h=6&fit=cover&enlarge=1',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Api-Key': TEST_ENV.RESIZE_API_KEY },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
         body: makeJpegHeader(4, 2),
       },
       TEST_ENV,
