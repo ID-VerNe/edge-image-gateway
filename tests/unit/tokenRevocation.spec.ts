@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { AppEnvironment } from '../../src/types/env';
 import statsApi, { computeOpaqueTokenId, formatTokenPreview } from '../../src/routes/admin/api/stats';
 import { TOKEN_ACTIONS } from '../../src/routes/admin/scripts/actions/tokenActions';
+import { UTILS } from '../../src/routes/admin/scripts/utils';
 
 interface StoredToken {
   token: string;
@@ -204,9 +205,12 @@ describe('Opaque API token listing & revocation', () => {
     expect(res.status).toBe(403);
   });
 
-  it('frontend TOKEN_ACTIONS displays t.preview, sends t.id on revoke, and surfaces server JSON error', () => {
+  it('frontend TOKEN_ACTIONS displays t.preview, passes opaque t.id via data-token-id, and surfaces server JSON error via apiRequest', () => {
     expect(TOKEN_ACTIONS).toContain('t.preview');
-    expect(TOKEN_ACTIONS).toContain('encodeURIComponent(t.id)');
-    expect(TOKEN_ACTIONS).toContain('data.error');
+    expect(TOKEN_ACTIONS).toContain('const safeTokenId = eHtml(t.id)');
+    expect(TOKEN_ACTIONS).toContain('data-action="delete-token" data-token-id="${safeTokenId}"');
+    expect(TOKEN_ACTIONS).toContain('await apiRequest(`/admin/api/stats/tokens/${encodeURIComponent(id)}`');
+    expect(TOKEN_ACTIONS).not.toMatch(/\bonclick=/i);
+    expect(UTILS).toContain('data.error || data.message || errorFallback');
   });
 });

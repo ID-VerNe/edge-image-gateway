@@ -27,38 +27,33 @@ export const TOKEN_ACTIONS = `
     const pathPrefix = document.getElementById('tokenPathPrefix').value.trim();
     const expiresInDays = document.getElementById('tokenExpires').value;
 
-    showLoader('Generating token...');
-    try {
-      const res = await fetch('/admin/api/stats/tokens', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, scopes, pathPrefix, expiresInDays })
-      });
-      const data = await res.json();
-      if(!res.ok) throw new Error(data.error || 'Failed to generate token');
-
-      document.getElementById('tokenValue').innerText = data.token;
-      document.getElementById('tokenDisplay').style.display = 'block';
-      document.getElementById('btnGenerateToken').style.display = 'none';
-      document.getElementById('btnAddTokenCancel').innerText = 'Close';
-      
-      loadTokens();
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest('/admin/api/stats/tokens', {
+      method: 'POST',
+      body: { name, scopes, pathPrefix, expiresInDays },
+      loaderText: 'Generating token...',
+      errorFallback: 'Failed to generate token',
+      onSuccess: (data) => {
+        document.getElementById('tokenValue').innerText = data.token;
+        document.getElementById('tokenDisplay').style.display = 'block';
+        document.getElementById('btnGenerateToken').style.display = 'none';
+        document.getElementById('btnAddTokenCancel').innerText = 'Close';
+        loadTokens();
+      }
+    });
   }
 
   async function deleteToken(id) {
-    try { id = decodeURIComponent(id); } catch(e) {}
+    id = safeDecode(id);
     if(!confirm('Are you sure you want to revoke this token? External tools using it will stop working.')) return;
-    showLoader('Revoking token...');
-    try {
-      const res = await fetch(\`/admin/api/stats/tokens/\${encodeURIComponent(id)}\`, { method: 'DELETE' });
-      const data = await res.json().catch(() => ({}));
-      if(!res.ok) throw new Error(data.error || 'Failed to revoke token');
-      loadTokens();
-      showToast('Token revoked');
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest(\`/admin/api/stats/tokens/\${encodeURIComponent(id)}\`, {
+      method: 'DELETE',
+      loaderText: 'Revoking token...',
+      errorFallback: 'Failed to revoke token',
+      onSuccess: () => {
+        loadTokens();
+        showToast('Token revoked');
+      }
+    });
   }
 
   async function loadTokens() {
@@ -84,7 +79,7 @@ export const TOKEN_ACTIONS = `
       const prefixText = t.pathPrefix ? \`<div style="color:#57606a;font-size:0.75rem;margin-top:2px;">Limit: <code>\${eHtml(t.pathPrefix)}</code></div>\` : '';
       const expiresText = t.expiresAt ? \`<div style="font-size:0.75rem;color:\${new Date(t.expiresAt).getTime() < Date.now() ? 'red' : '#57606a'}">Exp: \${new Date(t.expiresAt).toLocaleString()}</div>\` : '';
       const lastUsedText = t.lastUsedAt ? \`<div style="font-size:0.75rem;color:#57606a">Used: \${new Date(t.lastUsedAt).toLocaleString()}</div>\` : '';
-      const eid = encodeURIComponent(t.id);
+      const safeTokenId = eHtml(t.id);
       const preview = t.preview || (t.id ? t.id.substring(0, 8) + '****' : '');
 
       html += \`
@@ -101,7 +96,7 @@ export const TOKEN_ACTIONS = `
           </div>
           <div style="font-family:monospace; color:#57606a;">\${eHtml(preview)}</div>
           <div>
-            <button class="btn btn-mini btn-danger" onclick="deleteToken('\${eid}')">Revoke</button>
+            <button class="btn btn-mini btn-danger" data-action="delete-token" data-token-id="\${safeTokenId}">Revoke</button>
           </div>
         </div>
       \`;

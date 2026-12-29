@@ -104,10 +104,16 @@ repoApi.post('/', async (c) => {
   return c.json({ success: true, repo: newRepo, repos: updatedRepos });
 });
 
+const VALID_REPO_STATUSES = ['active', 'readonly', 'full', 'draining', 'inactive', 'archived'] as const;
+
 repoApi.put('/:id', async (c) => {
   const oldId = c.req.param('id');
   const body = await c.req.json() as any;
   const { newId, owner, name, branch, capacityLimitBytes, tokenSecretName, status } = body;
+
+  if (status !== undefined && (typeof status !== 'string' || !(VALID_REPO_STATUSES as readonly string[]).includes(status))) {
+    return c.json({ error: `Invalid status. Must be one of: ${VALID_REPO_STATUSES.join(', ')}` }, 400);
+  }
 
   const allRepos = await listAllRepos(c.env, true);
   const repo = allRepos.find(r => r.id === oldId);
