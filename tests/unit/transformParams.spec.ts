@@ -147,9 +147,22 @@ describe('transformParams 归一化与 clamp (#11)', () => {
       'enlarge:dropped(no-dims)',
     ]);
 
-    const rounded = normMeta('w=100.6&q=80.4');
-    expect(rounded.params).toEqual({ w: 101, q: 80 });
-    expect(rounded.adjustments).toEqual(['w:rounded=101', 'q:rounded=80']);
+    const rounded = normMeta('w=100.6&h=200.4&q=80.4');
+    expect(rounded.params).toEqual({ w: 101, h: 200, q: 80 });
+    expect(rounded.adjustments).toEqual(['w:rounded=101', 'h:rounded=200', 'q:rounded=80']);
+
+    const droppedH = normMeta('h=not-a-number');
+    expect(droppedH.params).toEqual({});
+    expect(droppedH.adjustments).toEqual(['h:dropped']);
+
+    // Out-of-range decimals must record clamped (not rounded)
+    const outOfRangeDecimals = normMeta('w=15.6&h=4096.4&q=0.6');
+    expect(outOfRangeDecimals.params).toEqual({ w: 16, h: 4096, q: 1 });
+    expect(outOfRangeDecimals.adjustments).toEqual([
+      'w:clamped=16',
+      'h:clamped=4096',
+      'q:clamped=1',
+    ]);
   });
 });
 

@@ -66,10 +66,11 @@ export class GitHubService {
   }
 
   private encodePath(path: string): string {
-    return path
-      .split('/')
-      .map((segment) => encodeURIComponent(segment))
-      .join('/');
+    const segments = path.split('/');
+    if (segments.some((segment) => segment === '.' || segment === '..')) {
+      throw new Error(`Invalid GitHub path segment in "${path}"`);
+    }
+    return segments.map((segment) => encodeURIComponent(segment)).join('/');
   }
 
   private contentsUrl(path: string, repo: ResolvedRepo, includeRef: boolean = false): string {

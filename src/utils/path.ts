@@ -49,6 +49,11 @@ export function normalizePath(rawPath: string): string | null {
 
   if (path.includes('..')) return null;
 
+  const segments = path.split('/');
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    return null;
+  }
+
   return path;
 }
 

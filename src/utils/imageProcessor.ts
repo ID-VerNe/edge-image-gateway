@@ -92,22 +92,26 @@ function stripPngMetadata(data: Uint8Array): ArrayBuffer {
 
   const result = new Uint8Array(data.length);
   result.set(signature, 0);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const chunksToStrip = new Set(['tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME', 'iCCP', 'eXIf']);
   let offset = 8;
   let i = 8;
 
   while (i < data.length) {
-    if (i + 8 > data.length) break;
-    const length = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3];
+    if (i + 12 > data.length) break;
+    const length = view.getUint32(i, false);
+
+    // PNG spec limits chunk data length to 2^31 - 1; also guard against truncated/overflowing chunks
+    if (length > 0x7fffffff || length > data.length - i - 12) break;
 
     // Get chunk type
     const type = String.fromCharCode(data[i + 4], data[i + 5], data[i + 6], data[i + 7]);
 
     // Ancillary chunks start with lowercase first letter.
-    const chunksToStrip = ['tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME', 'iCCP', 'eXIf'];
-    const isMetadataChunk = chunksToStrip.includes(type);
+    const isMetadataChunk = chunksToStrip.has(type);
 
     const chunkTotalLength = length + 12;
-    if (i + chunkTotalLength > data.length) break;
+    if (chunkTotalLength < 12 || i + chunkTotalLength > data.length) break;
 
     if (!isMetadataChunk) {
       result.set(data.subarray(i, i + chunkTotalLength), offset);

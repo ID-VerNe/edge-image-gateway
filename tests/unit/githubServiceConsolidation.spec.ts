@@ -148,4 +148,31 @@ describe('GitHubService consolidation', () => {
       retryable: true,
     });
   });
+
+  it('rejects paths containing dot segments (. or ..) before issuing GitHub fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const repo: repoRouter.ResolvedRepo = {
+      meta: {
+        id: 'repo1',
+        owner: 'my-org',
+        name: 'my-images',
+        branch: 'main',
+        status: 'active',
+        createdAt: '',
+        sizeBytes: 0,
+        fileCount: 0,
+        capacityLimitBytes: 1024 * 1024 * 1024,
+        tokenSecretName: 'GITHUB_TOKEN',
+      },
+      token: 'ghp_test_token',
+    };
+
+    for (const badPath of ['./private/canary.png', 'private/./canary.png', '../secret.png', '.']) {
+      await expect(githubService.fetchRaw(badPath, repo)).rejects.toThrow(
+        /Invalid GitHub path segment/,
+      );
+    }
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

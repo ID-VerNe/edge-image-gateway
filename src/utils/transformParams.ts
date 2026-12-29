@@ -54,6 +54,31 @@ const parseDecimal = (raw: string | null): number | null => {
 const clampRound = (n: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.round(n)));
 
+const parseClampedInt = (
+  params: URLSearchParams,
+  name: string,
+  min: number,
+  max: number,
+  adjustments: string[],
+): number | undefined => {
+  const raw = params.get(name);
+  if (raw === null) return undefined;
+
+  const parsed = parseDecimal(raw);
+  if (parsed === null) {
+    adjustments.push(`${name}:dropped`);
+    return undefined;
+  }
+
+  const clamped = clampRound(parsed, min, max);
+  if (parsed < min || parsed > max) {
+    adjustments.push(`${name}:clamped=${clamped}`);
+  } else if (Math.round(parsed) !== parsed) {
+    adjustments.push(`${name}:rounded=${clamped}`);
+  }
+  return clamped;
+};
+
 /**
  * Parse boolean query flag (`1`/`true` → true, `0`/`false` → false, else null).
  */
@@ -79,53 +104,14 @@ export const normalizeTransformParamsWithMeta = (
   const out: TransformParams = {};
   const adjustments: string[] = [];
 
-  const rawW = params.get('w');
-  if (rawW !== null) {
-    const w = parseDecimal(rawW);
-    if (w === null) {
-      adjustments.push('w:dropped');
-    } else {
-      const clamped = clampRound(w, MIN_DIM, MAX_DIM);
-      out.w = clamped;
-      if (w < MIN_DIM || w > MAX_DIM) {
-        adjustments.push(`w:clamped=${clamped}`);
-      } else if (Math.round(w) !== w) {
-        adjustments.push(`w:rounded=${clamped}`);
-      }
-    }
-  }
+  const w = parseClampedInt(params, 'w', MIN_DIM, MAX_DIM, adjustments);
+  if (w !== undefined) out.w = w;
 
-  const rawH = params.get('h');
-  if (rawH !== null) {
-    const h = parseDecimal(rawH);
-    if (h === null) {
-      adjustments.push('h:dropped');
-    } else {
-      const clamped = clampRound(h, MIN_DIM, MAX_DIM);
-      out.h = clamped;
-      if (h < MIN_DIM || h > MAX_DIM) {
-        adjustments.push(`h:clamped=${clamped}`);
-      } else if (Math.round(h) !== h) {
-        adjustments.push(`h:rounded=${clamped}`);
-      }
-    }
-  }
+  const h = parseClampedInt(params, 'h', MIN_DIM, MAX_DIM, adjustments);
+  if (h !== undefined) out.h = h;
 
-  const rawQ = params.get('q');
-  if (rawQ !== null) {
-    const q = parseDecimal(rawQ);
-    if (q === null) {
-      adjustments.push('q:dropped');
-    } else {
-      const clamped = clampRound(q, MIN_QUALITY, MAX_QUALITY);
-      out.q = clamped;
-      if (q < MIN_QUALITY || q > MAX_QUALITY) {
-        adjustments.push(`q:clamped=${clamped}`);
-      } else if (Math.round(q) !== q) {
-        adjustments.push(`q:rounded=${clamped}`);
-      }
-    }
-  }
+  const q = parseClampedInt(params, 'q', MIN_QUALITY, MAX_QUALITY, adjustments);
+  if (q !== undefined) out.q = q;
 
   const hasDims = out.w !== undefined || out.h !== undefined;
 

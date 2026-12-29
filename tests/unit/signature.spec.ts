@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { signatureGuard } from '../../src/middleware/signature';
 import { generateHMAC } from '../../src/utils/hmac';
 import { Context } from 'hono';
+import worker from '../../src/index';
 
 describe('signatureGuard', () => {
   const SECRET = 'test_secret_key_123456';
@@ -38,6 +39,10 @@ describe('signatureGuard', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   // ========== 基础签名验证 ==========
@@ -298,5 +303,72 @@ describe('signatureGuard', () => {
     const result = (await signatureGuard(c, next)) as any;
     expect(result.type).toBe('next');
     expect(next).toHaveBeenCalled();
+  });
+
+  // ========== 点号路径段绕过防护 (., %2e, %252e) ==========
+  it('包含编码点号路径段的严格路径请求 → 返回 400 或 403 并阻止放行', async () => {
+    // WHATWG URL 解析器会将单层编码的 /%2e/ 规范化为 /private/canary.png，触发严格路径 403
+    const singleEncoded = createMockContext(
+      '/%2e/private/canary.png',
+      {},
+      { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'yuuverne.site' },
+      { referer: 'https://yuuverne.site/' },
+    );
+    const singleRes = (await signatureGuard(singleEncoded, next)) as any;
+    expect(singleRes.status).toBe(403);
+    expect(next).not.toHaveBeenCalled();
+
+    // 双层编码 %252e 保留在 URL.pathname 中，由 normalizePath 解码后拒绝并返回 400
+    const doubleEncodedPaths = [
+      '/%252e/private/canary.png',
+      '/%252e/draft/canary.png',
+      '/%252e/raw/canary.png',
+      '/private/%252e/file.png',
+    ];
+
+    for (const badPath of doubleEncodedPaths) {
+      const c = createMockContext(
+        badPath,
+        {},
+        { ENABLE_SIGNATURE: 'true', ALLOWED_REFERERS: 'yuuverne.site' },
+        { referer: 'https://yuuverne.site/' },
+      );
+      const result = (await signatureGuard(c, next)) as any;
+      expect(result.status, `path=${badPath}`).toBe(400);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
+  it('worker.fetch 对 /%252e/private/canary.png 返回 400 且不触发任何 GitHub fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const env = {
+      SIGN_SECRET: SECRET,
+      ENABLE_SIGNATURE: 'true',
+      ALLOWED_REFERERS: 'yuuverne.site',
+      GITHUB_USER: 'owner',
+      GITHUB_REPO: 'repo',
+      GITHUB_BRANCH: 'main',
+      GITHUB_TOKEN: 'ghp_test',
+    } as any;
+    const ctx = { waitUntil: () => {} } as any;
+    const headers = {
+      Referer: 'https://yuuverne.site/',
+      'CF-Connecting-IP': '198.51.100.10',
+    };
+
+    const controlRes = await worker.fetch(
+      new Request('https://img.example.test/private/canary.png', { headers }),
+      env,
+      ctx,
+    );
+    expect(controlRes.status).toBe(403);
+
+    const bypassRes = await worker.fetch(
+      new Request('https://img.example.test/%252e/private/canary.png', { headers }),
+      env,
+      ctx,
+    );
+    expect([400, 403]).toContain(bypassRes.status);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
