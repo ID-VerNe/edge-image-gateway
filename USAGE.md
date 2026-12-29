@@ -32,7 +32,7 @@
 | 功能模块 | 说明 |
 |----------|------|
 | **文件浏览** | 树形目录导航、列表/网格切换、实时搜索、多格式预览、批量选择 |
-| **存储管理** | 管理 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` 等存储源，监控容量与读写状态 |
+| **存储管理** | 管理 [`GitHubProvider`](src/providers/github/GitHubProvider.ts) 存储源（当前仅支持 `github` 类型），监控容量与读写状态 |
 | **跨存储迁移** | 可视化任务触发，支持从旧仓库向新仓库后台异步迁移文件并自动更新 D1 索引 |
 | **API 令牌** | 创建带权限（读/写/删）、路径前缀限制及有效期的 Bearer Token |
 | **审计日志** | 查看所有敏感操作（文件上传、删除、移动、配置变更）的详细记录 |
@@ -187,6 +187,7 @@ https://你的域名/photos/example-a1b2c3.png?w=400&h=300&fit=contain
 | 后端故障 / 网络异常 | `X-Resize-Fallback: backend` / `network`、`X-Cache: FALLBACK` | `public, max-age=60` | ❌ | ✅ 4h 节流 |
 | 输入超出后端能力（worker 的 413/415） | `X-Resize-Fallback: unsupported`、`X-Cache: UNSUPPORTED` | `public, max-age=86400` | ❌ | ❌ |
 | 格式本身不可缩放（gif/svg/avif 带参数） | `X-Resize-Skipped: unsupported-input`、`X-Cache: SKIP` | `public, max-age=86400` | ❌ | ❌ |
+| 未配置缩放后端（无 `RESIZE_PHP_URL` 与 `IMAGE_RESIZE_WORKER`） | `X-Resize-Skipped: unconfigured`、`X-Cache: SKIP` | `public, max-age=60` | ❌ | ❌ |
 
 > `X-Cache: UNSUPPORTED` / `SKIP` 只出现在**未命中**的那一次。响应进了边缘缓存后，再次访问会显示 `X-Cache: HIT`，但 `X-Resize-Fallback: unsupported` 或 `X-Resize-Skipped` 仍会保留，据此仍可判断"这是原图而不是缩略图"。
 
@@ -217,10 +218,8 @@ curl -X DELETE "https://你的域名/admin/api/files/photos/example-a1b2c3.jpg" 
 
 **批量删除目录：**
 ```bash
-curl -X DELETE "https://你的域名/admin/api/files/photos" \
-  -H "Authorization: Bearer <你的API令牌>" \
-  -H "Content-Type: application/json" \
-  -d '{"type": "dir"}'
+curl -X DELETE "https://你的域名/admin/api/files/photos?type=dir&confirm=true" \
+  -H "Authorization: Bearer <你的API令牌>"
 ```
 
 ---
@@ -235,7 +234,7 @@ curl -X DELETE "https://你的域名/admin/api/files/photos" \
 ### 通过 API 生成
 
 ```bash
-curl -X POST https://你的域名/admin/api/files/share \
+curl -X POST https://你的域名/admin/api/files/sign \
   -H "Authorization: Bearer <你的API令牌>" \
   -H "Content-Type: application/json" \
   -d '{"path": "/photos/example-a1b2c3.jpg", "expires": 3600}'
@@ -321,6 +320,10 @@ services = [
 binding = "REPO_REGISTRY"
 id = "your-kv-namespace-id"
 
+# 5. 定时任务（容量同步与迁移任务恢复）
+[triggers]
+crons = ["0 */6 * * *"]
+
 [vars]
 ENVIRONMENT = "production"
 GITHUB_USER = "your-github-username"
@@ -329,12 +332,16 @@ GITHUB_BRANCH = "main"
 APP_TITLE = "Edge Image Gateway"
 APP_DESCRIPTION = "High-performance Edge Image Gateway"
 EMERGENCY_LOCKDOWN = "false"
+ADMIN_EMAILS = "admin@example.com"
+# Cloudflare Access 严格 JWT 校验（用于 /admin 面板登录）
+# CF_ACCESS_TEAM_DOMAIN = "your-team.cloudflareaccess.com"
+# CF_ACCESS_AUD = "your-cf-access-aud-tag"
 ALLOWED_REFERERS = "yourdomain.com,blog.yourdomain.com"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "true"
 RATE_LIMIT_PER_MIN = "600"
 # 可选 PHP 大图流式缩放后端
-# RESIZE_PHP_URL = "https://resize.yourdomain.com/resize.php"
+# RESIZE_PHP_URL = "https://resize.yourdomain.com/resize"
 ```
 
 ---
@@ -410,7 +417,7 @@ async function uploadImage(filePath: string, domain: string, token: string) {
 
 ## 多存储与多仓库调度
 
-网关由 [`ProviderRegistry`](src/providers/registry.ts) 统一管理各存储提供者（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` 等）：
+网关由 [`ProviderRegistry`](src/providers/registry.ts) 统一管理各存储提供者（当前仅支持 `github` 类型的 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)）：
 - **自动分流**：写入时优先选取当前活跃且容量充裕的 Provider，当达到容量阈值时自动切换写目标。
 - **路径寻址**：D1 维护毫秒级路径索引（`paths` / `path_providers` 表），读取时自动精准定位到所在存储源。
 - **内存加速**：Provider 配置在 Worker Isolate 内存中缓存 30 秒，极大降低数据库查询开销。
@@ -423,6 +430,7 @@ async function uploadImage(filePath: string, domain: string, token: string) {
 A: 先看响应头区分两类原因：
 - `X-Resize-Fallback: auth | backend | network` + `X-Cache: FALLBACK`（60s）：后端不可用、网络超时或密钥未配置。检查 `IMAGE_RESIZE_WORKER` 绑定、`RESIZE_PHP_URL` / `RESIZE_API_KEY` 配置。
 - `X-Resize-Fallback: unsupported`（1 天）或 `X-Resize-Skipped: unsupported-input`：输入超出后端能力（如 >8MP 的 WebP、gif/svg/avif）。这类不是故障，重试无意义，见上文「输入格式支持矩阵」。
+- `X-Resize-Skipped: unconfigured` + `X-Cache: SKIP`（60s）：当前环境未配置可用的缩放后端（未设置 `RESIZE_PHP_URL` 或未绑定 `IMAGE_RESIZE_WORKER`），网关已直接返回原图且不写 R2；配置好缩放后端后即可恢复实时缩放。
 
 **Q: 上传图片后 EXIF 信息丢失了？**  
 A: 这是网关的安全特性。所有上传的 JPEG 和 PNG 图片都会自动经过纯 JS 模块 [`stripMetadata`](src/utils/imageProcessor.ts) 进行隐私脱敏，剥离 GPS 和设备参数。

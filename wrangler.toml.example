@@ -29,17 +29,41 @@ CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "false"
 RATE_LIMIT_PER_MIN = "120"
 
-# 管理认证
+# 管理认证（Cloudflare Access JWT + D1 Bearer Token + HMAC admin_session Cookie）
+# ADMIN_EMAILS 为逗号分隔的管理员邮箱白名单；通过 Cloudflare Access 登录 /admin 时，
+# 需同时配置 CF_ACCESS_TEAM_DOMAIN 与 CF_ACCESS_AUD（可放在此处或通过 wrangler secret put 注入）。
 ADMIN_EMAILS = "admin@example.com"
+# CF_ACCESS_TEAM_DOMAIN = "your-team.cloudflareaccess.com"
+# CF_ACCESS_AUD = "YOUR_CF_ACCESS_AUD_TAG"
 
+# 可选：图片缩放后端（未配置时带缩放参数的请求会直接返回原图并附带 X-Resize-Skipped: unconfigured）
+# RESIZE_PHP_URL = "https://resize.your-custom-domain.com/resize"
+# RESIZE_API_KEY = "YOUR_RESIZE_API_KEY"
+
+# 可选：KV 命名空间（仅用于 IP 限流封禁、告警节流与 GitHub 配额辅助，不存储业务元数据）
 [[kv_namespaces]]
 binding = "REPO_REGISTRY"
 id = "YOUR_KV_NAMESPACE_ID"
 
+# 主数据库（D1，用于存储仓库、提供者、路径映射、API Token 与审计日志）
 [[d1_databases]]
 binding = "DB"
 database_name = "YOUR_DATABASE_NAME"
 database_id = "YOUR_DATABASE_ID"
+
+# 可选：R2 存储桶（用于 L2 缩放变体缓存）
+[[r2_buckets]]
+binding = "CACHE_BUCKET"
+bucket_name = "your-r2-bucket-name"
+
+# 可选：独立图片缩放 Worker Service Binding（处理 WebP 及未配置 RESIZE_PHP_URL 时的 JPEG/PNG）
+# services = [
+#   { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
+# ]
+
+# 定时任务：对应 src/index.ts 的 scheduled 处理器（容量同步与迁移任务恢复）
+[triggers]
+crons = ["0 */6 * * *"]
 
 [env.production]
 name = "img-proxy"
@@ -53,8 +77,11 @@ d1_databases = [
   { binding = "DB", database_name = "YOUR_PRODUCTION_DB_NAME", database_id = "YOUR_PRODUCTION_DB_ID" }
 ]
 r2_buckets = [
-  { binding = "CACHE_BUCKET", bucket_name = "YOUR_PRODUCTION_R2_BUCKET" }
+  { binding = "CACHE_BUCKET", bucket_name = "your-production-r2-bucket" }
 ]
+# services = [
+#   { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
+# ]
 
 [env.production.vars]
 ENVIRONMENT = "production"
@@ -65,15 +92,32 @@ APP_TITLE = "My Edge Image Gateway"
 APP_DESCRIPTION = "Ready to serve images from private storage."
 EMERGENCY_LOCKDOWN = "false"
 ADMIN_EMAILS = "admin@example.com"
+# CF_ACCESS_TEAM_DOMAIN = "your-team.cloudflareaccess.com"
+# CF_ACCESS_AUD = "YOUR_CF_ACCESS_AUD_TAG"
 ALLOWED_REFERERS = "your-custom-domain.com"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "true"
 RATE_LIMIT_PER_MIN = "120"
+# RESIZE_PHP_URL = "https://resize.your-custom-domain.com/resize"
+# RESIZE_API_KEY = "YOUR_RESIZE_API_KEY"
 
-# 可选：管理认证与 API 设置 (通过 wrangler secret put 设置)
-# CF_ZONE_ID
-# CF_API_TOKEN
-# GITHUB_TOKEN
-# ADMIN_PASSWORD
-# TELEGRAM_BOT_TOKEN
-# TELEGRAM_CHAT_ID
+# ==============================================================================
+# Secrets 配置说明（通过 `pnpm exec wrangler secret put <NAME>` 注入，切勿明文提交）
+# ==============================================================================
+# 必填 Secrets（/healthz 自检要求）：
+#   GITHUB_TOKEN           # GitHub Personal Access Token（需 repo 权限）
+#   SIGN_SECRET            # HMAC 签名密钥（至少 16 个字符，用于分享链接签名与 admin_session Cookie）
+#
+# 可选 Secrets：
+#   CF_ACCESS_TEAM_DOMAIN  # Cloudflare Access Team Domain（如 your-team.cloudflareaccess.com）
+#   CF_ACCESS_AUD          # Cloudflare Access Application Audience (AUD) Tag
+#   RESIZE_API_KEY         # 图片缩放后端鉴权密钥（需与缩放服务保持一致）
+#   CF_ZONE_ID             # Cloudflare Zone ID（与 CF_API_TOKEN 成对配置，用于边缘缓存清理）
+#   CF_API_TOKEN           # Cloudflare API Token（与 CF_ZONE_ID 成对配置）
+#   TELEGRAM_BOT_TOKEN     # Telegram 告警机器人 Token（与 TELEGRAM_CHAT_ID 成对配置）
+#   TELEGRAM_CHAT_ID       # Telegram 告警目标 Chat ID（与 TELEGRAM_BOT_TOKEN 成对配置）
+#
+# 说明：管理后台支持三种认证方式（均不依赖密码登录）：
+#   1. D1 Bearer API Token（Authorization: Bearer <token>，通过 DB 绑定校验）
+#   2. Cloudflare Access 严格 JWT 校验（需配置 ADMIN_EMAILS + CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD）
+#   3. HMAC 签名的 admin_session Cookie（通过 Cloudflare Access 登录后由 SIGN_SECRET 自动签发）
