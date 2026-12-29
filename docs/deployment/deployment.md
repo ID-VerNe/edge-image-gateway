@@ -149,7 +149,7 @@ curl -I https://{你的域名}/
 
 ## 存储提供商与高级配置
 
-当前仅支持 GitHub 作为存储后端，配置方式见上文「GitHub 仓库配置」。系统通过 [`ProviderRegistry`](../../src/providers/registry.ts) 统一调度读取与写入。
+当前仅支持 GitHub 作为存储后端，配置方式见上文「GitHub 仓库配置」。系统通过 [`repoRouter`](../../src/services/repoRouter.ts) 统一调度读取与写入。
 
 ---
 

@@ -16,7 +16,7 @@ Edge Image Gateway 是一个基于 **Cloudflare Workers + Hono** 构建的高性
 
 | 概念 | 说明 |
 |------|------|
-| **可插拔存储 (Storage Providers)** | 由 [`ProviderRegistry`](../../src/providers/registry.ts) 统一调度，当前以 [`GitHubProvider`](../../src/providers/github/GitHubProvider.ts) 作为唯一后端（私有/公开 GitHub 仓库），具备 30s 内存缓存与自动故障切换 |
+| **多仓库存储路由 (Repo Router)** | 由 [`repoRouter`](../../src/services/repoRouter.ts) 统一调度，通过 [`GitHubService`](../../src/services/github.ts) 访问私有/公开 GitHub 仓库，具备 30s 内存缓存与自动容量切换 |
 | **D1 唯一权威数据库** | Cloudflare D1 (SQLite) 是系统的唯一主数据源，存储所有存储源配置、路径映射、API Token、系统配置及审计日志。**KV 不再承担任何元数据持久化职责** |
 | **独立双引擎缩放与弹性降级** | 通过 Service Binding 接入独立缩放 Worker（[`IMAGE_RESIZE_WORKER`](../../src/routes/image.ts)）处理常规图片，针对超大原始图支持通过 `RESIZE_PHP_URL` 进行流式代理处理。缩放异常时自动回退为原图输出（`X-Resize-Fallback: auth\|backend\|network`，60s 短缓存）并触发节流告警（[`alertThrottled`](../../src/utils/notifications.ts)） |
 | **纯 JS 零依赖隐私脱敏** | 上传图片时由边缘纯 JS 算法（[`stripMetadata`](../../src/utils/imageProcessor.ts)）毫秒级过滤 JPEG `APP1`~`APP15` (EXIF/GPS) 及 PNG 辅助文本 Chunks |

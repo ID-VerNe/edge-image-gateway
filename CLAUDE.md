@@ -6,11 +6,8 @@
 
 ## Architecture
 
-- **Pluggable Storage Providers**: Managed by [`ProviderRegistry`](src/providers/registry.ts) (30s in-memory cache TTL per isolate).
-  - [`GitHubProvider`](src/providers/github/GitHubProvider.ts): Private/public GitHub repository storage via REST API.
-  - `GoogleDriveProvider`: Google Drive storage with OAuth2 refresh tokens.
-  - `MemoryProvider`: Fast in-memory storage for testing and temporary storage.
-  - Extensible for S3 / R2 backends.
+- **Multi-Repo Storage Routing**: Managed by [`repoRouter`](src/services/repoRouter.ts) (30s in-memory cache TTL per isolate).
+  - [`GitHubService`](src/services/github.ts): Private/public GitHub repository storage via REST API.
 - **Image Resizing & Processing**:
   - `IMAGE_RESIZE_WORKER` (Service Binding to `img-resize-worker`): Pure-JS/Photon resizing for standard images.
   - `RESIZE_PHP_URL`: External PHP backend proxy with `duplex: 'half'` streaming for large images (20–50MB) to bypass Workers 10ms CPU and 128MB RAM limits.
@@ -48,10 +45,10 @@
 - All metadata, paths, providers, tokens, and audit logs MUST be persisted in Cloudflare D1 via [`dbService`](src/services/database.ts).
 - KV is NOT a data mirror and is strictly limited to ephemeral rate limits and alert timestamps.
 
-### 2. Provider-Agnostic File Operations
-- All read and write operations must go through [`ProviderRegistry`](src/providers/registry.ts).
-- Resolving files for reading uses `registry.resolveForRead(path)` or `dbService.getPathProvider(path)`.
-- Resolving files for writing uses `registry.resolveForWrite(requiredBytes)`.
+### 2. Repository Routing & File Operations
+- All read and write operations resolve target repositories through [`repoRouter`](src/services/repoRouter.ts) and interact with GitHub via [`GitHubService`](src/services/github.ts).
+- Resolving files for reading uses `resolveForRead(path, env)`.
+- Resolving files for writing uses `resolveForWrite(env, requiredBytes)`.
 
 ### 3. Graceful Fallback for Image Processing
 - If resizing fails (auth, backend, network), never 500 or drop connection.

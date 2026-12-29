@@ -23,7 +23,7 @@
 | 痛点 | 传统方案 | Edge Image Gateway |
 |------|----------|-------------------|
 | **存储成本** | 云对象存储按月付费，外网流量费用高昂 | 支持多 GitHub 私有仓库作为后端存储，低成本甚至零额外存储开销 |
-| **存储扩展** | 厂商锁定，多存储迁移困难 | 可插拔架构（[`ProviderRegistry`](src/providers/registry.ts)），统一读写接口与跨存储热迁移 |
+| **存储扩展** | 厂商锁定，多存储迁移困难 | 多仓库路由架构（[`repoRouter`](src/services/repoRouter.ts)），统一读写接口与跨仓库热迁移 |
 | **图片处理** | 依赖高昂的云厂商付费处理服务，或受限于 Workers 10ms CPU 限制 | 独立 [`IMAGE_RESIZE_WORKER`](src/routes/image.ts) Service Binding + `RESIZE_PHP_URL` PHP 流式代理，配合原图降级与节流告警 |
 | **隐私脱敏** | 原始 EXIF、地理位置信息随图泄露 | 纯 JS 零依赖元数据剥离（[`stripMetadata`](src/utils/imageProcessor.ts)），毫秒级移除 JPEG APPn / PNG 敏感 Chunks |
 | **访问速度** | 单地域服务器，跨区域高延迟 | Cloudflare 全球边缘网络就近响应 + L1 Edge / L2 R2 / L3 Browser 多级缓存联动 |
@@ -55,8 +55,8 @@
 
 | 类别 | 特性 | 说明 |
 |------|------|------|
-| **可插拔存储** | Provider 架构 | 当前支持 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)（`type = "github"`），基于统一 `StorageProvider` 接口便于扩展 |
-| **存储调度** | [`ProviderRegistry`](src/providers/registry.ts) | 统一提供者注册中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
+| **多仓库存储** | GitHub REST 客户端 | 通过 [`GitHubService`](src/services/github.ts) 统一封装私有/公开 GitHub 仓库读写、鉴权与配额监控 |
+| **存储调度** | [`repoRouter`](src/services/repoRouter.ts) | 统一仓库路由中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
 | **权威存储** | D1 唯一主数据库 | 使用 Cloudflare D1 (SQLite) 存储所有仓库、提供者、路径映射、令牌、配置与审计日志，**KV 不再承载业务元数据** |
 | **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。两套后端均不依赖付费 Image Resizing |
 | **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network\|unsupported`，故障类 60s 短缓存防固化），并通过 [`alertThrottled`](src/utils/notifications.ts) 发送 Telegram 节流告警 |
@@ -353,7 +353,7 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 <details>
 <summary><strong>支持哪些存储后端？</strong></summary>
 
-当前仅支持 GitHub 仓库后端（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)，`type = "github"`），支持多仓库注册、容量监控与跨仓库热迁移，由 [`ProviderRegistry`](src/providers/registry.ts) 统一调度。
+当前仅支持 GitHub 仓库后端（[`GitHubService`](src/services/github.ts)），支持多仓库注册、容量监控与跨仓库热迁移，由 [`repoRouter`](src/services/repoRouter.ts) 统一调度。
 </details>
 
 <details>

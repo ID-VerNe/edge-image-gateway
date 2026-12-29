@@ -1,4 +1,3 @@
-import { alertThrottled } from './notifications';
 import { dbService } from '../services/database';
 
 // @lat: [[logger]]
@@ -11,31 +10,6 @@ export const logger = {
   },
   warn: (event: string, data: Record<string, any>) => {
     console.warn(JSON.stringify({ ts: new Date().toISOString(), level: 'warn', event, ...data }));
-  },
-  metrics: (c: any, data: {
-    repoId?: string;
-    cacheStatus: 'HIT' | 'MISS' | 'BYPASS' | 'R2-HIT';
-    statusCode: number;
-    durationMs: number;
-    hasResize: boolean;
-    pathPrefix: string;
-  }) => {
-    const ae = c.env.ANALYTICS_ENGINE;
-    if (ae) {
-      ae.writeDataPoint({
-        blobs: [
-          data.pathPrefix,
-          data.repoId || 'unknown',
-          data.cacheStatus,
-          data.hasResize ? 'true' : 'false'
-        ],
-        doubles: [
-          data.statusCode,
-          data.durationMs
-        ],
-        indexes: [data.repoId || 'unknown']
-      });
-    }
   },
   captureError: (c: any, err: any, context: Record<string, any> = {}) => {
     const dsn = c.env.SENTRY_DSN;
@@ -69,7 +43,6 @@ export const logger = {
   recordAudit: async (c: any, action: string, data: Record<string, any>) => {
     const user = c.get('user') || { email: 'system' };
     const ip = c.req.header('CF-Connecting-IP') || 'unknown';
-    const timestamp = Date.now();
 
     // Phase 3: D1 primary for audit logs
     if (c.env.DB) {

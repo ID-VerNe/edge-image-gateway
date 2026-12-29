@@ -6,7 +6,6 @@ import adminApp from '../../src/routes/admin';
 import { generateHMAC } from '../../src/utils/hmac';
 import { UTILS } from '../../src/routes/admin/scripts/utils';
 import { NAVIGATION } from '../../src/routes/admin/scripts/navigation';
-import { PROVIDER_ACTIONS } from '../../src/routes/admin/scripts/actions/providerActions';
 import { TOKEN_ACTIONS } from '../../src/routes/admin/scripts/actions/tokenActions';
 import { FILE_ACTIONS } from '../../src/routes/admin/scripts/actions/fileActions';
 
@@ -116,7 +115,6 @@ describe('Admin API Error Contract & Client Recovery', () => {
       expect(NAVIGATION).toContain("await apiFetch('/admin/api/repos')");
       expect(NAVIGATION).toContain("await apiFetch('/admin/api/files?prefix='");
       expect(NAVIGATION).toContain("await apiFetch('/admin/api/audit')");
-      expect(PROVIDER_ACTIONS).toContain("await apiFetch('/admin/api/providers')");
       expect(TOKEN_ACTIONS).toContain("await apiFetch('/admin/api/stats/tokens')");
       expect(FILE_ACTIONS).toContain("await apiFetch('/admin/api/files/mutate'");
       expect(FILE_ACTIONS).toContain("await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move'");

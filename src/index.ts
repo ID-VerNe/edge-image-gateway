@@ -121,7 +121,7 @@ app.get('/*', handleImageRequest);
 // @lat: [[index#Scheduled Tasks]]
 export default {
   fetch: app.fetch,
-  scheduled: async (event: any, env: AppEnvironment['Bindings'], ctx: any) => {
+  scheduled: async (_event: any, env: AppEnvironment['Bindings'], ctx: any) => {
     ctx.waitUntil((async () => {
       try {
         const results = await syncCapacity(env, ctx);

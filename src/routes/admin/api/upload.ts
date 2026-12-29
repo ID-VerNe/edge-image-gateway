@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../types/env';
-import { resolveForWrite, resolveForRead, RepoMeta } from '../../../services/repoRouter';
+import { resolveForWrite, resolveForRead } from '../../../services/repoRouter';
 import { sha256 } from '../../../utils/hash';
 import { stripMetadata } from '../../../utils/imageProcessor';
 import { githubService } from '../../../services/github';
@@ -377,23 +377,15 @@ uploadApi.post('/', async (c) => {
 
     const repo = await resolveForWrite(c.env, file.size);
     const base64Content = Buffer.from(arrayBuffer).toString('base64');
-    
-    const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/');
-    const githubUrl = `https://api.github.com/repos/${repo.meta.owner}/${repo.meta.name}/contents/${encodedPath}`;
-    const githubRes = await fetch(githubUrl, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${repo.token}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'cf-worker-img-proxy',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        message: `Upload ${path} via Admin UI`,
-        content: base64Content,
-        branch: repo.meta.branch
-      })
-    });
+
+    const githubRes = await githubService.putFile(
+      path,
+      repo,
+      base64Content,
+      `Upload ${path} via Admin UI`,
+      c.env,
+      c.executionCtx
+    );
 
     if (!githubRes.ok) {
       const mapped = await mapGitHubUploadError(githubRes);

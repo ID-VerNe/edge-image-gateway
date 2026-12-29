@@ -12,7 +12,6 @@ import { RENDER } from '../../src/routes/admin/scripts/render';
 import { SELECTION } from '../../src/routes/admin/scripts/selection';
 import { FILE_ACTIONS } from '../../src/routes/admin/scripts/actions/fileActions';
 import { REPO_ACTIONS } from '../../src/routes/admin/scripts/actions/repoActions';
-import { PROVIDER_ACTIONS } from '../../src/routes/admin/scripts/actions/providerActions';
 import { SHARE_ACTIONS } from '../../src/routes/admin/scripts/actions/shareActions';
 import { TOKEN_ACTIONS } from '../../src/routes/admin/scripts/actions/tokenActions';
 import { renderIcon, renderIconButton, renderNavButton } from '../../src/routes/admin/uiHelpers';
@@ -68,7 +67,8 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(html).toContain('aria-label="Breadcrumb"');
       expect(html).toContain('<section class="admin-view" id="main-files"');
       expect(html).toContain('<section class="admin-view" id="main-repos"');
-      expect(html).toContain('<section class="admin-view" id="main-providers"');
+      expect(html).not.toContain('id="main-providers"');
+      expect(html).not.toContain('id="nav-providers"');
       expect(html).toContain('<section class="admin-view" id="main-tokens"');
       expect(html).toContain('<section class="admin-view" id="main-audit"');
       expect(html).toContain('<h1');
@@ -162,7 +162,8 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(PARTIALS.modals).toContain('for="newFolderName"');
       expect(PARTIALS.modals).toContain('for="moveTargetPath"');
       expect(PARTIALS.modals).toContain('for="repoId"');
-      expect(PARTIALS.modals).toContain('for="providerGhOwner"');
+      expect(PARTIALS.modals).toContain('for="editRepoStatus"');
+      expect(PARTIALS.modals).toContain('id="editRepoStatus"');
       expect(PARTIALS.modals).toContain('id="btnCopyToken"');
       expect(RENDER).toContain('function renderFileCheckbox(');
       expect(RENDER).toContain("aria-label=\"' + eAttr(label)");
@@ -181,8 +182,6 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
         'addRepoModal',
         'editRepoModal',
         'shareModal',
-        'addProviderModal',
-        'editProviderModal',
       ]) {
         expect(PARTIALS.modals).toMatch(new RegExp(`<dialog[^>]*id="${id}"[^>]*aria-labelledby=`));
       }
@@ -202,7 +201,6 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
         SELECTION,
         FILE_ACTIONS,
         REPO_ACTIONS,
-        PROVIDER_ACTIONS,
         SHARE_ACTIONS,
         TOKEN_ACTIONS,
         SCRIPTS,

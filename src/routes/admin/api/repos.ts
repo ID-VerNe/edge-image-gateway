@@ -15,7 +15,18 @@ repoApi.get('/', async (c) => {
 
 repoApi.post('/route/write', async (c) => {
   const { repo } = await c.req.json() as any;
-  if (!repo) return c.json({ error: 'Repo ID is required' }, 400);
+  if (!repo || typeof repo !== 'string') return c.json({ error: 'Repo ID is required' }, 400);
+
+  if (repo !== 'fallback') {
+    const existingRepos = await listAllRepos(c.env, true);
+    const targetRepo = existingRepos.find(r => r.id === repo);
+    if (!targetRepo) {
+      return c.json({ error: 'Repo not found' }, 404);
+    }
+    if (targetRepo.status !== 'active') {
+      return c.json({ error: 'Only an active repository can be set as the write target' }, 400);
+    }
+  }
 
   // D1-only mode
   if (c.env.DB) {
@@ -47,7 +58,7 @@ repoApi.post('/', async (c) => {
 
   if (!exists) {
     // 2. Try to create the repo if missing
-    const createRes = await githubService.createRepository(owner, name, token);
+    const createRes = await githubService.createRepository(name, token);
 
     if (!createRes.ok) {
       return c.json({ 
@@ -57,7 +68,6 @@ repoApi.post('/', async (c) => {
     }
 
     // 3. Initialize with .keep file to create the branch
-    const initBranch = branch || 'main';
     await githubService.putFile(
       '.keep',
       tempRepo,
@@ -249,14 +259,83 @@ repoApi.post('/:id/migrate', async (c) => {
   return c.json({ success: true, jobId });
 });
 
+const parseMigrationErrors = (raw: unknown): { path: string; reason: string }[] => {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [{ path: 'GENERAL', reason: raw }];
+  } catch {
+    return [{ path: 'GENERAL', reason: raw }];
+  }
+};
+
 repoApi.get('/migrations/:jobId', async (c) => {
   const jobId = c.req.param('jobId');
-  return c.json({ error: 'Migration job not found' }, 404);
+  if (!c.env.DB) {
+    return c.json({ error: 'Migration job not found' }, 404);
+  }
+
+  const task = await dbService.getTask(c.env.DB, jobId);
+  if (!task) {
+    return c.json({ error: 'Migration job not found' }, 404);
+  }
+
+  const cursor = typeof task.sourcePath === 'string' && task.sourcePath.length > 0
+    ? task.sourcePath
+    : null;
+  const errors = parseMigrationErrors(task.error);
+
+  return c.json({
+    jobId: task.id,
+    sourceRepo: task.sourceRepoId || '',
+    targetRepo: task.targetRepoId || '',
+    status: task.status,
+    cursor,
+    errors,
+    errorCount: errors.length,
+    startedAt: task.startTime,
+    updatedAt: task.lastUpdate,
+  });
 });
 
 repoApi.post('/migrations/:jobId/resume', async (c) => {
   const jobId = c.req.param('jobId');
-  return c.json({ error: 'Migration job not found' }, 404);
+  if (!c.env.DB) {
+    return c.json({ error: 'Migration job not found' }, 404);
+  }
+
+  const task = await dbService.getTask(c.env.DB, jobId);
+  if (!task) {
+    return c.json({ error: 'Migration job not found' }, 404);
+  }
+
+  if (task.status !== 'paused') {
+    return c.json({ error: `Migration job is not paused (current status: ${task.status})` }, 400);
+  }
+
+  const savedCursor = typeof task.sourcePath === 'string' && task.sourcePath.length > 0
+    ? task.sourcePath
+    : null;
+  const errors = parseMigrationErrors(task.error);
+
+  const job: RepoMigrationJob = {
+    jobId: task.id,
+    sourceRepo: task.sourceRepoId || '',
+    targetRepo: task.targetRepoId || '',
+    status: 'running',
+    cursor: savedCursor,
+    total: 0,
+    migrated: 0,
+    failed: errors.length,
+    errors,
+    startedAt: task.startTime || Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  await saveJob(job, c.env);
+  c.executionCtx.waitUntil(migrateRepo(job, c.env));
+
+  return c.json({ success: true, jobId: job.jobId, status: job.status, cursor: job.cursor });
 });
 
 export default repoApi;

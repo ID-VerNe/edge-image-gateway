@@ -187,7 +187,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     const ghPath = path.replace(/^\/+/, '');
 
     if (canUseR2Cache) {
-      repo = await resolveForRead(ghPath, c.env, (p) => c.executionCtx.waitUntil(p));
+      repo = await resolveForRead(ghPath, c.env);
       const originResp = await fetchFromGitHub(ghPath, repo, undefined, c.env, c.executionCtx);
 
       if (originResp.status !== 200) {
@@ -302,7 +302,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
         }
       }
     } else {
-      repo = await resolveForRead(ghPath, c.env, (p) => c.executionCtx.waitUntil(p));
+      repo = await resolveForRead(ghPath, c.env);
       finalResponse = await fetchFromGitHub(ghPath, repo, undefined, c.env, c.executionCtx);
     }
 

@@ -143,7 +143,7 @@ describe('purgeFileCache 清理 R2 变体 (issue #9)', () => {
 
     const variantUrls = Array.from({ length: 10 }, (_, i) => `https://img.example.com/images/a.jpg?w=${i + 1}`);
     const db: any = {
-      prepare: (sql: string) => ({
+      prepare: (_sql: string) => ({
         bind: () => ({
           all: async () => ({ results: variantUrls.map(variant_url => ({ variant_url })) }),
           run: async () => {

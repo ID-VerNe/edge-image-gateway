@@ -7,7 +7,7 @@ export const NAVIGATION = `
     const h = String(rawHash || '').replace(/^#/, '');
     if (h.startsWith('view=')) {
       const view = h.slice(5);
-      if (['repos', 'tokens', 'audit', 'providers', 'files'].includes(view)) {
+      if (['repos', 'tokens', 'audit', 'files'].includes(view)) {
         return { view, path: '' };
       }
     }
@@ -49,7 +49,6 @@ export const NAVIGATION = `
     await loadRepos();
     await loadStats();
     await applyRouteFromHash();
-    loadProviders(); // load providers silently in background
   }
 
   async function loadStats() {
@@ -304,14 +303,6 @@ export const NAVIGATION = `
       }
       if (!options.fromHash) syncUrlHash('view=audit');
       loadAuditLogs();
-    } else if (v === 'providers') {
-      const providersNav = document.getElementById('nav-providers');
-      if (providersNav) {
-        providersNav.classList.add('active');
-        providersNav.setAttribute('aria-current', 'page');
-      }
-      if (!options.fromHash) syncUrlHash('view=providers');
-      if (typeof loadProviders === 'function') loadProviders();
     } else if (v === 'files') {
       if (!options.fromHash) syncUrlHash(currentPath ? ('files/' + currentPath) : '');
       renderSidebarTree(allFiles);

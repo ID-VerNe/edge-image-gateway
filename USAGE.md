@@ -32,7 +32,7 @@
 | 功能模块 | 说明 |
 |----------|------|
 | **文件浏览** | 树形目录导航、列表/网格切换、实时搜索、多格式预览、批量选择 |
-| **存储管理** | 管理 [`GitHubProvider`](src/providers/github/GitHubProvider.ts) 存储源（当前仅支持 `github` 类型），监控容量与读写状态 |
+| **存储管理** | 在 Settings 视图中管理 [`GitHubService`](src/services/github.ts) 仓库存储源，监控容量与读写状态 |
 | **跨存储迁移** | 可视化任务触发，支持从旧仓库向新仓库后台异步迁移文件并自动更新 D1 索引 |
 | **API 令牌** | 创建带权限（读/写/删）、路径前缀限制及有效期的 Bearer Token |
 | **审计日志** | 查看所有敏感操作（文件上传、删除、移动、配置变更）的详细记录 |
@@ -417,7 +417,7 @@ async function uploadImage(filePath: string, domain: string, token: string) {
 
 ## 多存储与多仓库调度
 
-网关由 [`ProviderRegistry`](src/providers/registry.ts) 统一管理各存储提供者（当前仅支持 `github` 类型的 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)）：
+网关由 [`repoRouter`](src/services/repoRouter.ts) 统一管理各 GitHub 存储仓库（通过 [`GitHubService`](src/services/github.ts) 访问）：
 - **自动分流**：写入时优先选取当前活跃且容量充裕的 Provider，当达到容量阈值时自动切换写目标。
 - **路径寻址**：D1 维护毫秒级路径索引（`paths` / `path_providers` 表），读取时自动精准定位到所在存储源。
 - **内存加速**：Provider 配置在 Worker Isolate 内存中缓存 30 秒，极大降低数据库查询开销。

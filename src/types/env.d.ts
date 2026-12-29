@@ -1,6 +1,7 @@
 export interface Bindings {
-  // KV Namespace for Repo Registry (DEPRECATED — no longer used, all data is D1-only).
-  // Kept in type for backward compatibility; remove from wrangler.toml bindings.
+  // Ephemeral KV Namespace for cross-isolate rate-limit bans (`ban::{ip}`)
+  // and Telegram alert throttling (`alert_sent::{key}`).
+  // Optional: when unbound, rate limiting and alert throttling fall back to per-isolate memory.
   REPO_REGISTRY?: KVNamespace;
 
   // D1 Database for Structured Data
@@ -47,21 +48,15 @@ export interface Bindings {
   EMERGENCY_LOCKDOWN: string; // "true" or "false"
   ADMIN_EMAILS: string; // comma-separated whitelist
 
-  ANALYTICS_ENGINE?: AnalyticsEngineDataset;
-
   // Secrets
   SIGN_SECRET: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
-  ADMIN_TOTP_SECRET?: string;
   CF_ZONE_ID?: string;
   CF_API_TOKEN?: string;
   SENTRY_DSN?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
-  GOOGLE_DRIVE_CLIENT_ID?: string;
-  GOOGLE_DRIVE_CLIENT_SECRET?: string;
-  GOOGLE_DRIVE_REFRESH_TOKEN?: string;
 }
 
 export type AppEnvironment = {
