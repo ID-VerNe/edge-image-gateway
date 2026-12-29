@@ -24,13 +24,15 @@ const runSqlFile = async (db: D1Database, sql: string) => {
   }
 };
 
-const getQueryPlanDetails = async (db: D1Database, sql: string, params: unknown[] = []): Promise<string> => {
+const getQueryPlanDetails = async (
+  db: D1Database,
+  sql: string,
+  params: unknown[] = [],
+): Promise<string> => {
   const prepared = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
   const bound = params.length > 0 ? prepared.bind(...params) : prepared;
   const { results } = await bound.all();
-  return (results as Array<{ detail?: string }>)
-    .map((row) => row.detail || '')
-    .join('\n');
+  return (results as Array<{ detail?: string }>).map((row) => row.detail || '').join('\n');
 };
 
 describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
@@ -44,7 +46,7 @@ describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
     const plan = await getQueryPlanDetails(
       db,
       'SELECT path, repo_id as repoId FROM paths WHERE hash = ?',
-      ['abc123']
+      ['abc123'],
     );
     expect(plan).toContain('SEARCH');
     expect(plan).toContain('idx_paths_hash');
@@ -52,11 +54,7 @@ describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
   });
 
   it('paths WHERE hash = ? (DELETE) uses idx_paths_hash via SEARCH', async () => {
-    const plan = await getQueryPlanDetails(
-      db,
-      'DELETE FROM paths WHERE hash = ?',
-      ['abc123']
-    );
+    const plan = await getQueryPlanDetails(db, 'DELETE FROM paths WHERE hash = ?', ['abc123']);
     expect(plan).toContain('SEARCH');
     expect(plan).toContain('idx_paths_hash');
     expect(plan).not.toContain('SCAN');
@@ -65,7 +63,7 @@ describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
   it("migration_tasks WHERE status = 'paused' uses idx_migration_tasks_status via SEARCH", async () => {
     const plan = await getQueryPlanDetails(
       db,
-      "SELECT * FROM migration_tasks WHERE status = 'paused'"
+      "SELECT * FROM migration_tasks WHERE status = 'paused'",
     );
     expect(plan).toContain('SEARCH');
     expect(plan).toContain('idx_migration_tasks_status');
@@ -73,11 +71,9 @@ describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
   });
 
   it('path_providers WHERE repo_id = ? (DELETE) uses idx_path_providers_repo_id via SEARCH', async () => {
-    const plan = await getQueryPlanDetails(
-      db,
-      'DELETE FROM path_providers WHERE repo_id = ?',
-      ['repo-1']
-    );
+    const plan = await getQueryPlanDetails(db, 'DELETE FROM path_providers WHERE repo_id = ?', [
+      'repo-1',
+    ]);
     expect(plan).toContain('SEARCH');
     expect(plan).toContain('idx_path_providers_repo_id');
     expect(plan).not.toContain('SCAN');

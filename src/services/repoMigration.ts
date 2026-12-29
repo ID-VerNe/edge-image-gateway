@@ -13,7 +13,7 @@ export interface RepoMigrationJob {
   total: number;
   migrated: number;
   failed: number;
-  errors: { path: string, reason: string }[];
+  errors: { path: string; reason: string }[];
   startedAt: number;
   updatedAt: number;
 }
@@ -31,7 +31,7 @@ export const saveJob = async (job: RepoMigrationJob, env: Bindings) => {
       targetRepoId: job.targetRepo,
       error: job.errors.length > 0 ? JSON.stringify(job.errors) : null,
       startTime: job.startedAt,
-      lastUpdate: job.updatedAt
+      lastUpdate: job.updatedAt,
     };
     await dbService.upsertTask(env.DB, task);
   }
@@ -54,7 +54,8 @@ interface PreparedFile {
 }
 
 const buildSaveJobStatement = (db: D1Database, job: RepoMigrationJob) => {
-  return db.prepare(`
+  return db
+    .prepare(`
     INSERT INTO migration_tasks (id, source_path, target_path, status, file_size, source_repo_id, target_repo_id, error, start_time, last_update)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
@@ -65,24 +66,25 @@ const buildSaveJobStatement = (db: D1Database, job: RepoMigrationJob) => {
       target_repo_id = excluded.target_repo_id,
       error = excluded.error,
       last_update = excluded.last_update
-  `).bind(
-    job.jobId,
-    job.cursor || '',
-    '',
-    job.status,
-    null,
-    job.sourceRepo,
-    job.targetRepo,
-    job.errors.length > 0 ? JSON.stringify(job.errors) : null,
-    new Date(job.startedAt).toISOString(),
-    new Date(job.updatedAt).toISOString()
-  );
+  `)
+    .bind(
+      job.jobId,
+      job.cursor || '',
+      '',
+      job.status,
+      null,
+      job.sourceRepo,
+      job.targetRepo,
+      job.errors.length > 0 ? JSON.stringify(job.errors) : null,
+      new Date(job.startedAt).toISOString(),
+      new Date(job.updatedAt).toISOString(),
+    );
 };
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
-  worker: (item: T) => Promise<R>
+  worker: (item: T) => Promise<R>,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   if (items.length === 0) return results;
@@ -108,7 +110,10 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
 
   if (!sourceRepoObj || !targetRepoObj) {
     job.status = 'failed';
-    job.errors.push({ path: 'INIT', reason: 'Source or target repository not found' });
+    job.errors.push({
+      path: 'INIT',
+      reason: 'Source or target repository not found',
+    });
     await saveJob(job, env);
     return;
   }
@@ -136,7 +141,11 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
 
     const files: MigrationFileEntry[] = treeData.tree
       .filter((item: any) => item.type === 'blob')
-      .map((item: any) => ({ path: item.path, sha: item.sha, size: item.size || 0 }))
+      .map((item: any) => ({
+        path: item.path,
+        sha: item.sha,
+        size: item.size || 0,
+      }))
       .sort((a: MigrationFileEntry, b: MigrationFileEntry) => a.path.localeCompare(b.path));
 
     job.total = files.length;
@@ -169,12 +178,17 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
             if (!sourceData || Array.isArray(sourceData)) {
               throw new Error('Source file not found or is dir');
             }
-            const content = await githubService.getFileContentBase64(file.path, sourceRepoObj, sourceData, env);
+            const content = await githubService.getFileContentBase64(
+              file.path,
+              sourceRepoObj,
+              sourceData,
+              env,
+            );
             return { file, existsInTarget: false, content };
           } catch (error) {
             return { file, existsInTarget: false, error };
           }
-        }
+        },
       );
 
       // 2. Pace putFile writes sequentially to avoid GitHub branch conflicts
@@ -195,7 +209,7 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
               targetRepoObj,
               item.content!,
               `Migrate ${item.file.path} from ${job.sourceRepo}`,
-              env
+              env,
             );
 
             if (!putRes.ok) {
@@ -229,15 +243,17 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
           const totalBytes = copiedFiles.reduce((sum, f) => sum + f.size, 0);
           const batch = [
             ...copiedFiles.map((f) =>
-              env.DB!.prepare(
-                `INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`
-              ).bind(f.path, job.targetRepo, f.size)
+              env
+                .DB!.prepare(
+                  `INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`,
+                )
+                .bind(f.path, job.targetRepo, f.size),
             ),
             env.DB.prepare(
-              `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + ? WHERE id = ?`
+              `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + ? WHERE id = ?`,
             ).bind(totalBytes, copiedFiles.length, job.targetRepo),
             env.DB.prepare(
-              `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`
+              `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`,
             ).bind(totalBytes, copiedFiles.length, job.sourceRepo),
             buildSaveJobStatement(env.DB, job),
           ];
@@ -251,7 +267,7 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
             sourceRepoObj,
             f.sha,
             `Delete source after migration ${job.jobId}`,
-            env
+            env,
           );
 
           if (delRes.status === 403 && delRes.headers.get('X-RateLimit-Remaining') === '0') {
@@ -260,7 +276,11 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
           }
 
           if (!delRes.ok && delRes.status !== 404) {
-            logger.error('source_deletion_failed', { path: f.path, jobId: job.jobId, status: delRes.status });
+            logger.error('source_deletion_failed', {
+              path: f.path,
+              jobId: job.jobId,
+              status: delRes.status,
+            });
             // We don't throw here because the file is already safely in target and indexed.
             // Leaving a ghost file in source is better than failing the whole migration.
           }
@@ -280,9 +300,12 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
     await saveJob(job, env);
 
     if (job.failed === 0 && env.DB) {
-      await env.DB.prepare(`UPDATE repos SET status = 'archived', used_bytes = 0, file_count = 0 WHERE id = ?`).bind(job.sourceRepo).run();
+      await env.DB.prepare(
+        `UPDATE repos SET status = 'archived', used_bytes = 0, file_count = 0 WHERE id = ?`,
+      )
+        .bind(job.sourceRepo)
+        .run();
     }
-
   } catch (e: any) {
     job.status = 'failed';
     job.errors.push({ path: 'GENERAL', reason: String(e) });

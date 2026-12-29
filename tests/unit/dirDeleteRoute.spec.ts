@@ -6,7 +6,11 @@ import type { AppEnvironment } from '../../src/types/env';
 
 // vi.mock 会被提前到 import 之前，工厂里只能引用 hoisted 的替身
 const m = vi.hoisted(() => ({
-  purgeDirectoryCache: vi.fn(async () => ({ r2Deleted: 0, edgeDeleted: 0, edgeSkipped: 0 })),
+  purgeDirectoryCache: vi.fn(async () => ({
+    r2Deleted: 0,
+    edgeDeleted: 0,
+    edgeSkipped: 0,
+  })),
   purgeFileCache: vi.fn(async () => undefined),
   getTree: vi.fn(),
   deleteFile: vi.fn(),
@@ -82,9 +86,7 @@ describe('目录删除的缓存清理接线 (issue #17)', () => {
         { type: 'blob', path: 'a/b/y.jpg', sha: 's2', size: 20 },
       ],
     });
-    m.deleteFile
-      .mockResolvedValueOnce({ ok: true })
-      .mockResolvedValueOnce({ ok: false });
+    m.deleteFile.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false });
 
     const res = await deleteRequest('http://localhost/admin/api/files/a/b?type=dir&confirm=true');
 

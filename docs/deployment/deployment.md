@@ -132,7 +132,14 @@ pnpm exec wrangler deploy --env production
 
 部署成功后，控制台将输出绑定的 Worker 访问 URL 或自定义域名。
 
-### 6. 验证部署
+### 6. 验证部署与 GitHub Actions 自动化发布
+
+推送至 `master` 分支并配置完仓库 Secrets 后，[`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml) 会自动执行生产部署：
+
+1. **GitHub `production` 环境门禁**：`deploy` 任务绑定了 `production` 环境（关联线上地址 `https://img.yuuverne.site`），可在 GitHub 仓库的 **Settings → Environments → production** 中配置审批人（Required reviewers）或等待计时器，并保留完整的部署历史记录。
+2. **自动化 `/healthz` 探针**：在 `wrangler deploy --env production` 完成后，CI 会对 `https://img.yuuverne.site/healthz` 执行带有限次重试与退避的 HTTP GET 探测，严格要求返回 **HTTP 200 且 JSON 响应体中 `ok === true`**。若返回 `ok: false`（如缺失绑定或密钥导致 `status: "config_error"`）、非 200 状态码或超时，部署任务会输出不含敏感值的 `status` 与 `issues` 诊断信息并置为失败。
+
+手动验证时也可执行：
 
 ```bash
 # 1. 健康检查与配置自检

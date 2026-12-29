@@ -42,7 +42,11 @@ function makePngHeader(width: number, height: number): Uint8Array {
 function makeJpegHeader(
   width: number,
   height: number,
-  options?: { sofMarker?: number; prefixSegments?: Uint8Array[]; fillBytes?: number },
+  options?: {
+    sofMarker?: number;
+    prefixSegments?: Uint8Array[];
+    fillBytes?: number;
+  },
 ): Uint8Array {
   const sofMarker = options?.sofMarker ?? 0xc0; // SOF0 baseline
   const prefix = options?.prefixSegments ?? [];
@@ -107,8 +111,14 @@ describe('timingSafeEqual', () => {
 
 describe('readPngDimensions', () => {
   it('parses valid PNG IHDR dimensions', () => {
-    expect(readPngDimensions(makePngHeader(1920, 1080))).toEqual({ width: 1920, height: 1080 });
-    expect(readPngDimensions(makePngHeader(9000, 5000))).toEqual({ width: 9000, height: 5000 });
+    expect(readPngDimensions(makePngHeader(1920, 1080))).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+    expect(readPngDimensions(makePngHeader(9000, 5000))).toEqual({
+      width: 9000,
+      height: 5000,
+    });
   });
 
   it('returns null for truncated, invalid signature, wrong chunk, or zero dimensions', () => {
@@ -130,7 +140,10 @@ describe('readPngDimensions', () => {
 
 describe('readJpegDimensions', () => {
   it('parses baseline (SOF0) JPEG dimensions', () => {
-    expect(readJpegDimensions(makeJpegHeader(4000, 3000))).toEqual({ width: 4000, height: 3000 });
+    expect(readJpegDimensions(makeJpegHeader(4000, 3000))).toEqual({
+      width: 4000,
+      height: 3000,
+    });
   });
 
   it('parses progressive (SOF2) JPEG dimensions', () => {
@@ -156,16 +169,39 @@ describe('readJpegDimensions', () => {
   it('returns null on SOS before SOF, truncated segments, or invalid data', () => {
     // SOS before SOF
     const sosBeforeSof = new Uint8Array([
-      0xff, 0xd8, // SOI
-      0xff, 0xda, // SOS
-      0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x11, 0x00,
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xda, // SOS
+      0x00,
+      0x08,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0xff,
+      0xc0,
+      0x00,
+      0x0b,
+      0x08,
+      0x01,
+      0x00,
+      0x01,
+      0x00,
+      0x01,
+      0x01,
+      0x11,
+      0x00,
     ]);
     expect(readJpegDimensions(sosBeforeSof)).toBeNull();
 
     // Truncated header
     expect(readJpegDimensions(new Uint8Array([0xff, 0xd8, 0xff]))).toBeNull();
-    expect(readJpegDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08]))).toBeNull();
+    expect(
+      readJpegDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08])),
+    ).toBeNull();
 
     // Non-JPEG
     expect(readJpegDimensions(new Uint8Array([0x00, 0x01, 0x02, 0x03]))).toBeNull();

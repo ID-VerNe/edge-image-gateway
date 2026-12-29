@@ -38,12 +38,20 @@ export function makeMockD1(initialState?: {
           }
           if (sql.includes('FROM auth_tokens WHERE token =')) {
             const t = boundParams[0];
-            const tok = tokens.find(x => x.token === t);
-            return tok ? { ...tok, permissions: typeof tok.permissions === 'string' ? tok.permissions : JSON.stringify(tok.permissions) } : null;
+            const tok = tokens.find((x) => x.token === t);
+            return tok
+              ? {
+                  ...tok,
+                  permissions:
+                    typeof tok.permissions === 'string'
+                      ? tok.permissions
+                      : JSON.stringify(tok.permissions),
+                }
+              : null;
           }
           if (sql.includes('COUNT(*) as count FROM path_providers')) {
             const providerId = boundParams[0];
-            const count = Object.values(paths).filter(pid => pid === providerId).length;
+            const count = Object.values(paths).filter((pid) => pid === providerId).length;
             return { count };
           }
           return null;
@@ -52,7 +60,7 @@ export function makeMockD1(initialState?: {
           if (sql.includes('FROM repos')) {
             return {
               success: true,
-              results: repos.map(r => ({
+              results: repos.map((r) => ({
                 id: r.id,
                 owner: r.owner,
                 name: r.name,
@@ -62,19 +70,25 @@ export function makeMockD1(initialState?: {
                 used_bytes: r.sizeBytes || r.used_bytes || 0,
                 file_count: r.fileCount || r.file_count || 0,
                 capacity_limit_bytes: r.capacityLimitBytes || r.capacity_limit_bytes || 5e9,
-                token_secret_name: r.tokenSecretName || r.token_secret_name || 'GITHUB_TOKEN'
-              }))
+                token_secret_name: r.tokenSecretName || r.token_secret_name || 'GITHUB_TOKEN',
+              })),
             };
           }
           if (sql.includes('FROM system_config WHERE key =')) {
             const k = boundParams[0];
             const val = configs[k];
-            return { success: true, results: val !== undefined ? [{ value: val }] : [] };
+            return {
+              success: true,
+              results: val !== undefined ? [{ value: val }] : [],
+            };
           }
           if (sql.includes('FROM paths WHERE path =')) {
             const p = boundParams[0];
             const repo_id = paths[p];
-            return { success: true, results: repo_id !== undefined ? [{ repo_id }] : [] };
+            return {
+              success: true,
+              results: repo_id !== undefined ? [{ repo_id }] : [],
+            };
           }
           if (sql.includes('FROM providers')) {
             return { success: true, results: providers };
@@ -89,7 +103,7 @@ export function makeMockD1(initialState?: {
             configs[boundParams[0]] = boundParams[1];
           }
           return { success: true };
-        }
+        },
       };
       return stmt;
     },
@@ -103,7 +117,7 @@ export function makeMockD1(initialState?: {
         }
       }
       return results;
-    }
+    },
   };
 
   return db;

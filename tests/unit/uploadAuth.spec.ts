@@ -9,16 +9,71 @@ import { stripMetadata } from '../../src/utils/imageProcessor';
 // Minimal valid 1x1 PNG buffers with distinct payloads (so distinct SHA-256 hashes)
 const makePngBytes = (tagByte: number): Uint8Array =>
   new Uint8Array([
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // PNG signature
-    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, // IHDR
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a, // PNG signature
+    0x00,
+    0x00,
+    0x00,
+    0x0d,
+    0x49,
+    0x48,
+    0x44,
+    0x52, // IHDR
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x08,
+    0x02,
+    0x00,
+    0x00,
+    0x00,
+    0x90,
+    0x77,
+    0x53,
     0xde,
-    0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, // IDAT
-    0x08, 0xd7, 0x63, 0xf8, tagByte, 0x00, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0d,
-    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, // IEND
-    0xae, 0x42, 0x60, 0x82,
+    0x00,
+    0x00,
+    0x00,
+    0x0c,
+    0x49,
+    0x44,
+    0x41,
+    0x54, // IDAT
+    0x08,
+    0xd7,
+    0x63,
+    0xf8,
+    tagByte,
+    0x00,
+    0x00,
+    0x00,
+    0x05,
+    0x00,
+    0x01,
+    0x0d,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x49,
+    0x45,
+    0x4e,
+    0x44, // IEND
+    0xae,
+    0x42,
+    0x60,
+    0x82,
   ]);
 
 interface PathRow {
@@ -66,7 +121,9 @@ const createMockD1 = (initialPaths: PathRow[], initialTokens: TokenRow[]) => {
         },
         all: async () => {
           queries.push(normalizedSql);
-          if (normalizedSql.startsWith('SELECT path, repo_id as repoId FROM paths WHERE hash = ?')) {
+          if (
+            normalizedSql.startsWith('SELECT path, repo_id as repoId FROM paths WHERE hash = ?')
+          ) {
             return {
               results: paths
                 .filter((p) => p.hash === params[0])
@@ -136,10 +193,19 @@ describe('Upload deduplication path prefix isolation', () => {
 
   it('rejects unauthorized targetDir with 403 BEFORE any D1 paths lookup or GitHub HEAD probe', async () => {
     const pngA = makePngBytes(0x11);
-    const hashA = await sha256(await stripMetadata(pngA.buffer.slice(0) as ArrayBuffer, 'image/png'));
+    const hashA = await sha256(
+      await stripMetadata(pngA.buffer.slice(0) as ArrayBuffer, 'image/png'),
+    );
 
     const db = createMockD1(
-      [{ path: 'private/marker.png', repo_id: 'fallback', size_bytes: pngA.length, hash: hashA }],
+      [
+        {
+          path: 'private/marker.png',
+          repo_id: 'fallback',
+          size_bytes: pngA.length,
+          hash: hashA,
+        },
+      ],
       [
         {
           token: 'gt_public_scoped_token',
@@ -150,7 +216,7 @@ describe('Upload deduplication path prefix isolation', () => {
           expires_at: null,
           last_used_at: null,
         },
-      ]
+      ],
     );
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -166,7 +232,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: form,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(res.status).toBe(403);
@@ -177,13 +243,27 @@ describe('Upload deduplication path prefix isolation', () => {
   it('does not disclose private/ path or delete private/ stale row for a public/-scoped token', async () => {
     const pngLive = makePngBytes(0x21);
     const pngStale = makePngBytes(0x22);
-    const hashLive = await sha256(await stripMetadata(pngLive.buffer.slice(0) as ArrayBuffer, 'image/png'));
-    const hashStale = await sha256(await stripMetadata(pngStale.buffer.slice(0) as ArrayBuffer, 'image/png'));
+    const hashLive = await sha256(
+      await stripMetadata(pngLive.buffer.slice(0) as ArrayBuffer, 'image/png'),
+    );
+    const hashStale = await sha256(
+      await stripMetadata(pngStale.buffer.slice(0) as ArrayBuffer, 'image/png'),
+    );
 
     const db = createMockD1(
       [
-        { path: 'private/marker.png', repo_id: 'fallback', size_bytes: pngLive.length, hash: hashLive },
-        { path: 'private/stale-marker.png', repo_id: 'fallback', size_bytes: pngStale.length, hash: hashStale },
+        {
+          path: 'private/marker.png',
+          repo_id: 'fallback',
+          size_bytes: pngLive.length,
+          hash: hashLive,
+        },
+        {
+          path: 'private/stale-marker.png',
+          repo_id: 'fallback',
+          size_bytes: pngStale.length,
+          hash: hashStale,
+        },
       ],
       [
         {
@@ -195,19 +275,22 @@ describe('Upload deduplication path prefix isolation', () => {
           expires_at: null,
           last_used_at: null,
         },
-      ]
+      ],
     );
 
     const headUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
       const method = init?.method || 'GET';
       if (method === 'HEAD') {
         headUrls.push(url);
         return new Response(null, { status: 404 });
       }
       if (method === 'PUT') {
-        return new Response(JSON.stringify({ content: { path: 'uploaded' } }), { status: 201 });
+        return new Response(JSON.stringify({ content: { path: 'uploaded' } }), {
+          status: 201,
+        });
       }
       return new Response(null, { status: 200 });
     });
@@ -225,7 +308,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: formA,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(resA.status).toBe(200);
     const bodyA: any = await resA.json();
@@ -244,7 +327,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: formB,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(resB.status).toBe(200);
     expect(headUrls).toEqual([]);
@@ -257,9 +340,24 @@ describe('Upload deduplication path prefix isolation', () => {
 
     const db = createMockD1(
       [
-        { path: 'private/secret.png', repo_id: 'fallback', size_bytes: png.length, hash },
-        { path: 'public/stale.png', repo_id: 'fallback', size_bytes: png.length, hash },
-        { path: 'public/existing.png', repo_id: 'fallback', size_bytes: png.length, hash },
+        {
+          path: 'private/secret.png',
+          repo_id: 'fallback',
+          size_bytes: png.length,
+          hash,
+        },
+        {
+          path: 'public/stale.png',
+          repo_id: 'fallback',
+          size_bytes: png.length,
+          hash,
+        },
+        {
+          path: 'public/existing.png',
+          repo_id: 'fallback',
+          size_bytes: png.length,
+          hash,
+        },
       ],
       [
         {
@@ -271,7 +369,7 @@ describe('Upload deduplication path prefix isolation', () => {
           expires_at: null,
           last_used_at: null,
         },
-      ]
+      ],
     );
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -296,7 +394,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: form,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(res.status).toBe(200);
@@ -314,7 +412,14 @@ describe('Upload deduplication path prefix isolation', () => {
     const hash = await sha256(await stripMetadata(png.buffer.slice(0) as ArrayBuffer, 'image/png'));
 
     const db = createMockD1(
-      [{ path: 'public/existing.png', repo_id: 'fallback', size_bytes: png.length, hash }],
+      [
+        {
+          path: 'public/existing.png',
+          repo_id: 'fallback',
+          size_bytes: png.length,
+          hash,
+        },
+      ],
       [
         {
           token: 'gt_pub_scoped_token',
@@ -325,11 +430,13 @@ describe('Upload deduplication path prefix isolation', () => {
           expires_at: null,
           last_used_at: null,
         },
-      ]
+      ],
     );
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ content: { path: 'uploaded' } }), { status: 201 })
+      new Response(JSON.stringify({ content: { path: 'uploaded' } }), {
+        status: 201,
+      }),
     );
 
     const app = createApp();
@@ -345,7 +452,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: formBadDir,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(resBadDir.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -361,7 +468,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: formGoodDir,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
     expect(resGoodDir.status).toBe(200);
     const body: any = await resGoodDir.json();
@@ -374,7 +481,14 @@ describe('Upload deduplication path prefix isolation', () => {
     const hash = await sha256(await stripMetadata(png.buffer.slice(0) as ArrayBuffer, 'image/png'));
 
     const db = createMockD1(
-      [{ path: 'archive/original.png', repo_id: 'fallback', size_bytes: png.length, hash }],
+      [
+        {
+          path: 'archive/original.png',
+          repo_id: 'fallback',
+          size_bytes: png.length,
+          hash,
+        },
+      ],
       [
         {
           token: 'gt_unrestricted_token',
@@ -385,7 +499,7 @@ describe('Upload deduplication path prefix isolation', () => {
           expires_at: null,
           last_used_at: null,
         },
-      ]
+      ],
     );
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
@@ -402,7 +516,7 @@ describe('Upload deduplication path prefix isolation', () => {
         body: form,
       }),
       { ...baseEnv, DB: db } as any,
-      { waitUntil: () => {} } as any
+      { waitUntil: () => {} } as any,
     );
 
     expect(res.status).toBe(200);

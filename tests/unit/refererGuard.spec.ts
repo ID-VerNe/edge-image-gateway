@@ -41,53 +41,69 @@ describe('refererGuard', () => {
 
   // ========== 白名单命中 ==========
   it('完全匹配的域名 → 放行', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'https://yuuverne.site/page' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'https://yuuverne.site/page',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });
 
   it('子域名 → 放行', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'https://img.yuuverne.site/page' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'https://img.yuuverne.site/page',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });
 
   it('白名单带端口 + Referer 带同一端口 → 放行', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'http://localhost:5173/' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'http://localhost:5173/',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });
 
   it('Origin 带同一端口（无 Referer）→ 放行', async () => {
-    const c = createMockContext('/marin/a.jpg', { Origin: 'http://localhost:5173' });
+    const c = createMockContext('/marin/a.jpg', {
+      Origin: 'http://localhost:5173',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });
 
   // ========== 端口不匹配 ==========
   it('白名单带端口 + 端口不同 → 拒绝', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'http://localhost:5174/' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'http://localhost:5174/',
+    });
     const result = (await refererGuard(c, next)) as any;
     expect(result.status).toBe(403);
     expect(result.msg).toContain('Invalid Referer');
   });
 
   it('白名单只有裸域名 + 请求带端口 → 放行（hostname 匹配）', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'https://yuuverne.site:8443/' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'https://yuuverne.site:8443/',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });
 
   // ========== 拦截 ==========
   it('不在白名单的域名 → 拒绝', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'https://evil.example.com/x' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'https://evil.example.com/x',
+    });
     const result = (await refererGuard(c, next)) as any;
     expect(result.status).toBe(403);
     expect(next).not.toHaveBeenCalled();
   });
 
   it('后缀伪装（notyuuverne.site）→ 拒绝', async () => {
-    const c = createMockContext('/marin/a.jpg', { Referer: 'https://notyuuverne.site/x' });
+    const c = createMockContext('/marin/a.jpg', {
+      Referer: 'https://notyuuverne.site/x',
+    });
     const result = (await refererGuard(c, next)) as any;
     expect(result.status).toBe(403);
   });
@@ -123,7 +139,7 @@ describe('refererGuard', () => {
       '/marin/a.jpg',
       { Referer: 'https://evil.example.com/page' },
       {},
-      { sig: '1' }
+      { sig: '1' },
     );
     const resBlocked = (await refererGuard(cBlocked, next)) as any;
     expect(resBlocked.status).toBe(403);
@@ -136,7 +152,9 @@ describe('refererGuard', () => {
   });
 
   it('/admin 路径跳过校验', async () => {
-    const c = createMockContext('/admin/api/stats', { Referer: 'https://evil.example.com' });
+    const c = createMockContext('/admin/api/stats', {
+      Referer: 'https://evil.example.com',
+    });
     await refererGuard(c, next);
     expect(next).toHaveBeenCalled();
   });

@@ -9,9 +9,28 @@
     "deploy": "wrangler deploy --env production",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "check:docs": "node scripts/check-docs-links.mjs"
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "check": "biome ci .",
+    "check:eol": "node scripts/check-eol.mjs",
+    "check:docs": "node scripts/check-docs-links.mjs",
+    "check:bundle": "wrangler deploy --env production --config wrangler.ci.toml --dry-run",
+    "prepare": "node -e \"import('node:fs').then(async ({ existsSync }) => { if (!process.env.CI && existsSync('.git')) { const { execFileSync } = await import('node:child_process'); try { execFileSync('lefthook', ['install'], { stdio: 'inherit', shell: true }); } catch { console.warn('Skipping lefthook install (check git core.hooksPath or run pnpm exec lefthook install manually).'); } } })\""
   },
-  "keywords": ["cloudflare-workers", "image-hosting", "image-gateway", "github-storage", "edge-computing", "image-resizing", "picbed", "hono", "typescript", "d1", "r2", "kv"],
+  "keywords": [
+    "cloudflare-workers",
+    "image-hosting",
+    "image-gateway",
+    "github-storage",
+    "edge-computing",
+    "image-resizing",
+    "picbed",
+    "hono",
+    "typescript",
+    "d1",
+    "r2",
+    "kv"
+  ],
   "author": "Edge Image Gateway Contributors",
   "license": "MIT",
   "packageManager": "pnpm@10.27.0",
@@ -20,9 +39,11 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@cloudflare/vitest-pool-workers": "^0.16.10",
     "@cloudflare/workers-types": "^4.20260531.1",
     "@types/node": "^25.9.1",
+    "lefthook": "2.3.3",
     "typescript": "^6.0.3",
     "vitest": "^4.1.7",
     "wrangler": "^4.95.0"
@@ -30,6 +51,7 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild",
+      "lefthook",
       "sharp",
       "workerd"
     ]

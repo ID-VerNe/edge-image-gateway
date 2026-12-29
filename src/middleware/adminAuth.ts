@@ -6,16 +6,22 @@ import { generateHMAC, timingSafeEqual } from '../utils/hmac';
 import { normalizePath } from '../utils/path';
 import { escapeHtml } from '../utils/escape';
 
-export const checkPathPrefix = (tokenInfo: any, ...paths: (string | undefined | null)[]): { ok: boolean; error?: string } => {
+export const checkPathPrefix = (
+  tokenInfo: any,
+  ...paths: (string | undefined | null)[]
+): { ok: boolean; error?: string } => {
   if (!tokenInfo?.pathPrefix) return { ok: true };
-  
+
   const prefix = tokenInfo.pathPrefix.replace(/^\/+|\/+$/g, '');
   for (const p of paths) {
     if (!p) continue;
     const normalized = normalizePath('/' + String(p).replace(/^\/+/, ''));
     if (!normalized) return { ok: false, error: 'Invalid path' };
     if (normalized !== '/' + prefix && !normalized.startsWith('/' + prefix + '/')) {
-      return { ok: false, error: 'Token is restricted to path prefix: ' + tokenInfo.pathPrefix };
+      return {
+        ok: false,
+        error: 'Token is restricted to path prefix: ' + tokenInfo.pathPrefix,
+      };
     }
   }
   return { ok: true };
@@ -42,7 +48,10 @@ export const clearJwksCache = (): void => {
 };
 
 const normalizeTeamDomain = (raw: string): string => {
-  return raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return raw
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
 };
 
 const base64UrlToUint8Array = (input: string): Uint8Array | null => {
@@ -96,7 +105,7 @@ const fetchJwksKeys = async (certsUrl: string): Promise<Map<string, CryptoKey> |
           jwk,
           { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
           false,
-          ['verify']
+          ['verify'],
         );
         keys.set(jwk.kid, key);
       } catch {
@@ -154,7 +163,7 @@ const getVerificationKey = async (certsUrl: string, kid: string): Promise<Crypto
 const verifyCloudflareAccessJwt = async (
   jwt: string,
   rawTeamDomain: string,
-  expectedAud: string
+  expectedAud: string,
 ): Promise<string | null> => {
   const teamDomain = normalizeTeamDomain(rawTeamDomain);
   const aud = expectedAud.trim();
@@ -181,9 +190,7 @@ const verifyCloudflareAccessJwt = async (
   const expectedIssuer = `https://${teamDomain}`;
   if (payload.iss !== expectedIssuer) return null;
 
-  const audMatches = Array.isArray(payload.aud)
-    ? payload.aud.includes(aud)
-    : payload.aud === aud;
+  const audMatches = Array.isArray(payload.aud) ? payload.aud.includes(aud) : payload.aud === aud;
   if (!audMatches) return null;
 
   const now = Math.floor(Date.now() / 1000);
@@ -208,12 +215,7 @@ const verifyCloudflareAccessJwt = async (
 
   try {
     const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
-    const isValid = await crypto.subtle.verify(
-      'RSASSA-PKCS1-v1_5',
-      key,
-      sigBytes,
-      signingInput
-    );
+    const isValid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, signingInput);
     if (!isValid) return null;
   } catch {
     return null;
@@ -225,7 +227,7 @@ const verifyCloudflareAccessJwt = async (
 const verifySessionCookie = async (
   sessionToken: string,
   secret: string,
-  adminEmails: string[]
+  adminEmails: string[],
 ): Promise<string | null> => {
   // Parse from right-to-left (`${email}.${exp}.${sig}`) so dots in emails remain intact
   const lastDotIndex = sessionToken.lastIndexOf('.');
@@ -266,9 +268,7 @@ const renderAdminLockoutHtml = (options: {
   const safeTitle = escapeHtml(options.appTitle || 'Edge Image Gateway');
   const safeRetryPath = escapeHtml(options.retryPath || '/admin');
 
-  const heading = options.notConfigured
-    ? 'Admin Access Not Configured'
-    : 'Admin Sign-In Required';
+  const heading = options.notConfigured ? 'Admin Access Not Configured' : 'Admin Sign-In Required';
 
   const summary = options.notConfigured
     ? 'The admin panel is currently locked because no administrator allowlist is configured for this Worker.'
@@ -283,13 +283,17 @@ const renderAdminLockoutHtml = (options: {
     : [
         'Sign in through Cloudflare Access using an allowlisted administrator email address, then reload this page.',
         ...(!options.hasCfAccessConfig
-          ? ['Verify that both <code>CF_ACCESS_TEAM_DOMAIN</code> and <code>CF_ACCESS_AUD</code> are configured in the Worker environment.']
+          ? [
+              'Verify that both <code>CF_ACCESS_TEAM_DOMAIN</code> and <code>CF_ACCESS_AUD</code> are configured in the Worker environment.',
+            ]
           : []),
         'If your session expired, clear stale site cookies or re-authenticate via Cloudflare Access.',
       ];
 
   if (!options.hasDbBinding) {
-    steps.push('Bind a Cloudflare D1 database as <code>DB</code> if you plan to manage API tokens, repositories, or audit logs.');
+    steps.push(
+      'Bind a Cloudflare D1 database as <code>DB</code> if you plan to manage API tokens, repositories, or audit logs.',
+    );
   }
 
   const stepsHtml = steps.map((step) => `<li>${step}</li>`).join('');
@@ -418,13 +422,18 @@ const renderAdminLockoutHtml = (options: {
 // @lat: [[adminAuth]]
 export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next) => {
   const adminEmailsStr = c.env.ADMIN_EMAILS || '';
-  const adminEmails = adminEmailsStr.split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+  const adminEmails = adminEmailsStr
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
   const secret = c.env.SIGN_SECRET;
 
   const isValidSecret = secret && secret.length >= 16;
   if (!isValidSecret && !secretWarned) {
     secretWarned = true;
-    console.warn('WARNING: SIGN_SECRET is not configured properly or too short (<16 chars) — session cookie auth disabled');
+    console.warn(
+      'WARNING: SIGN_SECRET is not configured properly or too short (<16 chars) — session cookie auth disabled',
+    );
   }
 
   let tokenInfo: any = null;
@@ -462,23 +471,35 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     // Path prefix check - Token with pathPrefix is restricted to file operations only -> HTTP 403
     if (tokenInfo.pathPrefix) {
       const reqPath = c.req.path.replace('/admin/api', '');
-      
+
       const systemEndpoints = ['/repos/', '/providers/', '/audit', '/stats/', '/cache/'];
-      const isSystemRequest = systemEndpoints.some(ep => reqPath.startsWith(ep) || reqPath === ep.replace(/\/$/, ''));
-      
+      const isSystemRequest = systemEndpoints.some(
+        (ep) => reqPath.startsWith(ep) || reqPath === ep.replace(/\/$/, ''),
+      );
+
       if (isSystemRequest) {
-        return c.json({ error: 'Token with path restriction cannot access system endpoints' }, 403);
+        return c.json(
+          {
+            error: 'Token with path restriction cannot access system endpoints',
+          },
+          403,
+        );
       }
     }
 
     // Scope check (POST, PUT, PATCH require 'write') -> HTTP 403
     const method = c.req.method;
     const scopes = tokenInfo.permissions || ['read', 'write', 'delete'];
-    if ((method === 'POST' || method === 'PUT' || method === 'PATCH') && !scopes.includes('write')) {
+    if (
+      (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
+      !scopes.includes('write')
+    ) {
       return c.json({ error: 'Write permission required' }, 403);
     }
-    if (method === 'DELETE' && !scopes.includes('delete')) return c.json({ error: 'Delete permission required' }, 403);
-    if (method === 'GET' && !scopes.includes('read')) return c.json({ error: 'Read permission required' }, 403);
+    if (method === 'DELETE' && !scopes.includes('delete'))
+      return c.json({ error: 'Delete permission required' }, 403);
+    if (method === 'GET' && !scopes.includes('read'))
+      return c.json({ error: 'Read permission required' }, 403);
 
     // Update last used timestamp (D1 only)
     try {
@@ -488,14 +509,15 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     }
 
     c.set('tokenInfo', tokenInfo);
-    c.set('user', { email: `token:${tokenInfo.name || token.substring(0, 8)}` });
+    c.set('user', {
+      email: `token:${tokenInfo.name || token.substring(0, 8)}`,
+    });
     return await next();
   }
 
   // 2. Check Cloudflare Access JWT (Cf-Access-Jwt-Assertion header or CF_Authorization cookie)
   const cfAccessJwt =
-    c.req.header('Cf-Access-Jwt-Assertion')?.trim() ||
-    getCookie(c, 'CF_Authorization')?.trim();
+    c.req.header('Cf-Access-Jwt-Assertion')?.trim() || getCookie(c, 'CF_Authorization')?.trim();
 
   // 3. Check Session Cookie (HMAC-signed format: email.exp.signature)
   const sessionToken = getCookie(c, 'admin_session');
@@ -507,7 +529,7 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
     const verifiedEmail = await verifyCloudflareAccessJwt(
       cfAccessJwt,
       c.env.CF_ACCESS_TEAM_DOMAIN,
-      c.env.CF_ACCESS_AUD
+      c.env.CF_ACCESS_AUD,
     );
 
     if (verifiedEmail && adminEmails.includes(verifiedEmail)) {
@@ -525,7 +547,7 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
           secure: true,
           httpOnly: true,
           sameSite: 'Strict',
-          maxAge: SESSION_TTL_SECONDS
+          maxAge: SESSION_TTL_SECONDS,
         });
       }
     }
@@ -554,7 +576,7 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
           hasDbBinding: !!c.env.DB,
           retryPath: c.req.path || '/admin',
         }),
-        401
+        401,
       );
     }
     return c.json({ error: 'Unauthorized: Admin not configured' }, 401);
@@ -571,7 +593,7 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
           hasDbBinding: !!c.env.DB,
           retryPath: c.req.path || '/admin',
         }),
-        401
+        401,
       );
     }
     return c.json({ error: 'Unauthorized: Access Denied' }, 401);

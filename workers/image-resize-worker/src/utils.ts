@@ -36,14 +36,28 @@ export function detectFormat(bytes: Uint8Array): InputFormat | null {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
-    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
-    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
-  ) return 'png';
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  )
+    return 'png';
   // WebP: "RIFF" .... "WEBP"
   if (
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  ) return 'webp';
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  )
+    return 'webp';
   return null;
 }
 
@@ -55,24 +69,30 @@ export function readPngDimensions(bytes: Uint8Array): { width: number; height: n
   if (bytes.length < 24) return null;
   // 8-byte PNG signature
   if (
-    bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
-    bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
   ) {
     return null;
   }
   // IHDR chunk length (must be 13) and type ('IHDR')
-  const ihdrLen =
-    ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
+  const ihdrLen = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
   if (
     ihdrLen !== 13 ||
-    bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52
+    bytes[12] !== 0x49 ||
+    bytes[13] !== 0x48 ||
+    bytes[14] !== 0x44 ||
+    bytes[15] !== 0x52
   ) {
     return null;
   }
-  const width =
-    ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
-  const height =
-    ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
   if (width === 0 || height === 0) return null;
   return { width, height };
 }
@@ -112,11 +132,7 @@ export function readJpegDimensions(bytes: Uint8Array): { width: number; height: 
 
     // SOF0..SOF15 (0xC0..0xCF), excluding DHT (0xC4), JPG (0xC8), DAC (0xCC)
     const isSof =
-      marker >= 0xc0 &&
-      marker <= 0xcf &&
-      marker !== 0xc4 &&
-      marker !== 0xc8 &&
-      marker !== 0xcc;
+      marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
 
     if (isSof) {
       if (segLen < 7 || offset + 7 > bytes.length) return null;
@@ -165,8 +181,7 @@ export function readWebpDimensions(bytes: Uint8Array): { width: number; height: 
 
   if (fourcc === 'VP8L') {
     if (bytes[20] !== 0x2f) return null;
-    const bits =
-      (bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)) >>> 0;
+    const bits = (bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)) >>> 0;
     return {
       width: (bits & 0x3fff) + 1,
       height: ((bits >>> 14) & 0x3fff) + 1,
@@ -329,7 +344,8 @@ export function computeTarget(
   }
 
   if (w < 1 || h < 1) throw new ResizeValidationError('target dimensions must be >= 1', 422);
-  if (w > MAX_DIM || h > MAX_DIM) throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
+  if (w > MAX_DIM || h > MAX_DIM)
+    throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
   return { w, h, crop };
 }
 

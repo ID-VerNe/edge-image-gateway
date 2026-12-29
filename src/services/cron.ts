@@ -28,9 +28,12 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
       const usage = actualSizeBytes / repo.capacityLimitBytes;
       if (usage > 0.85) {
         const percent = Math.round(usage * 100);
-        await alertThrottled(`cap_${repo.id}`,
-          `⚠️ <b>Capacity Warning</b>\nRepo: <code>${repo.id}</code>\nUsage: <b>${percent}%</b> (${(actualSizeBytes/1024/1024).toFixed(1)}MB / ${(repo.capacityLimitBytes/1024/1024/1024).toFixed(0)}GB)\nAction: Please add a new storage repo or clean up.`,
-          env, 6, ctx
+        await alertThrottled(
+          `cap_${repo.id}`,
+          `⚠️ <b>Capacity Warning</b>\nRepo: <code>${repo.id}</code>\nUsage: <b>${percent}%</b> (${(actualSizeBytes / 1024 / 1024).toFixed(1)}MB / ${(repo.capacityLimitBytes / 1024 / 1024 / 1024).toFixed(0)}GB)\nAction: Please add a new storage repo or clean up.`,
+          env,
+          6,
+          ctx,
         );
       }
 
@@ -43,11 +46,14 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
   // Migration auto-resume moved to D1-based tracking
   if (env.DB) {
     try {
-      const { results: tasks } = await env.DB.prepare(`SELECT * FROM migration_tasks WHERE status = 'paused'`).all();
+      const { results: tasks } = await env.DB.prepare(
+        `SELECT * FROM migration_tasks WHERE status = 'paused'`,
+      ).all();
       for (const task of tasks) {
-        const savedCursor = typeof task.source_path === 'string' && task.source_path.length > 0
-          ? task.source_path
-          : null;
+        const savedCursor =
+          typeof task.source_path === 'string' && task.source_path.length > 0
+            ? task.source_path
+            : null;
         const job: RepoMigrationJob = {
           jobId: task.id as string,
           sourceRepo: task.source_repo_id as string,
@@ -59,7 +65,7 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
           failed: 0,
           errors: [],
           startedAt: task.start_time ? new Date(task.start_time as string).getTime() : Date.now(),
-          updatedAt: Date.now()
+          updatedAt: Date.now(),
         };
         await saveJob(job, env);
         if (ctx && ctx.waitUntil) {

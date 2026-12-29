@@ -54,7 +54,7 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       const res = await app.fetch(
         new Request('https://localhost/admin', { headers: { Cookie: cookie } }),
         env,
-        ctx
+        ctx,
       );
       await waitOnExecutionContext(ctx);
       expect(res.status).toBe(200);
@@ -102,11 +102,18 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(svg).toContain('aria-hidden="true"');
       expect(svg).toContain('focusable="false"');
 
-      const btn = renderIconButton({ ariaLabel: 'Close dialog', icon: 'close' });
+      const btn = renderIconButton({
+        ariaLabel: 'Close dialog',
+        icon: 'close',
+      });
       expect(btn).toContain('type="button"');
       expect(btn).toContain('aria-label="Close dialog"');
 
-      const navBtn = renderNavButton({ icon: 'audit', label: 'Audit Logs', active: true });
+      const navBtn = renderNavButton({
+        icon: 'audit',
+        label: 'Audit Logs',
+        active: true,
+      });
       expect(navBtn).toContain('aria-current="page"');
 
       const allPartials = Object.values(PARTIALS)
@@ -128,33 +135,57 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
 
   describe('Accessible forms & persistent visible labels (WCAG 2.2 SC 1.3.1, 3.3.2)', () => {
     it('emits explicit <label for> and aria-describedby via formHelpers', () => {
-      const tf = renderTextField({ id: 'repoId', label: 'Repository ID', hint: 'Unique ID' });
+      const tf = renderTextField({
+        id: 'repoId',
+        label: 'Repository ID',
+        hint: 'Unique ID',
+      });
       expect(tf).toContain('for="repoId"');
       expect(tf).toContain('id="repoId"');
       expect(tf).toContain('aria-describedby="repoId-hint"');
 
-      const sf = renderSelectField({ id: 'shareExpiry', label: 'Expiration', options: [{ value: '60', label: '1m' }] });
+      const sf = renderSelectField({
+        id: 'shareExpiry',
+        label: 'Expiration',
+        options: [{ value: '60', label: '1m' }],
+      });
       expect(sf).toContain('for="shareExpiry"');
 
-      const ta = renderTextareaField({ id: 'providerSettings', label: 'Settings', hint: 'JSON', hintId: 'providerSettingsHint' });
+      const ta = renderTextareaField({
+        id: 'providerSettings',
+        label: 'Settings',
+        hint: 'JSON',
+        hintId: 'providerSettingsHint',
+      });
       expect(ta).toContain('aria-describedby="providerSettingsHint"');
 
-      const fs = renderFieldsetGroup({ legend: 'Permissions', content: '<div>ok</div>' });
+      const fs = renderFieldsetGroup({
+        legend: 'Permissions',
+        content: '<div>ok</div>',
+      });
       expect(fs).toContain('<fieldset');
       expect(fs).toContain('<legend class="form-legend">Permissions</legend>');
 
       const cf = renderCopyField({ id: 'copy-markdown', label: 'Markdown' });
       expect(cf).toContain('for="copy-markdown"');
 
-      const cap = renderCapacityField({ valueId: 'editRepoCapacity', unitId: 'editRepoCapacityUnit', label: 'Capacity Limit' });
+      const cap = renderCapacityField({
+        valueId: 'editRepoCapacity',
+        unitId: 'editRepoCapacityUnit',
+        label: 'Capacity Limit',
+      });
       expect(cap).toContain('for="editRepoCapacity"');
       expect(cap).toContain('for="editRepoCapacityUnit"');
     });
 
     it('associates all modal inputs/selects/textareas and #file-search with labels and uses fieldsets', () => {
-      expect(PARTIALS.mainFiles).toContain('<label for="file-search" class="sr-only">Search files</label>');
+      expect(PARTIALS.mainFiles).toContain(
+        '<label for="file-search" class="sr-only">Search files</label>',
+      );
       expect(PARTIALS.modals).toContain('<legend class="form-legend">Permissions</legend>');
-      expect(PARTIALS.modals).toContain('<legend class="form-legend">Signed URL (Temporary)</legend>');
+      expect(PARTIALS.modals).toContain(
+        '<legend class="form-legend">Signed URL (Temporary)</legend>',
+      );
       expect(PARTIALS.modals).toContain('for="copy-signed-expiry"');
       expect(PARTIALS.modals).toContain('for="copy-signed"');
       expect(PARTIALS.modals).toContain('for="renameSearch"');
@@ -166,7 +197,7 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(PARTIALS.modals).toContain('id="editRepoStatus"');
       expect(PARTIALS.modals).toContain('id="btnCopyToken"');
       expect(RENDER).toContain('function renderFileCheckbox(');
-      expect(RENDER).toContain("aria-label=\"' + eAttr(label)");
+      expect(RENDER).toContain('aria-label="\' + eAttr(label)');
     });
   });
 
@@ -187,8 +218,12 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       }
       expect(PARTIALS.modals).toContain('id="toast" popover="manual"');
       expect(PARTIALS.modals).toContain('id="global-loader" popover="manual"');
-      expect(PARTIALS.modals).toContain('id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"');
-      expect(PARTIALS.modals).toContain('id="sr-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"');
+      expect(PARTIALS.modals).toContain(
+        'id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"',
+      );
+      expect(PARTIALS.modals).toContain(
+        'id="sr-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"',
+      );
       expect(PARTIALS.modals).toContain('role="progressbar"');
     });
 
@@ -213,7 +248,7 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(SCRIPTS).not.toContain('failure(es)');
       expect(UTILS).toContain('function announceStatus(');
       expect(UTILS).toContain("bar.setAttribute('aria-valuenow'");
-      expect(SELECTION).toContain("Selection cleared");
+      expect(SELECTION).toContain('Selection cleared');
       expect(TOKEN_ACTIONS).toContain('New API token generated');
     });
   });

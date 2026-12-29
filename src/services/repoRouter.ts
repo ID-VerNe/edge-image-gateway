@@ -70,8 +70,12 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
         try {
           const batchResults = await env.DB.batch([
             env.DB.prepare('SELECT * FROM repos'),
-            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind('route::read_rules'),
-            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind('route::current_write'),
+            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind(
+              'route::read_rules',
+            ),
+            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind(
+              'route::current_write',
+            ),
           ]);
 
           const repoRows = (batchResults[0]?.results || []) as any[];
@@ -96,7 +100,9 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
 
       if (gen === cacheGeneration && repos.length > 0) {
         cachedRepos.clear();
-        repos.forEach(repo => cachedRepos.set(repo.id, repo));
+        for (const repo of repos) {
+          cachedRepos.set(repo.id, repo);
+        }
         cachedReadRules = readRules;
         cachedCurrentWrite = currentWrite;
         lastCacheTime = Date.now();
@@ -148,10 +154,7 @@ export const invalidateRepoCache = () => {
 };
 
 // @lat: [[repoRouter#Read Resolution Priority]]
-export const resolveForRead = async (
-  path: string,
-  env: Bindings
-): Promise<ResolvedRepo> => {
+export const resolveForRead = async (path: string, env: Bindings): Promise<ResolvedRepo> => {
   await ensureCache(env);
 
   if (cachedRepos.size === 0) {
@@ -161,7 +164,10 @@ export const resolveForRead = async (
   // Single-repo fast path: skip D1 paths lookup when only one repository exists
   if (cachedRepos.size === 1) {
     const onlyRepo = cachedRepos.values().next().value as RepoMeta;
-    return { meta: onlyRepo, token: getTokenFromEnv(env, onlyRepo.tokenSecretName) };
+    return {
+      meta: onlyRepo,
+      token: getTokenFromEnv(env, onlyRepo.tokenSecretName),
+    };
   }
 
   // 1. Check exact path in D1
@@ -170,7 +176,10 @@ export const resolveForRead = async (
       const repoId = await dbService.getPathRepoId(env.DB, path);
       if (repoId && cachedRepos.has(repoId)) {
         const repo = cachedRepos.get(repoId)!;
-        return { meta: repo, token: getTokenFromEnv(env, repo.tokenSecretName) };
+        return {
+          meta: repo,
+          token: getTokenFromEnv(env, repo.tokenSecretName),
+        };
       }
     } catch (e) {
       console.error('d1_read_failed', { path, error: String(e) });
@@ -211,7 +220,10 @@ export const resolveForRead = async (
 };
 
 // @lat: [[repoRouter#Write Resolution]]
-export const resolveForWrite = async (env: Bindings, requiredBytes: number = 0): Promise<ResolvedRepo> => {
+export const resolveForWrite = async (
+  env: Bindings,
+  requiredBytes: number = 0,
+): Promise<ResolvedRepo> => {
   await ensureCache(env);
 
   if (cachedRepos.size === 0) {
@@ -226,18 +238,28 @@ export const resolveForWrite = async (env: Bindings, requiredBytes: number = 0):
   // If current write repo is active and has space, use it
   if (currentRepo && currentRepo.status === 'active') {
     if (currentRepo.sizeBytes + requiredBytes <= currentRepo.capacityLimitBytes) {
-      return { meta: currentRepo, token: getTokenFromEnv(env, currentRepo.tokenSecretName) };
+      return {
+        meta: currentRepo,
+        token: getTokenFromEnv(env, currentRepo.tokenSecretName),
+      };
     }
 
     // Current is full, try to find another active one with space
     for (const repo of cachedRepos.values()) {
-      if (repo.id !== currentRepo.id && repo.status === 'active' && repo.sizeBytes + requiredBytes <= repo.capacityLimitBytes) {
+      if (
+        repo.id !== currentRepo.id &&
+        repo.status === 'active' &&
+        repo.sizeBytes + requiredBytes <= repo.capacityLimitBytes
+      ) {
         // Automatic switch to new repository with space
         if (env.DB) {
           await dbService.setConfig(env.DB, 'route::current_write', repo.id);
           cachedCurrentWrite = repo.id;
         }
-        return { meta: repo, token: getTokenFromEnv(env, repo.tokenSecretName) };
+        return {
+          meta: repo,
+          token: getTokenFromEnv(env, repo.tokenSecretName),
+        };
       }
     }
   }
@@ -248,16 +270,22 @@ export const resolveForWrite = async (env: Bindings, requiredBytes: number = 0):
       if (repo.status === 'active') {
         // If we found an active one, check its space
         if (repo.sizeBytes + requiredBytes <= repo.capacityLimitBytes) {
-          return { meta: repo, token: getTokenFromEnv(env, repo.tokenSecretName) };
+          return {
+            meta: repo,
+            token: getTokenFromEnv(env, repo.tokenSecretName),
+          };
         }
       }
     }
   }
 
   // Fallback: Only return if it's active. Otherwise use getFallbackRepo.
-  const finalRepo = currentRepo || cachedRepos.values().next().value as RepoMeta;
+  const finalRepo = currentRepo || (cachedRepos.values().next().value as RepoMeta);
   if (finalRepo && finalRepo.status === 'active') {
-    return { meta: finalRepo, token: getTokenFromEnv(env, finalRepo.tokenSecretName) };
+    return {
+      meta: finalRepo,
+      token: getTokenFromEnv(env, finalRepo.tokenSecretName),
+    };
   }
 
   return getFallbackRepo(env);
@@ -292,12 +320,11 @@ export const getCurrentWriteId = async (env: Bindings, force: boolean = false): 
 
 export const getRepoSnapshot = async (
   env: Bindings,
-  force: boolean = false
+  force: boolean = false,
 ): Promise<{ repos: RepoMeta[]; currentWriteId: string }> => {
   await ensureCache(env, force);
-  const repos = cachedRepos.size === 0
-    ? [getFallbackRepo(env).meta]
-    : Array.from(cachedRepos.values());
+  const repos =
+    cachedRepos.size === 0 ? [getFallbackRepo(env).meta] : Array.from(cachedRepos.values());
   return {
     repos,
     currentWriteId: cachedCurrentWrite || 'fallback',

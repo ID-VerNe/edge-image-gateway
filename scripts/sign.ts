@@ -14,8 +14,10 @@ const secret = args[2];
 const exp = Math.floor(Date.now() / 1000) + expiresIn;
 const message = `${path}|${exp}`;
 
-generateHMAC(message, secret).then(sig => {
-  console.log(`\nURL Path: ${path}?sig=${sig}&exp=${exp}`);
-}).catch(err => {
-  console.error('Error generating HMAC:', err);
-});
+generateHMAC(message, secret)
+  .then((sig) => {
+    console.log(`\nURL Path: ${path}?sig=${sig}&exp=${exp}`);
+  })
+  .catch((err) => {
+    console.error('Error generating HMAC:', err);
+  });

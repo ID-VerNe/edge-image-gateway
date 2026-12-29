@@ -59,7 +59,7 @@ export function createFilters(
     total = 0.0;
 
     for (pxl = srcFirst, idx = 0; pxl <= srcLast; pxl++, idx++) {
-      floatVal = filterFunction(((pxl + 0.5) - srcPixel) * scaleClamped);
+      floatVal = filterFunction((pxl + 0.5 - srcPixel) * scaleClamped);
       total += floatVal;
       floatFilter[idx] = floatVal;
     }
@@ -77,7 +77,7 @@ export function createFilters(
     // quirk that should index into the *filter* center, but we preserve upstream
     // behaviour verbatim to keep output identical. Guard against writing into
     // unused tail elements of the hoisted scratch buffer.
-    if ((destSize >> 1) < filterElementSize) {
+    if (destSize >> 1 < filterElementSize) {
       fxpFilter[destSize >> 1] += toFixedPoint(1.0 - filterTotal);
     }
 

@@ -31,7 +31,8 @@ export function convolveHorRgb(
   let r: number, g: number, b: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -76,7 +77,8 @@ export function convolveVertRgb(
   let r: number, g: number, b: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -94,7 +96,9 @@ export function convolveVertRgb(
         srcPtr = (srcPtr + 3) | 0;
       }
 
-      r >>= 7; g >>= 7; b >>= 7;
+      r >>= 7;
+      g >>= 7;
+      b >>= 7;
 
       dest[destOffset + 3] = 0xff;
       dest[destOffset + 2] = clampTo8((b + (1 << 13)) >> 14);
@@ -122,7 +126,8 @@ export function convolveHor(
   let r: number, g: number, b: number, a: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -165,7 +170,8 @@ export function convolveVert(
   let r: number, g: number, b: number, a: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -184,7 +190,10 @@ export function convolveVert(
         srcPtr = (srcPtr + 4) | 0;
       }
 
-      r >>= 7; g >>= 7; b >>= 7; a >>= 7;
+      r >>= 7;
+      g >>= 7;
+      b >>= 7;
+      a >>= 7;
 
       dest[destOffset + 3] = clampTo8((a + (1 << 13)) >> 14);
       dest[destOffset + 2] = clampTo8((b + (1 << 13)) >> 14);
@@ -209,7 +218,8 @@ export function convolveHorWithPre(
   let r: number, g: number, b: number, a: number, alpha: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -257,7 +267,8 @@ export function convolveVertWithPre(
   let r: number, g: number, b: number, a: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0, destOffset = 0;
+  let srcOffset = 0,
+    destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -276,14 +287,17 @@ export function convolveVertWithPre(
         srcPtr = (srcPtr + 4) | 0;
       }
 
-      r >>= 7; g >>= 7; b >>= 7; a >>= 7;
+      r >>= 7;
+      g >>= 7;
+      b >>= 7;
+      a >>= 7;
 
       // Un-premultiply
       a = clampTo8((a + (1 << 13)) >> 14);
       if (a > 0) {
-        r = (r * 255 / a) | 0;
-        g = (g * 255 / a) | 0;
-        b = (b * 255 / a) | 0;
+        r = ((r * 255) / a) | 0;
+        g = ((g * 255) / a) | 0;
+        b = ((b * 255) / a) | 0;
       }
 
       dest[destOffset + 3] = a;

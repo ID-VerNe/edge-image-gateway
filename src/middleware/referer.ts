@@ -49,7 +49,10 @@ export const refererGuard = async (c: Context<AppEnvironment>, next: Next) => {
       return await next();
     }
     // Block automated tools/crawlers with no referer
-    logger.warn('empty_referer_blocked', { path, ip: c.req.header('CF-Connecting-IP') });
+    logger.warn('empty_referer_blocked', {
+      path,
+      ip: c.req.header('CF-Connecting-IP'),
+    });
     return c.text('Forbidden: Invalid Access Pattern', 403);
   }
 

@@ -11,7 +11,8 @@ export const dbService = {
    * Upsert a repository record (Idempotent for dual-write/backfill).
    */
   upsertRepo: async (db: D1Database, repo: RepoMeta) => {
-    return await db.prepare(`
+    return await db
+      .prepare(`
       INSERT INTO repos (id, owner, name, branch, status, capacity_limit_bytes, used_bytes, file_count, token_secret_name)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -23,41 +24,53 @@ export const dbService = {
         used_bytes = excluded.used_bytes,
         file_count = excluded.file_count,
         token_secret_name = excluded.token_secret_name
-    `).bind(
-      repo.id,
-      repo.owner,
-      repo.name,
-      repo.branch,
-      repo.status,
-      repo.capacityLimitBytes,
-      repo.sizeBytes,
-      repo.fileCount,
-      repo.tokenSecretName
-    ).run();
+    `)
+      .bind(
+        repo.id,
+        repo.owner,
+        repo.name,
+        repo.branch,
+        repo.status,
+        repo.capacityLimitBytes,
+        repo.sizeBytes,
+        repo.fileCount,
+        repo.tokenSecretName,
+      )
+      .run();
   },
 
   /**
    * Atomic capacity update and path insertion (Dual-write mutation).
    */
   // @lat: [[database#Atomic File Addition]]
-  recordFileAddition: async (db: D1Database, path: string, repoId: string, sizeBytes: number, hash?: string) => {
+  recordFileAddition: async (
+    db: D1Database,
+    path: string,
+    repoId: string,
+    sizeBytes: number,
+    hash?: string,
+  ) => {
     const batch = [
       // 1. Update repo stats (Relative update to prevent race conditions)
-      db.prepare(`
+      db
+        .prepare(`
         UPDATE repos 
         SET used_bytes = used_bytes + ?, file_count = file_count + 1 
         WHERE id = ?
-      `).bind(sizeBytes, repoId),
-      
+      `)
+        .bind(sizeBytes, repoId),
+
       // 2. Insert path mapping
-      db.prepare(`
+      db
+        .prepare(`
         INSERT INTO paths (path, repo_id, size_bytes, hash)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
           repo_id = excluded.repo_id,
           size_bytes = excluded.size_bytes,
           hash = excluded.hash
-      `).bind(path, repoId, sizeBytes, hash || null)
+      `)
+        .bind(path, repoId, sizeBytes, hash || null),
     ];
     return await db.batch(batch);
   },
@@ -68,12 +81,14 @@ export const dbService = {
   // @lat: [[database#Atomic File Deletion]]
   recordFileDeletion: async (db: D1Database, path: string, repoId: string, sizeBytes: number) => {
     const batch = [
-      db.prepare(`
+      db
+        .prepare(`
         UPDATE repos 
         SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1) 
         WHERE id = ?
-      `).bind(sizeBytes, repoId),
-      db.prepare(`DELETE FROM paths WHERE path = ?`).bind(path)
+      `)
+        .bind(sizeBytes, repoId),
+      db.prepare(`DELETE FROM paths WHERE path = ?`).bind(path),
     ];
     return await db.batch(batch);
   },
@@ -82,36 +97,37 @@ export const dbService = {
    * Record audit log.
    */
   recordAudit: async (db: D1Database, action: string, user: string, ip: string, details: any) => {
-    return await db.prepare(`
+    return await db
+      .prepare(`
       INSERT INTO audit_logs (ts, action, user_email, ip, details)
       VALUES (?, ?, ?, ?, ?)
-    `).bind(
-      new Date().toISOString(),
-      action,
-      user,
-      ip,
-      JSON.stringify(details)
-    ).run();
+    `)
+      .bind(new Date().toISOString(), action, user, ip, JSON.stringify(details))
+      .run();
   },
 
   /**
    * Record system config.
    */
   setConfig: async (db: D1Database, key: string, value: string) => {
-    return await db.prepare(`
+    return await db
+      .prepare(`
       INSERT INTO system_config (key, value, updated_at)
       VALUES (?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(key) DO UPDATE SET
         value = excluded.value,
         updated_at = CURRENT_TIMESTAMP
-    `).bind(key, value).run();
+    `)
+      .bind(key, value)
+      .run();
   },
 
   /**
    * Upsert a migration task.
    */
   upsertTask: async (db: D1Database, task: any) => {
-    return await db.prepare(`
+    return await db
+      .prepare(`
       INSERT INTO migration_tasks (id, source_path, target_path, status, file_size, source_repo_id, target_repo_id, error, start_time, last_update)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -122,25 +138,30 @@ export const dbService = {
         target_repo_id = excluded.target_repo_id,
         error = excluded.error,
         last_update = excluded.last_update
-    `).bind(
-      task.id,
-      task.sourcePath,
-      task.targetPath,
-      task.status,
-      task.fileSize || null,
-      task.sourceRepoId || null,
-      task.targetRepoId || null,
-      task.error || null,
-      new Date(task.startTime).toISOString(),
-      new Date(task.lastUpdate).toISOString()
-    ).run();
+    `)
+      .bind(
+        task.id,
+        task.sourcePath,
+        task.targetPath,
+        task.status,
+        task.fileSize || null,
+        task.sourceRepoId || null,
+        task.targetRepoId || null,
+        task.error || null,
+        new Date(task.startTime).toISOString(),
+        new Date(task.lastUpdate).toISOString(),
+      )
+      .run();
   },
 
   /**
    * Get a migration task by ID.
    */
   getTask: async (db: D1Database, taskId: string) => {
-    const r: any = await db.prepare(`SELECT * FROM migration_tasks WHERE id = ?`).bind(taskId).first();
+    const r: any = await db
+      .prepare(`SELECT * FROM migration_tasks WHERE id = ?`)
+      .bind(taskId)
+      .first();
     if (!r) return null;
     return {
       id: r.id,
@@ -159,8 +180,17 @@ export const dbService = {
   /**
    * Upsert an auth token.
    */
-  upsertToken: async (db: D1Database, token: string, name: string, createdAt: string, permissions: string[] = ['read', 'write', 'delete'], pathPrefix?: string, expiresAt?: string) => {
-    return await db.prepare(`
+  upsertToken: async (
+    db: D1Database,
+    token: string,
+    name: string,
+    createdAt: string,
+    permissions: string[] = ['read', 'write', 'delete'],
+    pathPrefix?: string,
+    expiresAt?: string,
+  ) => {
+    return await db
+      .prepare(`
       INSERT INTO auth_tokens (token, name, permissions, path_prefix, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(token) DO UPDATE SET
@@ -168,14 +198,26 @@ export const dbService = {
         permissions = excluded.permissions,
         path_prefix = excluded.path_prefix,
         expires_at = excluded.expires_at
-    `).bind(token, name, JSON.stringify(permissions), pathPrefix || null, createdAt, expiresAt || null).run();
+    `)
+      .bind(
+        token,
+        name,
+        JSON.stringify(permissions),
+        pathPrefix || null,
+        createdAt,
+        expiresAt || null,
+      )
+      .run();
   },
 
   /**
    * Get an auth token.
    */
   getToken: async (db: D1Database, token: string) => {
-    const res: any = await db.prepare(`SELECT * FROM auth_tokens WHERE token = ?`).bind(token).first();
+    const res: any = await db
+      .prepare(`SELECT * FROM auth_tokens WHERE token = ?`)
+      .bind(token)
+      .first();
     if (!res) return null;
     return {
       token: res.token,
@@ -184,7 +226,7 @@ export const dbService = {
       pathPrefix: res.path_prefix,
       createdAt: res.created_at,
       expiresAt: res.expires_at,
-      lastUsedAt: res.last_used_at
+      lastUsedAt: res.last_used_at,
     };
   },
 
@@ -192,8 +234,10 @@ export const dbService = {
    * Update token last used timestamp.
    */
   updateTokenLastUsed: async (db: D1Database, token: string) => {
-    return await db.prepare(`UPDATE auth_tokens SET last_used_at = ? WHERE token = ?`)
-      .bind(new Date().toISOString(), token).run();
+    return await db
+      .prepare(`UPDATE auth_tokens SET last_used_at = ? WHERE token = ?`)
+      .bind(new Date().toISOString(), token)
+      .run();
   },
 
   /**
@@ -211,7 +255,7 @@ export const dbService = {
       sizeBytes: r.used_bytes,
       fileCount: r.file_count,
       capacityLimitBytes: r.capacity_limit_bytes,
-      tokenSecretName: r.token_secret_name
+      tokenSecretName: r.token_secret_name,
     }));
   },
 
@@ -219,7 +263,10 @@ export const dbService = {
    * Get specific repository mapping for a path.
    */
   getPathRepoId: async (db: D1Database, path: string): Promise<string | null> => {
-    const res: any = await db.prepare(`SELECT repo_id FROM paths WHERE path = ?`).bind(path).first();
+    const res: any = await db
+      .prepare(`SELECT repo_id FROM paths WHERE path = ?`)
+      .bind(path)
+      .first();
     return res ? res.repo_id : null;
   },
 
@@ -227,7 +274,10 @@ export const dbService = {
    * Get system config value.
    */
   getConfig: async (db: D1Database, key: string): Promise<string | null> => {
-    const res: any = await db.prepare(`SELECT value FROM system_config WHERE key = ?`).bind(key).first();
+    const res: any = await db
+      .prepare(`SELECT value FROM system_config WHERE key = ?`)
+      .bind(key)
+      .first();
     return res ? res.value : null;
   },
 
@@ -235,9 +285,12 @@ export const dbService = {
    * Get recent audit logs, newest first.
    */
   getAuditLogs: async (db: D1Database, limit: number = 50) => {
-    const { results } = await db.prepare(
-      `SELECT ts, user_email, action, ip, details FROM audit_logs ORDER BY ts DESC LIMIT ?`
-    ).bind(limit).all();
+    const { results } = await db
+      .prepare(
+        `SELECT ts, user_email, action, ip, details FROM audit_logs ORDER BY ts DESC LIMIT ?`,
+      )
+      .bind(limit)
+      .all();
     return results.map((r: any) => {
       const row: Record<string, any> = {
         ts: r.ts,
@@ -245,7 +298,11 @@ export const dbService = {
         action: r.action,
         ip: r.ip,
       };
-      const details = r.details ? (typeof r.details === 'string' ? JSON.parse(r.details) : r.details) : {};
+      const details = r.details
+        ? typeof r.details === 'string'
+          ? JSON.parse(r.details)
+          : r.details
+        : {};
       for (const k of Object.keys(details)) {
         row[k] = details[k];
       }
@@ -274,7 +331,8 @@ export const dbService = {
    * Upsert a storage provider.
    */
   upsertProvider: async (db: D1Database, provider: ProviderConfig) => {
-    return await db.prepare(`
+    return await db
+      .prepare(`
       INSERT INTO providers (id, type, name, config, status, capacity_limit_bytes, used_bytes, file_count)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -285,15 +343,17 @@ export const dbService = {
         capacity_limit_bytes = excluded.capacity_limit_bytes,
         used_bytes = excluded.used_bytes,
         file_count = excluded.file_count
-    `).bind(
-      provider.id,
-      provider.type,
-      provider.name,
-      JSON.stringify(provider.settings),
-      provider.status,
-      provider.capacityLimitBytes,
-      provider.usedBytes,
-      provider.fileCount
-    ).run();
-  }
+    `)
+      .bind(
+        provider.id,
+        provider.type,
+        provider.name,
+        JSON.stringify(provider.settings),
+        provider.status,
+        provider.capacityLimitBytes,
+        provider.usedBytes,
+        provider.fileCount,
+      )
+      .run();
+  },
 };

@@ -41,7 +41,7 @@ export function unsharp(
 
   blurMono16(blured, width, height, radius);
 
-  const amountFp = (amount / 100 * 0x1000 + 0.5) | 0;
+  const amountFp = ((amount / 100) * 0x1000 + 0.5) | 0;
   const thresholdFp = threshold << 8;
 
   const size = width * height;

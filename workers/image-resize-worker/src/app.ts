@@ -106,7 +106,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
     const fmt: InputFormat = detected;
 
     // 2. Decode (async — WASM decoders)
-    let decoded;
+    let decoded: DecodedImage;
     try {
       if (fmt === 'jpeg') {
         const dims = readJpegDimensions(bytes);
@@ -139,7 +139,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
 
     // 3. Compute target dims & crop
     const fit: FitMode = (req.fit as FitMode) || 'cover';
-    let target;
+    let target: ReturnType<typeof computeTarget>;
     try {
       target = computeTarget(decoded.width, decoded.height, req.width, req.height, fit, {
         enlarge: req.enlarge === true,
@@ -272,7 +272,8 @@ function num(v: any): number | undefined {
 }
 
 function decodeBase64ToBytes(b64: unknown): Uint8Array {
-  if (typeof b64 !== 'string') throw new ResizeValidationError('image must be base64 string or binary', 400);
+  if (typeof b64 !== 'string')
+    throw new ResizeValidationError('image must be base64 string or binary', 400);
   // atob is available in workerd. Convert without leaking high bits.
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);

@@ -93,9 +93,22 @@ src/
 ## Common Development Commands
 
 ```bash
-pnpm install                                  # Install dependencies
+pnpm install                                  # Install dependencies (auto-installs Lefthook Git hooks locally)
 pnpm dev                                      # Local development server
-pnpm test                                     # Run Vitest test suite
+pnpm check:eol                                # Verify LF-only line endings & binary declarations in git index
+pnpm lint                                     # Run Biome linter across root & companion workers
+pnpm format                                   # Auto-format code with Biome (LF, 2-space indent, single quotes, semicolons)
+pnpm check                                    # Run Biome strict CI check (lint + format)
 pnpm typecheck                                # TypeScript type checking
+pnpm check:docs                               # Verify Markdown links resolve in GitHub
+pnpm check:bundle                             # Wrangler production bundle dry-run (wrangler.ci.toml)
+pnpm test                                     # Run Vitest test suite
 pnpm exec wrangler deploy --env production    # Deploy to production
+```
+
+### Companion Worker Verification
+
+```bash
+(cd workers/image-resize-worker && pnpm install --frozen-lockfile && pnpm typecheck)
+(cd workers/resize-proxy && pnpm install --frozen-lockfile && pnpm typecheck)
 ```

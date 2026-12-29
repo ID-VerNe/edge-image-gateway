@@ -10,7 +10,7 @@ describe('rateLimitGuard', () => {
     return {
       req: {
         path,
-        header: (k: string) => k === 'CF-Connecting-IP' ? ip : undefined,
+        header: (k: string) => (k === 'CF-Connecting-IP' ? ip : undefined),
       },
       env: {
         RATE_LIMIT_PER_MIN: '2', // Strict limit for testing
@@ -19,7 +19,12 @@ describe('rateLimitGuard', () => {
       res: {
         status: 200,
       },
-      text: (msg: string, status: number, headers?: any) => ({ type: 'text', msg, status, headers }),
+      text: (msg: string, status: number, headers?: any) => ({
+        type: 'text',
+        msg,
+        status,
+        headers,
+      }),
       executionCtx,
     } as unknown as Context;
   };
@@ -29,13 +34,13 @@ describe('rateLimitGuard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
-    // Assuming localCache and localBans in module are not exported, 
+    // Assuming localCache and localBans in module are not exported,
     // we need to test state changes by simulating requests.
   });
 
   it('桶内有令牌 → 放行并扣减', async () => {
     const c = createMockContext('1.1.1.1', '/image.jpg');
-    const result = await rateLimitGuard(c, next) as any;
+    const result = (await rateLimitGuard(c, next)) as any;
     expect(result).toBeUndefined(); // Returns nothing when successful (calls next)
     expect(next).toHaveBeenCalled();
   });
@@ -49,8 +54,8 @@ describe('rateLimitGuard', () => {
     // Request 3: OK (Count=3 is > limit 2? The logic is `record.count > rateLimit`)
     await rateLimitGuard(createMockContext(ip, '/c.jpg'), next);
     // Request 4: Blocked (429)
-    const result = await rateLimitGuard(createMockContext(ip, '/d.jpg'), next) as any;
-    
+    const result = (await rateLimitGuard(createMockContext(ip, '/d.jpg'), next)) as any;
+
     expect(result.status).toBe(429);
     expect(result.msg).toContain('Too Many Requests');
   });
@@ -60,7 +65,7 @@ describe('rateLimitGuard', () => {
     await rateLimitGuard(createMockContext(ip, '/a.jpg'), next);
     await rateLimitGuard(createMockContext(ip, '/b.jpg'), next);
     await rateLimitGuard(createMockContext(ip, '/c.jpg'), next);
-    const blockedRes = await rateLimitGuard(createMockContext(ip, '/d.jpg'), next) as any;
+    const blockedRes = (await rateLimitGuard(createMockContext(ip, '/d.jpg'), next)) as any;
     expect(blockedRes.status).toBe(429);
 
     // Advance 60s
@@ -68,7 +73,7 @@ describe('rateLimitGuard', () => {
 
     // Should be allowed again
     const c = createMockContext(ip, '/e.jpg');
-    const result = await rateLimitGuard(c, next) as any;
+    const result = (await rateLimitGuard(c, next)) as any;
     expect(result).toBeUndefined();
   });
 
@@ -79,12 +84,12 @@ describe('rateLimitGuard', () => {
     await rateLimitGuard(createMockContext(ip1, '/a.jpg'), next);
     await rateLimitGuard(createMockContext(ip1, '/b.jpg'), next);
     await rateLimitGuard(createMockContext(ip1, '/c.jpg'), next);
-    const blockedRes = await rateLimitGuard(createMockContext(ip1, '/d.jpg'), next) as any;
+    const blockedRes = (await rateLimitGuard(createMockContext(ip1, '/d.jpg'), next)) as any;
     expect(blockedRes.status).toBe(429);
 
     // IP2 should still be allowed
     const c2 = createMockContext(ip2, '/e.jpg');
-    const result2 = await rateLimitGuard(c2, next) as any;
+    const result2 = (await rateLimitGuard(c2, next)) as any;
     expect(result2).toBeUndefined();
   });
 
@@ -96,12 +101,12 @@ describe('rateLimitGuard', () => {
     await rateLimitGuard(createMockContext(ip, '/c.jpg'), next);
 
     // Normal path should be blocked
-    const blockedRes = await rateLimitGuard(createMockContext(ip, '/d.jpg'), next) as any;
+    const blockedRes = (await rateLimitGuard(createMockContext(ip, '/d.jpg'), next)) as any;
     expect(blockedRes.status).toBe(429);
 
     // /healthz 完全绕过限流（直接透传 next 结果）
     const cHealthz = createMockContext(ip, '/healthz');
-    const resultHealthz = await rateLimitGuard(cHealthz, next) as any;
+    const resultHealthz = (await rateLimitGuard(cHealthz, next)) as any;
     expect(resultHealthz).toEqual({ type: 'next' });
     expect(next).toHaveBeenCalled();
 
@@ -109,20 +114,22 @@ describe('rateLimitGuard', () => {
     // pub 桶耗尽不影响 admin 请求放行
     const beforeCalls = next.mock.calls.length;
     const cAdmin = createMockContext(ip, '/admin/stats');
-    const resultAdmin = await rateLimitGuard(cAdmin, next) as any;
+    const resultAdmin = (await rateLimitGuard(cAdmin, next)) as any;
     expect(resultAdmin).toBeUndefined(); // 放行：await next() 不返回值
     expect(next.mock.calls.length).toBe(beforeCalls + 1);
   });
-  
+
   it('404 惩罚 → 超过阈值后被 Ban', async () => {
     const kvStore = new Map<string, string>();
     const kvMock = {
       get: async (k: string) => kvStore.get(k),
-      put: async (k: string, v: string) => { kvStore.set(k, v); }
+      put: async (k: string, v: string) => {
+        kvStore.set(k, v);
+      },
     };
-    
+
     const ip = '6.6.6.6';
-    
+
     // Create a specific context factory for this test with high limit
     const createMockContextHighLimit = (ipStr: string, pathStr: string, kv: any) => {
       const c = createMockContext(ipStr, pathStr, kv);
@@ -136,12 +143,12 @@ describe('rateLimitGuard', () => {
       (c.res as any).status = 404;
       await rateLimitGuard(c, next);
       // Let promises in waitUntil resolve
-      await new Promise(resolve => process.nextTick(resolve)); 
+      await new Promise((resolve) => process.nextTick(resolve));
     }
 
     // Now, request 22 should be blocked by localBans or KV Ban
     const cBlocked = createMockContext(ip, '/any.jpg', kvMock);
-    const result = await rateLimitGuard(cBlocked, next) as any;
+    const result = (await rateLimitGuard(cBlocked, next)) as any;
     expect(result.status).toBe(403);
     expect(result.msg).toContain('Temporarily banned');
   });
@@ -189,7 +196,7 @@ describe('rateLimitGuard', () => {
     vi.advanceTimersByTime(31000);
     const c3 = createMockContext(ip, '/c.jpg', kvMock);
     c3.env.RATE_LIMIT_PER_MIN = '100';
-    const res3 = await rateLimitGuard(c3, next) as any;
+    const res3 = (await rateLimitGuard(c3, next)) as any;
     expect(kvMock.get).toHaveBeenCalledTimes(2);
     expect(res3.status).toBe(403);
     expect(res3.msg).toContain('Temporarily banned');
@@ -199,7 +206,9 @@ describe('rateLimitGuard', () => {
     const kvStore = new Map<string, string>();
     const kvMock = {
       get: vi.fn(async (k: string) => kvStore.get(k) ?? null),
-      put: vi.fn(async (k: string, v: string) => { kvStore.set(k, v); }),
+      put: vi.fn(async (k: string, v: string) => {
+        kvStore.set(k, v);
+      }),
     };
     const ip = '10.0.0.3';
 
@@ -220,7 +229,7 @@ describe('rateLimitGuard', () => {
     // 第 22 次请求尽管仍在 60s 窗口内，也应立刻返回 403
     const blockedCtx = createMockContext(ip, '/after.jpg', kvMock);
     blockedCtx.env.RATE_LIMIT_PER_MIN = '100';
-    const res = await rateLimitGuard(blockedCtx, next) as any;
+    const res = (await rateLimitGuard(blockedCtx, next)) as any;
     expect(res.status).toBe(403);
     expect(res.msg).toContain('Temporarily banned');
     expect(kvMock.put).toHaveBeenCalledTimes(1);
@@ -251,7 +260,8 @@ describe('rateLimitGuard', () => {
 
   it('KV 查询异常时不缓存错误 → 下一次请求重新查询 KV', async () => {
     const kvMock = {
-      get: vi.fn()
+      get: vi
+        .fn()
         .mockRejectedValueOnce(new Error('KV transient error'))
         .mockResolvedValueOnce('1'),
       put: vi.fn(async () => undefined),
@@ -264,7 +274,7 @@ describe('rateLimitGuard', () => {
 
     const c2 = createMockContext(ip, '/b.jpg', kvMock);
     c2.env.RATE_LIMIT_PER_MIN = '100';
-    const res2 = await rateLimitGuard(c2, next) as any;
+    const res2 = (await rateLimitGuard(c2, next)) as any;
     expect(kvMock.get).toHaveBeenCalledTimes(2);
     expect(res2.status).toBe(403);
   });

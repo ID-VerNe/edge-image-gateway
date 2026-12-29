@@ -41,7 +41,10 @@ const ORIGIN_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
 const WEBP_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
 
 const makeOriginResponse = () =>
-  new Response(ORIGIN_BYTES, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+  new Response(ORIGIN_BYTES, {
+    status: 200,
+    headers: { 'Content-Type': 'image/jpeg' },
+  });
 
 const createApp = () => {
   const app = new Hono<AppEnvironment>();
@@ -76,8 +79,15 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
     m.r2Get.mockResolvedValue(null);
     m.resolveForRead.mockResolvedValue({
       meta: {
-        id: 'repo-1', owner: 'u', name: 'r', branch: 'main', status: 'active',
-        createdAt: '', sizeBytes: 0, fileCount: 0, capacityLimitBytes: 1e9,
+        id: 'repo-1',
+        owner: 'u',
+        name: 'r',
+        branch: 'main',
+        status: 'active',
+        createdAt: '',
+        sizeBytes: 0,
+        fileCount: 0,
+        capacityLimitBytes: 1e9,
         tokenSecretName: 'GITHUB_TOKEN',
       },
       token: 't',
@@ -92,7 +102,10 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   it('routes quality-only ?q=80 into transform & R2 cache pipeline without alerts', async () => {
     const workerFetch = vi.fn(async (url: string) => {
       expect(new URL(url).searchParams.get('q')).toBe('80');
-      return new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+      return new Response(WEBP_BYTES, {
+        status: 200,
+        headers: { 'Content-Type': 'image/webp' },
+      });
     });
 
     const res = await sendReq(
@@ -125,8 +138,12 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   });
 
   it('attaches X-Transform-Adjusted on clamped/dropped requests without polluting shared edge cache', async () => {
-    const workerFetch = vi.fn(async () =>
-      new Response(WEBP_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } }),
+    const workerFetch = vi.fn(
+      async () =>
+        new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        }),
     );
     const env = baseEnv({ IMAGE_RESIZE_WORKER: { fetch: workerFetch } });
 
@@ -150,14 +167,15 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   });
 
   it('classifies PHP 413 with X-Resize-Error: input-too-large as unsupported (1d cache, no alert)', async () => {
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ error: 'input image too large: 9000x5000' }), {
-        status: 413,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Resize-Error': 'input-too-large',
-        },
-      }),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'input image too large: 9000x5000' }), {
+          status: 413,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Resize-Error': 'input-too-large',
+          },
+        }),
     ) as any;
 
     const res = await sendReq(
@@ -174,8 +192,8 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   });
 
   it('keeps PHP 413 without X-Resize-Error: input-too-large in backend outage alert path', async () => {
-    globalThis.fetch = vi.fn(async () =>
-      new Response('413 Request Entity Too Large', { status: 413 }),
+    globalThis.fetch = vi.fn(
+      async () => new Response('413 Request Entity Too Large', { status: 413 }),
     ) as any;
 
     const res = await sendReq(
@@ -192,8 +210,11 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   });
 
   it('keeps PHP 415 in backend outage alert path', async () => {
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ error: 'unsupported input format' }), { status: 415 }),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'unsupported input format' }), {
+          status: 415,
+        }),
     ) as any;
 
     const res = await sendReq(
@@ -208,7 +229,10 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
   });
 
   it('still emits X-Transform-Adjusted when resizing is skipped due to unconfigured backend', async () => {
-    const envWithoutResizer = baseEnv({ IMAGE_RESIZE_WORKER: undefined, RESIZE_PHP_URL: undefined });
+    const envWithoutResizer = baseEnv({
+      IMAGE_RESIZE_WORKER: undefined,
+      RESIZE_PHP_URL: undefined,
+    });
 
     const res = await sendReq(
       'http://localhost/images/unconfigured-adj.jpg?w=99999&fit=crop',

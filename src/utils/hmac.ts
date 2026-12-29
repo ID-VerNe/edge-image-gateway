@@ -9,11 +9,11 @@ export const generateHMAC = async (message: string, secret: string): Promise<str
     keyData,
     { name: 'HMAC', hash: 'SHA-256' },
     false,
-    ['sign']
+    ['sign'],
   );
 
   const signature = await crypto.subtle.sign('HMAC', cryptoKey, messageData);
-  
+
   const base64 = btoa(String.fromCharCode(...new Uint8Array(signature)));
   return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };

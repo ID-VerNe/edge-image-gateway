@@ -116,7 +116,6 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     `);
   }
 
-
   const isImage = /\.(jpg|jpeg|png|webp|avif|gif|svg)$/i.test(path);
   // Only these formats can actually be decoded by the resize backends.
   // avif/gif/svg used to be sent to the backend too, which answered 415 and
@@ -146,7 +145,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     if (cachedResponse) {
       const duration = Date.now() - startTime;
       logger.info('cache_hit_edge', { path, ms: duration });
-      
+
       const newResponse = new Response(cachedResponse.body, cachedResponse);
       newResponse.headers.set('X-Cache', 'HIT');
       if (transformAdjustedHeader) {
@@ -170,7 +169,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
         responseHeaders.set('X-Cache', 'R2-HIT');
         responseHeaders.set('X-Content-Type-Options', 'nosniff');
 
-        const r2Response = new Response(r2Object.body, { headers: responseHeaders });
+        const r2Response = new Response(r2Object.body, {
+          headers: responseHeaders,
+        });
         c.executionCtx.waitUntil(cache.put(cacheKey, r2Response.clone()));
         if (transformAdjustedHeader) {
           r2Response.headers.set('X-Transform-Adjusted', transformAdjustedHeader);
@@ -188,8 +189,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // 不同——重试结果永远一样，所以给 1 天缓存（不写 R2）避免每次回源重算。
     let resizeUnsupported = false;
     // 跳过缩放原因：unsupported-input（gif/svg/avif）或 unconfigured（未配置可用缩放后端）
-    let resizeSkipReason: 'unsupported-input' | 'unconfigured' | null =
-      resizeSkipped ? 'unsupported-input' : null;
+    let resizeSkipReason: 'unsupported-input' | 'unconfigured' | null = resizeSkipped
+      ? 'unsupported-input'
+      : null;
     // service binding 分支已经把源图读进内存，回原图时可直接复用，省一次 GitHub egress
     let originBytesCache: Uint8Array | null = null;
     const ghPath = path.replace(/^\/+/, '');
@@ -235,9 +237,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/octet-stream',
-                  ...(c.env.RESIZE_API_KEY
-                    ? { 'X-Api-Key': c.env.RESIZE_API_KEY }
-                    : {}),
+                  ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
                 },
                 body: originResp.body,
                 // @ts-ignore Workers 运行时支持半双工流式请求体
@@ -251,9 +251,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/octet-stream',
-                  ...(c.env.RESIZE_API_KEY
-                    ? { 'X-Api-Key': c.env.RESIZE_API_KEY }
-                    : {}),
+                  ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
                 },
                 body: originBytes,
               });
@@ -271,32 +269,44 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
                 finalResponse.status === 413 &&
                 finalResponse.headers.get('X-Resize-Error') === 'input-too-large';
               const isUnsupported =
-                (!usePhpBackend && (finalResponse.status === 413 || finalResponse.status === 415)) ||
+                (!usePhpBackend &&
+                  (finalResponse.status === 413 || finalResponse.status === 415)) ||
                 isPhpInputTooLarge;
               logger.warn('resize_worker_failed', {
-                path, status: finalResponse.status, backend,
+                path,
+                status: finalResponse.status,
+                backend,
               });
 
               if (isUnsupported) {
                 resizeUnsupported = true;
                 // 源图已在内存时直接复用，避免为大图再回源拉一遍
                 finalResponse = originBytesCache
-                  ? new Response(originBytesCache, { status: 200, headers: originResp.headers })
+                  ? new Response(originBytesCache, {
+                      status: 200,
+                      headers: originResp.headers,
+                    })
                   : await refetchOrigin();
               } else {
                 // 401/403 = RESIZE_API_KEY 未配/错配（配置错误），其余视为后端故障。
                 // 降级回原图是静默的（图能看但体积/格式退化），不发告警几乎无法察觉，
                 // 用 KV+内存节流保证同类错误只告警一次（4h 窗口）
-                const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                c.executionCtx.waitUntil(alertThrottled(
-                  isAuthErr ? 'resize_auth_error' : 'resize_backend_error',
-                  `⚠️ <b>Resize ${isAuthErr ? 'Auth Failed' : 'Backend Error'}</b>\n` +
-                  `Backend: <code>${esc(backend)}</code>\n` +
-                  `Status: <b>${finalResponse.status}</b>\n` +
-                  `Path: <code>${esc(path)}</code>\n` +
-                  (isAuthErr ? 'Action: check RESIZE_API_KEY secret vs resize-proxy key' : 'Action: check resize-proxy availability'),
-                  c.env, 4
-                ));
+                const esc = (s: string) =>
+                  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                c.executionCtx.waitUntil(
+                  alertThrottled(
+                    isAuthErr ? 'resize_auth_error' : 'resize_backend_error',
+                    `⚠️ <b>Resize ${isAuthErr ? 'Auth Failed' : 'Backend Error'}</b>\n` +
+                      `Backend: <code>${esc(backend)}</code>\n` +
+                      `Status: <b>${finalResponse.status}</b>\n` +
+                      `Path: <code>${esc(path)}</code>\n` +
+                      (isAuthErr
+                        ? 'Action: check RESIZE_API_KEY secret vs resize-proxy key'
+                        : 'Action: check resize-proxy availability'),
+                    c.env,
+                    4,
+                  ),
+                );
 
                 resizeFallback = isAuthErr ? 'auth' : 'backend';
                 finalResponse = await refetchOrigin();
@@ -304,12 +314,19 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
             }
           } catch (e: any) {
             const backend = usePhpBackend ? 'php' : 'worker';
-            logger.error('resize_worker_error', { path, error: e.message, backend });
-            c.executionCtx.waitUntil(alertThrottled(
-              'resize_backend_error',
-              `⚠️ <b>Resize Network Error</b>\nBackend: <code>${backend}</code>\nPath: <code>${path.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code>\nError: <code>${String(e.message).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code>`,
-              c.env, 4
-            ));
+            logger.error('resize_worker_error', {
+              path,
+              error: e.message,
+              backend,
+            });
+            c.executionCtx.waitUntil(
+              alertThrottled(
+                'resize_backend_error',
+                `⚠️ <b>Resize Network Error</b>\nBackend: <code>${backend}</code>\nPath: <code>${path.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code>\nError: <code>${String(e.message).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code>`,
+                c.env,
+                4,
+              ),
+            );
             resizeFallback = 'network';
             finalResponse = await refetchOrigin();
           }
@@ -360,18 +377,28 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     responseHeaders.delete('Content-Disposition');
     responseHeaders.delete('Link');
     responseHeaders.delete('X-Powered-By');
-    
+
     const headersToDelete: string[] = [];
     responseHeaders.forEach((_, key) => {
-      if (key.toLowerCase().startsWith('x-github-') || key.toLowerCase().startsWith('access-control-')) {
+      if (
+        key.toLowerCase().startsWith('x-github-') ||
+        key.toLowerCase().startsWith('access-control-')
+      ) {
         headersToDelete.push(key);
       }
     });
-    headersToDelete.forEach(key => responseHeaders.delete(key));
+    for (const key of headersToDelete) {
+      responseHeaders.delete(key);
+    }
 
     let detectedMime = getMimeType(ghPath);
     const currentType = responseHeaders.get('Content-Type');
-    if (!currentType || currentType.includes('application/json') || currentType.includes('application/vnd.github') || currentType === 'application/octet-stream') {
+    if (
+      !currentType ||
+      currentType.includes('application/json') ||
+      currentType.includes('application/vnd.github') ||
+      currentType === 'application/octet-stream'
+    ) {
       responseHeaders.set('Content-Type', detectedMime);
     } else {
       detectedMime = currentType;
@@ -379,7 +406,13 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     responseHeaders.set('X-Content-Type-Options', 'nosniff');
     responseHeaders.set(
       'X-Cache',
-      resizeFallback ? 'FALLBACK' : resizeUnsupported ? 'UNSUPPORTED' : resizeSkipReason ? 'SKIP' : 'MISS',
+      resizeFallback
+        ? 'FALLBACK'
+        : resizeUnsupported
+          ? 'UNSUPPORTED'
+          : resizeSkipReason
+            ? 'SKIP'
+            : 'MISS',
     );
 
     // SVG 不再强制 attachment 下载（脚本执行已由全局中间件的 SVG 专用 CSP 阻断，
@@ -404,19 +437,21 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       responseBody = buffer;
 
       // R2 变体是 immutable + 7 天且不自动过期，写入失败也不影响本次响应（best-effort）
-      c.executionCtx.waitUntil((async () => {
-        try {
-          await r2Cache.put(c.env, r2Key, buffer, detectedMime, c.executionCtx);
-          logger.info('cache_save_r2', { path, key: r2Key });
-        } catch (e: any) {
-          logger.error('cache_save_r2_failed', { path, error: e.message });
-        }
-      })());
+      c.executionCtx.waitUntil(
+        (async () => {
+          try {
+            await r2Cache.put(c.env, r2Key, buffer, detectedMime, c.executionCtx);
+            logger.info('cache_save_r2', { path, key: r2Key });
+          } catch (e: any) {
+            logger.error('cache_save_r2_failed', { path, error: e.message });
+          }
+        })(),
+      );
     }
 
     const outputResponse = new Response(responseBody, {
       status: 200,
-      headers: responseHeaders
+      headers: responseHeaders,
     });
 
     if (!resizeFallback && resizeSkipReason !== 'unconfigured') {
@@ -436,9 +471,8 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
 
     const duration = Date.now() - startTime;
     logger.info('request_done', { path, status, ms: duration });
-    
-    return outputResponse;
 
+    return outputResponse;
   } catch (error: any) {
     logger.error('internal_error', { path, error: error.message });
     return c.text('Internal Server Error', 500);

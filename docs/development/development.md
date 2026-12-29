@@ -260,24 +260,53 @@ export type AppEnvironment = {
 
 ## 测试与代码质量
 
-### 运行测试套件
+### 本地 Git 钩子（Lefthook）
+
+执行 `pnpm install` 会通过 `prepare` 自动安装本地 Lefthook Git 钩子（在 `CI=true` 或无 `.git` 目录时自动跳过）：
+
+- **`pre-commit`**（并行执行）：运行 `pnpm check:eol`（校验索引 LF 换行符与二进制声明），以及在暂存 `*.md` 文件时运行 `pnpm check:docs`。
+- **`pre-push`**：运行 `pnpm typecheck`。
+
+### 运行测试与质量检查
 
 ```bash
-# 运行全部测试
-pnpm test
+# 校验 Git 索引换行符（仅允许 LF）
+pnpm check:eol
+
+# Biome 代码检查与格式化
+pnpm lint
+pnpm format
+pnpm check
 
 # 运行 TypeScript 类型检查
 pnpm typecheck
 
+# 校验 Markdown 文档链接
+pnpm check:docs
+
+# Wrangler 生产打包干跑校验（使用 wrangler.ci.toml）
+pnpm check:bundle
+
+# 运行全部测试
+pnpm test
+
 # 监听模式运行指定测试
 pnpm test -- tests/unit/rateLimit.spec.ts --watch
+
+# 独立验证配套 Worker
+(cd workers/image-resize-worker && pnpm install --frozen-lockfile && pnpm typecheck)
+(cd workers/resize-proxy && pnpm install --frozen-lockfile && pnpm typecheck)
 ```
 
 ### 生产部署流程
 
 ```bash
-# 1. 严格检查类型与测试
+# 1. 严格检查换行符、代码规范、类型、文档链接、打包与测试
+pnpm check:eol
+pnpm check
 pnpm typecheck
+pnpm check:docs
+pnpm check:bundle
 pnpm test
 
 # 2. 部署至生产环境

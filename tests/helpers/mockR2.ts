@@ -71,14 +71,14 @@ export function createMockR2Bucket(initialKeys: string[] = []): MockR2Bucket {
       const limit = options.limit ?? MAX_LIST_LIMIT;
       listCalls.push({ prefix, limit });
 
-      const matched = [...store.keys()].filter(k => k.startsWith(prefix)).sort();
+      const matched = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
       // cursor 语义：上一页最后一个 key 之后开始
       const start = options.cursor ? matched.indexOf(options.cursor) + 1 : 0;
       const page = matched.slice(start, start + limit);
       const truncated = start + page.length < matched.length;
 
       return {
-        objects: page.map(key => ({ key, size: 1, etag: 'mock-etag' })),
+        objects: page.map((key) => ({ key, size: 1, etag: 'mock-etag' })),
         truncated,
         cursor: truncated ? page[page.length - 1] : undefined,
       };

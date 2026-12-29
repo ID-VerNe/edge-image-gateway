@@ -8,7 +8,10 @@ const shareApi = new Hono<AppEnvironment>();
 
 shareApi.post('/', async (c) => {
   try {
-    const { path, expires } = await c.req.json() as { path: string, expires: number };
+    const { path, expires } = (await c.req.json()) as {
+      path: string;
+      expires: number;
+    };
     if (!path) return c.json({ error: 'Path is required' }, 400);
 
     const secret = c.env.SIGN_SECRET;
@@ -27,11 +30,11 @@ shareApi.post('/', async (c) => {
 
     const origin = c.env.APP_URL || new URL(c.req.url).origin;
 
-    return c.json({ 
-      success: true, 
-      sig, 
+    return c.json({
+      success: true,
+      sig,
       exp,
-      url: `${origin}${normalizedPath}?sig=${sig}&exp=${exp}`
+      url: `${origin}${normalizedPath}?sig=${sig}&exp=${exp}`,
     });
   } catch (err: any) {
     return c.json({ error: 'Failed to generate signature' }, 500);

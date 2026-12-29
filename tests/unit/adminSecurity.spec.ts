@@ -13,7 +13,7 @@ describe('Admin UI XSS Remediation & Status Validation', () => {
   describe('escapeHtml encoding', () => {
     it('escapeHtml escapes &, ", \', <, >', () => {
       expect(escapeHtml(`sample"data-inert='1'<b>&</b>`)).toBe(
-        'sample&quot;data-inert=&#39;1&#39;&lt;b&gt;&amp;&lt;/b&gt;'
+        'sample&quot;data-inert=&#39;1&#39;&lt;b&gt;&amp;&lt;/b&gt;',
       );
     });
   });
@@ -74,11 +74,7 @@ describe('Admin UI XSS Remediation & Status Validation', () => {
         token_secret_name: 'GITHUB_TOKEN',
       };
       return {
-        batch: async () => [
-          { results: [mockRepo] },
-          { results: [] },
-          { results: [] },
-        ],
+        batch: async () => [{ results: [mockRepo] }, { results: [] }, { results: [] }],
         prepare: (sql: string) => ({
           all: async () => {
             if (sql.includes('FROM repos')) return { results: [mockRepo] };

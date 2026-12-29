@@ -46,14 +46,18 @@ const createMockDB = (pausedTasks: any[] = []) => {
       bind: (...args: any[]) => ({
         sql,
         args,
-        all: async () => ({ results: sql.includes("status = 'paused'") ? pausedTasks : [] }),
+        all: async () => ({
+          results: sql.includes("status = 'paused'") ? pausedTasks : [],
+        }),
         first: async () => null,
         run: async () => {
           runCalls.push({ sql, args });
           return { success: true, meta: { changes: 1 } };
         },
       }),
-      all: async () => ({ results: sql.includes("status = 'paused'") ? pausedTasks : [] }),
+      all: async () => ({
+        results: sql.includes("status = 'paused'") ? pausedTasks : [],
+      }),
     }),
     batch: async (stmts: any[]) => {
       batchCalls.push(stmts);
@@ -87,7 +91,8 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     const db = createMockDB();
 
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
-    const getTreeSpy = vi.spyOn(githubService, 'getTree')
+    const getTreeSpy = vi
+      .spyOn(githubService, 'getTree')
       .mockResolvedValueOnce(sourceTree)
       .mockResolvedValueOnce({ truncated: false, tree: [] });
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists');
@@ -105,11 +110,13 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       encoding: 'base64',
     }));
     const putFileSpy = vi.spyOn(githubService, 'putFile').mockResolvedValue(
-      new Response(JSON.stringify({ content: { sha: 'dst-sha' } }), { status: 201 })
+      new Response(JSON.stringify({ content: { sha: 'dst-sha' } }), {
+        status: 201,
+      }),
     );
-    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockResolvedValue(
-      new Response('{}', { status: 200 })
-    );
+    const deleteFileSpy = vi
+      .spyOn(githubService, 'deleteFile')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
 
     const job = makeJob();
     await migrateRepo(job, { DB: db } as any);
@@ -130,7 +137,9 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     // 20 files / chunk size 15 => 2 D1 batches
     expect(db.batchCalls.length).toBe(2);
     // Each D1 batch includes saveJob (migration_tasks)
-    expect(db.batchCalls[0].some((s: any) => s.sql.includes('INSERT INTO migration_tasks'))).toBe(true);
+    expect(db.batchCalls[0].some((s: any) => s.sql.includes('INSERT INTO migration_tasks'))).toBe(
+      true,
+    );
   });
 
   it('migrates N files already present in target tree with exactly N + 2 GitHub calls (0 getFile, 0 putFile, 0 fileExists)', async () => {
@@ -144,13 +153,16 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     const db = createMockDB();
 
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
-    const getTreeSpy = vi.spyOn(githubService, 'getTree')
+    const getTreeSpy = vi
+      .spyOn(githubService, 'getTree')
       .mockResolvedValueOnce({ truncated: false, tree: treeItems })
       .mockResolvedValueOnce({ truncated: false, tree: treeItems });
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists');
     const getFileSpy = vi.spyOn(githubService, 'getFile');
     const putFileSpy = vi.spyOn(githubService, 'putFile');
-    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    const deleteFileSpy = vi
+      .spyOn(githubService, 'deleteFile')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
 
     const job = makeJob();
     await migrateRepo(job, { DB: db } as any);
@@ -170,11 +182,23 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
 
     // Case 1: Empty/uninitialized target repo (getTree returns null)
     vi.spyOn(githubService, 'getTree')
-      .mockResolvedValueOnce({ truncated: false, tree: [{ type: 'blob', path: 'a.png', sha: 's1', size: 10 }] })
+      .mockResolvedValueOnce({
+        truncated: false,
+        tree: [{ type: 'blob', path: 'a.png', sha: 's1', size: 10 }],
+      })
       .mockResolvedValueOnce(null);
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists').mockResolvedValue(false);
     vi.spyOn(githubService, 'getFile').mockResolvedValue({
-      name: 'a.png', path: 'a.png', sha: 's1', size: 10, url: '', html_url: '', git_url: '', download_url: '', type: 'file', content: 'AQID',
+      name: 'a.png',
+      path: 'a.png',
+      sha: 's1',
+      size: 10,
+      url: '',
+      html_url: '',
+      git_url: '',
+      download_url: '',
+      type: 'file',
+      content: 'AQID',
     });
     vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
     vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
@@ -186,7 +210,10 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
 
     // Case 2: Truncated target tree falls back to fileExists
     vi.spyOn(githubService, 'getTree')
-      .mockResolvedValueOnce({ truncated: false, tree: [{ type: 'blob', path: 'b.png', sha: 's2', size: 10 }] })
+      .mockResolvedValueOnce({
+        truncated: false,
+        tree: [{ type: 'blob', path: 'b.png', sha: 's2', size: 10 }],
+      })
       .mockResolvedValueOnce({ truncated: true, tree: [] });
     fileExistsSpy.mockResolvedValueOnce(true);
 
@@ -199,7 +226,10 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
   it('flushes completed D1 chunk and pauses with latest cursor on HTTP 403 X-RateLimit-Remaining: 0', async () => {
     const db = createMockDB();
     const files = ['f01.png', 'f02.png', 'f03.png', 'f04.png'].map((p, i) => ({
-      type: 'blob', path: p, sha: `sha-${i}`, size: 50,
+      type: 'blob',
+      path: p,
+      sha: `sha-${i}`,
+      size: 50,
     }));
 
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
@@ -207,14 +237,26 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       .mockResolvedValueOnce({ truncated: false, tree: files })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
     vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path, path, sha: 'sha', size: 50, url: '', html_url: '', git_url: '', download_url: '', type: 'file', content: 'AQID',
+      name: path,
+      path,
+      sha: 'sha',
+      size: 50,
+      url: '',
+      html_url: '',
+      git_url: '',
+      download_url: '',
+      type: 'file',
+      content: 'AQID',
     }));
 
     const events: string[] = [];
     vi.spyOn(githubService, 'putFile').mockImplementation(async (path) => {
       events.push(`put:${path}`);
       if (path === 'f03.png') {
-        return new Response('rate limit', { status: 403, headers: { 'X-RateLimit-Remaining': '0' } });
+        return new Response('rate limit', {
+          status: 403,
+          headers: { 'X-RateLimit-Remaining': '0' },
+        });
       }
       return new Response('{}', { status: 201 });
     });
@@ -236,13 +278,23 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(job.cursor).toBe('f02.png');
     expect(job.failed).toBe(0);
     // Deletion of f01 and f02 happened strictly AFTER db.batch
-    expect(events).toEqual(['put:f01.png', 'put:f02.png', 'put:f03.png', 'db.batch', 'del:f01.png', 'del:f02.png']);
+    expect(events).toEqual([
+      'put:f01.png',
+      'put:f02.png',
+      'put:f03.png',
+      'db.batch',
+      'del:f01.png',
+      'del:f02.png',
+    ]);
   });
 
   it('isolates per-file errors in job.errors without aborting remaining files', async () => {
     const db = createMockDB();
     const files = ['a.png', 'b.png', 'c.png'].map((p, i) => ({
-      type: 'blob', path: p, sha: `sha-${i}`, size: 50,
+      type: 'blob',
+      path: p,
+      sha: `sha-${i}`,
+      size: 50,
     }));
 
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
@@ -252,7 +304,16 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => {
       if (path === 'b.png') return null;
       return {
-        name: path, path, sha: 'sha', size: 50, url: '', html_url: '', git_url: '', download_url: '', type: 'file', content: 'AQID',
+        name: path,
+        path,
+        sha: 'sha',
+        size: 50,
+        url: '',
+        html_url: '',
+        git_url: '',
+        download_url: '',
+        type: 'file',
+        content: 'AQID',
       };
     });
     vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
@@ -293,13 +354,26 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
     const getFileSpy = vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path, path, sha: 's16', size: 10, url: '', html_url: '', git_url: '', download_url: '', type: 'file', content: 'AQID',
+      name: path,
+      path,
+      sha: 's16',
+      size: 10,
+      url: '',
+      html_url: '',
+      git_url: '',
+      download_url: '',
+      type: 'file',
+      content: 'AQID',
     }));
-    const putFileSpy = vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
+    const putFileSpy = vi
+      .spyOn(githubService, 'putFile')
+      .mockResolvedValue(new Response('{}', { status: 201 }));
     vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
 
     const waitUntilPromises: Promise<any>[] = [];
-    await syncCapacity({ DB: db } as any, { waitUntil: (p: Promise<any>) => waitUntilPromises.push(p) });
+    await syncCapacity({ DB: db } as any, {
+      waitUntil: (p: Promise<any>) => waitUntilPromises.push(p),
+    });
     await Promise.all(waitUntilPromises);
 
     // Only img-016.png (> cursor 'folder/img-015.png') should be fetched and copied!
@@ -323,26 +397,34 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     let activeReads = 0;
 
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
-    const getTreeSpy = vi.spyOn(githubService, 'getTree')
-      .mockImplementation(async (repo) => {
-        await new Promise(r => setTimeout(r, LATENCY_MS));
-        return repo.meta.id === 'src' ? { truncated: false, tree } : { truncated: false, tree: [] };
-      });
+    const getTreeSpy = vi.spyOn(githubService, 'getTree').mockImplementation(async (repo) => {
+      await new Promise((r) => setTimeout(r, LATENCY_MS));
+      return repo.meta.id === 'src' ? { truncated: false, tree } : { truncated: false, tree: [] };
+    });
     const getFileSpy = vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => {
       activeReads++;
       maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
-      await new Promise(r => setTimeout(r, LATENCY_MS));
+      await new Promise((r) => setTimeout(r, LATENCY_MS));
       activeReads--;
       return {
-        name: path, path, sha: 'sha', size: 100, url: '', html_url: '', git_url: '', download_url: '', type: 'file', content: 'AQID',
+        name: path,
+        path,
+        sha: 'sha',
+        size: 100,
+        url: '',
+        html_url: '',
+        git_url: '',
+        download_url: '',
+        type: 'file',
+        content: 'AQID',
       };
     });
     const putFileSpy = vi.spyOn(githubService, 'putFile').mockImplementation(async () => {
-      await new Promise(r => setTimeout(r, LATENCY_MS));
+      await new Promise((r) => setTimeout(r, LATENCY_MS));
       return new Response('{}', { status: 201 });
     });
     const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockImplementation(async () => {
-      await new Promise(r => setTimeout(r, LATENCY_MS));
+      await new Promise((r) => setTimeout(r, LATENCY_MS));
       return new Response('{}', { status: 200 });
     });
 

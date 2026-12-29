@@ -42,10 +42,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
       });
 
       const app = createRepoApp();
-      const res = await app.fetch(
-        new Request('http://localhost/repos/migrations/job-123'),
-        { DB: {} } as any
-      );
+      const res = await app.fetch(new Request('http://localhost/repos/migrations/job-123'), {
+        DB: {},
+      } as any);
 
       expect(res.status).toBe(200);
       const body: any = await res.json();
@@ -65,10 +64,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
     it('returns 404 when migration job is absent in D1', async () => {
       vi.spyOn(dbService, 'getTask').mockResolvedValue(null);
       const app = createRepoApp();
-      const res = await app.fetch(
-        new Request('http://localhost/repos/migrations/missing-job'),
-        { DB: {} } as any
-      );
+      const res = await app.fetch(new Request('http://localhost/repos/migrations/missing-job'), {
+        DB: {},
+      } as any);
       expect(res.status).toBe(404);
     });
   });
@@ -93,9 +91,11 @@ describe('Repo migration routes, write-target validation & removed dead admin en
       const app = createRepoApp();
       const ctx = createExecutionContext();
       const res = await app.fetch(
-        new Request('http://localhost/repos/migrations/job-456/resume', { method: 'POST' }),
+        new Request('http://localhost/repos/migrations/job-456/resume', {
+          method: 'POST',
+        }),
         { DB: {} } as any,
-        ctx
+        ctx,
       );
       await waitOnExecutionContext(ctx);
 
@@ -114,7 +114,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           status: 'running',
           cursor: 'album/img-10.jpg',
         }),
-        expect.anything()
+        expect.anything(),
       );
       expect(migrateSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -122,7 +122,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           cursor: 'album/img-10.jpg',
           status: 'running',
         }),
-        expect.anything()
+        expect.anything(),
       );
     });
 
@@ -142,8 +142,10 @@ describe('Repo migration routes, write-target validation & removed dead admin en
 
       const app = createRepoApp();
       const res = await app.fetch(
-        new Request('http://localhost/repos/migrations/job-done/resume', { method: 'POST' }),
-        { DB: {} } as any
+        new Request('http://localhost/repos/migrations/job-done/resume', {
+          method: 'POST',
+        }),
+        { DB: {} } as any,
       );
       expect(res.status).toBe(400);
     });
@@ -151,11 +153,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
 
   describe('POST /admin/api/repos/route/write validation', () => {
     const createMockDb = (repos: any[]) => ({
-      batch: async () => [
-        { results: repos },
-        { results: [] },
-        { results: [] },
-      ],
+      batch: async () => [{ results: repos }, { results: [] }, { results: [] }],
       prepare: () => ({
         bind: () => ({
           run: async () => ({ success: true }),
@@ -168,8 +166,30 @@ describe('Repo migration routes, write-target validation & removed dead admin en
 
     it('rejects unknown repo with 404 and non-active repo with 400, while allowing active repo or fallback', async () => {
       const db = createMockDb([
-        { id: 'repo-active', owner: 'o', name: 'a', branch: 'main', status: 'active', created_at: '', used_bytes: 0, file_count: 0, capacity_limit_bytes: 1000, token_secret_name: 'GITHUB_TOKEN' },
-        { id: 'repo-ro', owner: 'o', name: 'b', branch: 'main', status: 'readonly', created_at: '', used_bytes: 0, file_count: 0, capacity_limit_bytes: 1000, token_secret_name: 'GITHUB_TOKEN' },
+        {
+          id: 'repo-active',
+          owner: 'o',
+          name: 'a',
+          branch: 'main',
+          status: 'active',
+          created_at: '',
+          used_bytes: 0,
+          file_count: 0,
+          capacity_limit_bytes: 1000,
+          token_secret_name: 'GITHUB_TOKEN',
+        },
+        {
+          id: 'repo-ro',
+          owner: 'o',
+          name: 'b',
+          branch: 'main',
+          status: 'readonly',
+          created_at: '',
+          used_bytes: 0,
+          file_count: 0,
+          capacity_limit_bytes: 1000,
+          token_secret_name: 'GITHUB_TOKEN',
+        },
       ]);
       const app = createRepoApp();
 
@@ -180,7 +200,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           body: JSON.stringify({ repo: 'nonexistent' }),
         }),
         { DB: db } as any,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(r404.status).toBe(404);
 
@@ -191,7 +211,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           body: JSON.stringify({ repo: 'repo-ro' }),
         }),
         { DB: db } as any,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(r400.status).toBe(400);
 
@@ -202,7 +222,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           body: JSON.stringify({ repo: 'repo-active' }),
         }),
         { DB: db } as any,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(r200Active.status).toBe(200);
 
@@ -213,7 +233,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           body: JSON.stringify({ repo: 'fallback' }),
         }),
         { DB: db } as any,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(r200Fallback.status).toBe(200);
     });
@@ -230,9 +250,11 @@ describe('Repo migration routes, write-target validation & removed dead admin en
       const cookie = `admin_session=admin@example.test.${exp}.${sig}`;
 
       const providersRes = await adminApp.fetch(
-        new Request('https://localhost/api/providers', { headers: { Cookie: cookie } }),
+        new Request('https://localhost/api/providers', {
+          headers: { Cookie: cookie },
+        }),
         env,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(providersRes.status).toBe(404);
 
@@ -242,7 +264,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           headers: { Cookie: cookie },
         }),
         env,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(statsPurgeRes.status).toBe(404);
 
@@ -252,7 +274,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           headers: { Cookie: cookie },
         }),
         env,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(backfillRes.status).toBe(404);
     });

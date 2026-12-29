@@ -7,7 +7,10 @@ export interface MappedApiError {
   error: string;
 }
 
-export function mapGitHubError(status: number, fallback = 'Storage operation failed'): MappedApiError {
+export function mapGitHubError(
+  status: number,
+  fallback = 'Storage operation failed',
+): MappedApiError {
   switch (status) {
     case 401:
       return {
@@ -73,7 +76,8 @@ export function sanitizeErrorMessage(err: unknown, fallback = 'Operation failed'
   if (/copy failed/i.test(trimmed)) {
     const statusMatch = trimmed.match(/\b(401|403|404|409|413|422|5\d\d)\b/);
     if (statusMatch) {
-      return mapGitHubError(parseInt(statusMatch[1], 10), 'Failed to copy file to target storage.').error;
+      return mapGitHubError(parseInt(statusMatch[1], 10), 'Failed to copy file to target storage.')
+        .error;
     }
     return 'Failed to copy file to target storage.';
   }

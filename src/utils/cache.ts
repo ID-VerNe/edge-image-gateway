@@ -54,12 +54,12 @@ async function deleteByPrefix(bucket: R2Bucket, prefix: string): Promise<number>
       }
       return deleted;
     }
-    await bucket.delete(page.objects.map(o => o.key));
+    await bucket.delete(page.objects.map((o) => o.key));
     deleted += page.objects.length;
   }
   console.warn(
     `R2 purge: hit round cap (${R2_PURGE_MAX_ROUNDS} × ${R2_PAGE_LIMIT}) after ${deleted} object(s), ` +
-    `可能仍有残留 under prefix "${prefix}"`,
+      `可能仍有残留 under prefix "${prefix}"`,
   );
   return deleted;
 }
@@ -73,8 +73,10 @@ export const recordCacheVariant = async (path: string, url: string, env: Binding
   if (!env.DB) return;
   try {
     await env.DB.prepare(
-      `INSERT INTO cache_variants (path, variant_url) VALUES (?, ?) ON CONFLICT(path, variant_url) DO NOTHING`
-    ).bind(path, url).run();
+      `INSERT INTO cache_variants (path, variant_url) VALUES (?, ?) ON CONFLICT(path, variant_url) DO NOTHING`,
+    )
+      .bind(path, url)
+      .run();
   } catch (e) {
     // Best-effort
   }
@@ -109,10 +111,12 @@ export const purgeFileCache = async (
     if (!env.DB) return;
     try {
       const { results } = await env.DB.prepare(
-        `SELECT variant_url FROM cache_variants WHERE path = ?`
-      ).bind(path).all();
+        `SELECT variant_url FROM cache_variants WHERE path = ?`,
+      )
+        .bind(path)
+        .all();
       const variantUrls = ((results as any[]) || [])
-        .map(row => row?.variant_url)
+        .map((row) => row?.variant_url)
         .filter((url): url is string => typeof url === 'string' && url.length > 0);
 
       await runWithConcurrency(variantUrls, PURGE_CONCURRENCY, async (url) => {
@@ -192,7 +196,7 @@ const prefixUpperBound = (prefix: string): string => {
 
 /** 目录下的缓存条目都归这个 key 前缀管（与 r2VariantBaseKeys 同一套归一化规则）。 */
 const directoryR2Prefixes = (dirPath: string): string[] =>
-  r2VariantBaseKeys(dirPath).map(baseKey => `${baseKey}/`);
+  r2VariantBaseKeys(dirPath).map((baseKey) => `${baseKey}/`);
 
 /**
  * Purge every cached variant of a whole directory (issue #17).
@@ -216,7 +220,11 @@ export const purgeDirectoryCache = async (
   origin: string,
   cache: EdgeCacheLike = caches.default,
 ): Promise<DirectoryPurgeResult> => {
-  const result: DirectoryPurgeResult = { r2Deleted: 0, edgeDeleted: 0, edgeSkipped: 0 };
+  const result: DirectoryPurgeResult = {
+    r2Deleted: 0,
+    edgeDeleted: 0,
+    edgeSkipped: 0,
+  };
 
   const normalized = normalizeR2Path(dirPath);
   if (!normalized) {
@@ -238,7 +246,7 @@ export const purgeDirectoryCache = async (
           console.error(`Failed to purge R2 variants under directory prefix "${prefix}":`, err);
           return 0;
         }
-      })
+      }),
     );
     for (const s of settled) {
       if (s.status === 'fulfilled') result.r2Deleted += s.value;
@@ -253,7 +261,7 @@ export const purgeDirectoryCache = async (
   const edgeAndD1Stage = async () => {
     const baseUrls = deletedPaths
       .slice(0, DIR_PURGE_MAX_EDGE_DELETES)
-      .map(deletedPath => `${origin}/${normalizeR2Path(deletedPath)}`);
+      .map((deletedPath) => `${origin}/${normalizeR2Path(deletedPath)}`);
     const remainingBudget = Math.max(0, DIR_PURGE_MAX_EDGE_DELETES - baseUrls.length);
 
     const dirPrefix = `${normalized}/`;
@@ -264,11 +272,13 @@ export const purgeDirectoryCache = async (
     if (env.DB) {
       try {
         const { results } = await env.DB.prepare(
-          `SELECT variant_url FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?) ORDER BY path LIMIT ?`
-        ).bind(normalized, dirPrefix, upperBound, DIR_PURGE_MAX_EDGE_DELETES + 1).all();
+          `SELECT variant_url FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?) ORDER BY path LIMIT ?`,
+        )
+          .bind(normalized, dirPrefix, upperBound, DIR_PURGE_MAX_EDGE_DELETES + 1)
+          .all();
 
         variantUrlsToDelete = ((results as any[]) || [])
-          .map(row => row?.variant_url)
+          .map((row) => row?.variant_url)
           .filter((url): url is string => typeof url === 'string' && url.length > 0)
           .slice(0, remainingBudget);
         d1QuerySucceeded = true;
@@ -278,8 +288,8 @@ export const purgeDirectoryCache = async (
     }
 
     const edgeTasks: Array<{ url: string; isVariant: boolean }> = [
-      ...baseUrls.map(url => ({ url, isVariant: false })),
-      ...variantUrlsToDelete.map(url => ({ url, isVariant: true })),
+      ...baseUrls.map((url) => ({ url, isVariant: false })),
+      ...variantUrlsToDelete.map((url) => ({ url, isVariant: true })),
     ];
 
     const settled = await runWithConcurrency(edgeTasks, PURGE_CONCURRENCY, async (item) => {
@@ -300,8 +310,10 @@ export const purgeDirectoryCache = async (
     if (env.DB && d1QuerySucceeded) {
       try {
         const del = await env.DB.prepare(
-          `DELETE FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?)`
-        ).bind(normalized, dirPrefix, upperBound).run();
+          `DELETE FROM cache_variants WHERE path = ? OR (path >= ? AND path < ?)`,
+        )
+          .bind(normalized, dirPrefix, upperBound)
+          .run();
         variantRows = Number((del as any)?.meta?.changes ?? 0);
       } catch (err) {
         console.error(`Failed to purge cache_variants under directory "${normalized}":`, err);
@@ -316,7 +328,7 @@ export const purgeDirectoryCache = async (
     // 清理不彻底必须留痕，否则下一个「图片删了还能访问」的反馈又只能靠猜
     console.warn(
       `Directory purge: ${result.edgeSkipped} edge cache entr(ies) under "${normalized}/" not purged ` +
-      `(cap ${DIR_PURGE_MAX_EDGE_DELETES} deletes/request); rely on 7-day immutable TTL`
+        `(cap ${DIR_PURGE_MAX_EDGE_DELETES} deletes/request); rely on 7-day immutable TTL`,
     );
   }
 

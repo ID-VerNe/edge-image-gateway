@@ -22,8 +22,18 @@ describe('Admin API Error Contract & Client Recovery', () => {
           ADMIN_RATE_LIMIT_PER_MIN: limit,
         },
         res: { status: 200 },
-        text: (msg: string, status: number, headers?: any) => ({ type: 'text', msg, status, headers }),
-        json: (body: any, status: number, headers?: any) => ({ type: 'json', body, status, headers }),
+        text: (msg: string, status: number, headers?: any) => ({
+          type: 'text',
+          msg,
+          status,
+          headers,
+        }),
+        json: (body: any, status: number, headers?: any) => ({
+          type: 'json',
+          body,
+          status,
+          headers,
+        }),
         executionCtx: { waitUntil: vi.fn() },
       } as unknown as Context;
     };
@@ -38,11 +48,17 @@ describe('Admin API Error Contract & Client Recovery', () => {
       const ip = '198.51.100.10';
       await rateLimitGuard(createMockContext(ip, '/admin/api/files', '1'), next);
       await rateLimitGuard(createMockContext(ip, '/admin/api/files', '1'), next);
-      const blocked = (await rateLimitGuard(createMockContext(ip, '/admin/api/files', '1'), next)) as any;
+      const blocked = (await rateLimitGuard(
+        createMockContext(ip, '/admin/api/files', '1'),
+        next,
+      )) as any;
 
       expect(blocked.type).toBe('json');
       expect(blocked.status).toBe(429);
-      expect(blocked.body).toEqual({ error: 'Too Many Requests', retryAfter: 60 });
+      expect(blocked.body).toEqual({
+        error: 'Too Many Requests',
+        retryAfter: 60,
+      });
       expect(blocked.headers).toEqual({ 'Retry-After': '60' });
     });
 
@@ -50,7 +66,10 @@ describe('Admin API Error Contract & Client Recovery', () => {
       const ip = '198.51.100.11';
       await rateLimitGuard(createMockContext(ip, '/public/photo.png', '1'), next);
       await rateLimitGuard(createMockContext(ip, '/public/photo.png', '1'), next);
-      const blocked = (await rateLimitGuard(createMockContext(ip, '/public/photo.png', '1'), next)) as any;
+      const blocked = (await rateLimitGuard(
+        createMockContext(ip, '/public/photo.png', '1'),
+        next,
+      )) as any;
 
       expect(blocked.type).toBe('text');
       expect(blocked.status).toBe(429);
@@ -70,7 +89,9 @@ describe('Admin API Error Contract & Client Recovery', () => {
     });
 
     it('redacts GitHub tokens and Bearer credentials in sanitizeErrorMessage', () => {
-      const msg = sanitizeErrorMessage(new Error('Failed with ghp_secret1234567890 and Bearer abc.def.ghi'));
+      const msg = sanitizeErrorMessage(
+        new Error('Failed with ghp_secret1234567890 and Bearer abc.def.ghi'),
+      );
       expect(msg).not.toContain('ghp_secret1234567890');
       expect(msg).not.toContain('abc.def.ghi');
       expect(msg).toContain('[redacted]');
@@ -93,7 +114,7 @@ describe('Admin API Error Contract & Client Recovery', () => {
           headers: { Cookie: cookie },
         }),
         env,
-        { waitUntil: () => {} } as any
+        { waitUntil: () => {} } as any,
       );
       expect(res.status).toBe(400);
       const data: any = await res.json();
@@ -117,7 +138,9 @@ describe('Admin API Error Contract & Client Recovery', () => {
       expect(NAVIGATION).toContain("await apiFetch('/admin/api/audit')");
       expect(TOKEN_ACTIONS).toContain("await apiFetch('/admin/api/stats/tokens')");
       expect(FILE_ACTIONS).toContain("await apiFetch('/admin/api/files/mutate'");
-      expect(FILE_ACTIONS).toContain("await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move'");
+      expect(FILE_ACTIONS).toContain(
+        "await apiFetch('/admin/api/files/' + encodeURIComponent(p) + '/move'",
+      );
       expect(FILE_ACTIONS).toContain("await apiFetch('/admin/api/files/sign'");
     });
   });

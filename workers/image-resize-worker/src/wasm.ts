@@ -25,6 +25,12 @@
 import type { DecodedImage } from './types';
 import { ResizeValidationError } from './utils';
 
+interface WasmImageData {
+  width: number;
+  height: number;
+  data: Uint8Array | Uint8ClampedArray;
+}
+
 // --- JPEG decoder (mozjpeg — emscripten module factory) ---
 
 import mozjpegDecFactory from '@jsquash/jpeg/codec/dec/mozjpeg_dec.js';
@@ -62,7 +68,7 @@ export async function decodeJpeg(bytes: Uint8Array): Promise<DecodedImage> {
   const mod = await jpegModulePromise;
   if (!mod) throw new ResizeValidationError('jpeg decoder not initialised', 500);
 
-  let img;
+  let img: WasmImageData | null | undefined;
   try {
     img = mod.decode(bytes, false);
   } catch (e: any) {
@@ -114,7 +120,7 @@ export async function decodeWebp(bytes: Uint8Array): Promise<DecodedImage> {
   const mod = await webpModulePromise;
   if (!mod) throw new ResizeValidationError('webp decoder not initialised', 500);
 
-  let img;
+  let img: WasmImageData | null | undefined;
   try {
     img = mod.decode(bytes);
   } catch (e: any) {
@@ -134,7 +140,10 @@ export async function decodeWebp(bytes: Uint8Array): Promise<DecodedImage> {
 
 // --- PNG decoder (squoosh_png — wasm-bindgen module) ---
 
-import { decode as pngDecode, initSync as pngInitSync } from '@jsquash/png/codec/pkg/squoosh_png.js';
+import {
+  decode as pngDecode,
+  initSync as pngInitSync,
+} from '@jsquash/png/codec/pkg/squoosh_png.js';
 // @ts-expect-error — wasm-bindgen sidecar .d.ts has named exports only,
 // but wrangler emits a default WebAssembly.Module at runtime.
 import PNG_DEC_WASM from '@jsquash/png/codec/pkg/squoosh_png_bg.wasm';
@@ -151,9 +160,9 @@ async function ensurePngDecInit(): Promise<void> {
 export async function decodePng(bytes: Uint8Array): Promise<DecodedImage> {
   await ensurePngDecInit();
 
-  let img;
+  let img: WasmImageData | null | undefined;
   try {
-    img = pngDecode(bytes) as any;
+    img = pngDecode(bytes) as WasmImageData;
   } catch (e: any) {
     throw new ResizeValidationError(`png decode failed: ${e?.message || String(e)}`, 422);
   }

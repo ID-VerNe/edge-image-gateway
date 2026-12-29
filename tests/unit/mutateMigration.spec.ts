@@ -31,10 +31,14 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
       new Request('http://localhost/admin/api/files/mutate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'rename', path: 'album/a.jpg', newPath: 'album/a.jpg' }),
+        body: JSON.stringify({
+          action: 'rename',
+          path: 'album/a.jpg',
+          newPath: 'album/a.jpg',
+        }),
       }),
       { DB: {} } as any,
-      ctx
+      ctx,
     );
     await waitOnExecutionContext(ctx);
 
@@ -55,7 +59,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         body: JSON.stringify({ targetDir: 'album' }),
       }),
       { DB: {} } as any,
-      ctx
+      ctx,
     );
     await waitOnExecutionContext(ctx);
 
@@ -66,17 +70,24 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
 
   it('rejects out-of-prefix paths with HTTP 403 on both /mutate rename and /:path/move', async () => {
     const upsertSpy = vi.spyOn(dbService, 'upsertTask').mockResolvedValue({ success: true } as any);
-    const app = buildApp({ tokenInfo: { pathPrefix: '/allowed' }, userEmail: 'token:scoped' });
+    const app = buildApp({
+      tokenInfo: { pathPrefix: '/allowed' },
+      userEmail: 'token:scoped',
+    });
 
     const ctx1 = createExecutionContext();
     const res1 = await app.fetch(
       new Request('http://localhost/admin/api/files/mutate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'rename', path: 'allowed/a.jpg', newPath: 'forbidden/a.jpg' }),
+        body: JSON.stringify({
+          action: 'rename',
+          path: 'allowed/a.jpg',
+          newPath: 'forbidden/a.jpg',
+        }),
       }),
       { DB: {} } as any,
-      ctx1
+      ctx1,
     );
     await waitOnExecutionContext(ctx1);
     expect(res1.status).toBe(403);
@@ -89,7 +100,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         body: JSON.stringify({ targetDir: 'forbidden' }),
       }),
       { DB: {} } as any,
-      ctx2
+      ctx2,
     );
     await waitOnExecutionContext(ctx2);
     expect(res2.status).toBe(403);
@@ -106,10 +117,14 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
       new Request('http://localhost/admin/api/files/mutate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'rename', path: 'a/old.png', newPath: 'a/new.png' }),
+        body: JSON.stringify({
+          action: 'rename',
+          path: 'a/old.png',
+          newPath: 'a/new.png',
+        }),
       }),
       { DB: {} } as any,
-      ctx1
+      ctx1,
     );
     await waitOnExecutionContext(ctx1);
 
@@ -125,7 +140,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         targetPath: 'a/new.png',
         status: 'pending',
         createdBy: 'ops@example.com',
-      })
+      }),
     );
 
     const ctx2 = createExecutionContext();
@@ -136,7 +151,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         body: JSON.stringify({ targetDir: 'b' }),
       }),
       { DB: {} } as any,
-      ctx2
+      ctx2,
     );
     await waitOnExecutionContext(ctx2);
 
@@ -151,7 +166,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         targetPath: 'b/old.png',
         status: 'pending',
         createdBy: 'ops@example.com',
-      })
+      }),
     );
   });
 
@@ -167,7 +182,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
         body: JSON.stringify({ targetDir: 'b' }),
       }),
       {} as any,
-      ctx
+      ctx,
     );
     await waitOnExecutionContext(ctx);
 

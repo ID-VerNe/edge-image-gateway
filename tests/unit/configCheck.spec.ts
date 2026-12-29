@@ -10,7 +10,7 @@ describe('envSchema (Zod Config Validation)', () => {
       GITHUB_TOKEN: 'ghp_abc123',
       SIGN_SECRET: 'secret_key_123456',
       ENVIRONMENT: 'production',
-      ENABLE_SIGNATURE: 'true'
+      ENABLE_SIGNATURE: 'true',
     };
 
     const result = envSchema.safeParse(validEnv);
@@ -25,13 +25,13 @@ describe('envSchema (Zod Config Validation)', () => {
       GITHUB_REPO: 'test-repo',
       GITHUB_BRANCH: 'main',
       GITHUB_TOKEN: 'ghp_abc123',
-      SIGN_SECRET: 'secret_key_123456'
+      SIGN_SECRET: 'secret_key_123456',
     };
 
     const result = envSchema.safeParse(invalidEnv);
     expect(result.success).toBe(false);
     if (!result.success) {
-      const errs = result.error.issues.map(e => e.path[0]);
+      const errs = result.error.issues.map((e) => e.path[0]);
       expect(errs).toContain('GITHUB_USER');
     }
   });
@@ -42,7 +42,7 @@ describe('envSchema (Zod Config Validation)', () => {
       GITHUB_REPO: 'test-repo',
       GITHUB_BRANCH: 'main',
       GITHUB_TOKEN: 'ghp_abc123',
-      SIGN_SECRET: 'secret_key_123456'
+      SIGN_SECRET: 'secret_key_123456',
     };
 
     const result = envSchema.safeParse(envWithMissingOptionals);
@@ -61,7 +61,7 @@ describe('envSchema (Zod Config Validation)', () => {
       GITHUB_BRANCH: 'main',
       GITHUB_TOKEN: 'ghp_abc123',
       SIGN_SECRET: 'secret_key_123456',
-      CF_API_TOKEN: 'token_xxx'
+      CF_API_TOKEN: 'token_xxx',
       // Missing CF_ZONE_ID
     };
 
@@ -80,7 +80,7 @@ describe('envSchema (Zod Config Validation)', () => {
       GITHUB_BRANCH: 'main',
       GITHUB_TOKEN: 'ghp_abc123',
       SIGN_SECRET: 'secret_key_123456',
-      TELEGRAM_BOT_TOKEN: 'bot:123'
+      TELEGRAM_BOT_TOKEN: 'bot:123',
       // Missing TELEGRAM_CHAT_ID
     };
 
@@ -106,8 +106,8 @@ describe('checkConfig (Admin & D1 Diagnostic Warnings)', () => {
     const res = checkConfig(validCoreEnv);
     expect(res.ok).toBe(true);
     expect(res.warnings).toHaveLength(2);
-    expect(res.warnings.some(w => w.includes('ADMIN_EMAILS'))).toBe(true);
-    expect(res.warnings.some(w => w.includes('DB'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('ADMIN_EMAILS'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('DB'))).toBe(true);
   });
 
   it('配置了 ADMIN_EMAILS 和 DB 后不产生告警且不泄露邮箱值', () => {

@@ -27,55 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 换行符守卫：仓库内所有文本文件必须以 LF 存储在索引里（见 .gitattributes）。
-      # PR #13 曾把 5 个文件整文件写成 CRLF，diff 从 208+/12- 膨胀到 784-/1038+，
-      # 并与三个并行 PR 全文冲突；根因是当时用 GitHub API 直接建 blob，
-      # 读的是 Windows 工作区的 CRLF 字节，绕过了 git 的 clean filter。
-      #
-      # 这里查的是**索引**（= 将要提交的字节），不是工作区：
-      #   1. 索引与平台无关，Windows 上 core.autocrlf=true 也不会造成假红；
-      #   2. API 建 blob 那类事故里工作区是 LF、索引才是 CRLF，只扫工作区会漏。
-      #
-      # 两段检查，覆盖 `git ls-files --eol` 的四种分类（lf / crlf / mixed / -text）：
-      #   (1) i/crlf、i/mixed —— 明确的 CRLF，或 LF 里混进 CR。
-      #   (2) i/-text 但**没有** attr/-text —— 这一类会被 (1) 整段漏掉：
-      #       既有「含孤立 CR（abc\rdef）或双 CR（\r\r\n）的文本文件」，
-      #       也有「未被 .gitattributes 声明为 binary 的二进制文件」。
-      #       两者都不是我们想要的索引状态：前者会让 diff 出现假变化，
-      #       后者说明二进制白名单漏了这个扩展名。
-      #       已声明 binary 的文件 attr 为 attr/-text，被 $3 条件排除，不会误伤。
-      - name: Line endings (LF only)
-        run: |
-          set -euo pipefail
-          total=$(git ls-files | wc -l)
-          fail=0
-
-          bad=$(git ls-files --eol | grep -E '^i/(crlf|mixed)' || true)
-          if [ -n "$bad" ]; then
-            echo "::error::CRLF or mixed line endings found in the index; files must be stored as LF. See .gitattributes."
-            printf '%s\n' "$bad" | sed -e 's/^/  /'
-            fail=1
-          fi
-
-          odd=$(git ls-files --eol | awk '$1=="i/-text" && $3 !~ /attr\/-text/ {print "  " $0}')
-          if [ -n "$odd" ]; then
-            echo "::error::Files reported as i/-text without an explicit binary declaration. Either the text contains a stray CR, or the file is binary but its extension is missing from .gitattributes."
-            printf '%s\n' "$odd"
-            fail=1
-          fi
-
-          if [ "$fail" -ne 0 ]; then
-            echo
-            echo "怎么修："
-            echo "  - 文本文件 → 直接重写为 LF 再提交。"
-            echo "  - 二进制文件 → 在 .gitattributes 里把该扩展名标成 binary。"
-            echo "  - 已有克隆的工作区还是 CRLF 时，可用下面这条一次性重建；"
-            echo "    **执行前务必确保工作区干净（git status 无未提交改动），否则未提交的内容会丢失**："
-            echo "      git config core.autocrlf input && git rm -r --cached -q . && git reset --hard"
-            exit 1
-          fi
-          echo "OK: all $total tracked files use LF in the index."
-
       - uses: pnpm/action-setup@v4
         with:
           version: 10.27.0
@@ -85,8 +36,15 @@ jobs:
           node-version: '20'
           cache: pnpm
 
+      # 换行符守卫：与本地 pre-commit 共用 scripts/check-eol.mjs，检查索引中的 LF 约束与二进制白名单
+      - name: Line endings (LF only)
+        run: pnpm check:eol
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Lint & Format
+        run: pnpm check
 
       # vitest 的 @cloudflare/vitest-pool-workers 需要仓库根部的 wrangler 配置
       - name: Provide wrangler config for tests
@@ -100,15 +58,49 @@ jobs:
       - name: Docs links
         run: pnpm check:docs
 
+      - name: Bundle dry-run
+        run: pnpm check:bundle
+
       - name: Test
         run: pnpm test
+
+  verify-workers:
+    name: Verify Worker (${{ matrix.worker }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        worker:
+          - image-resize-worker
+          - resize-proxy
+    defaults:
+      run:
+        working-directory: workers/${{ matrix.worker }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: workers/${{ matrix.worker }}/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
 
   # 部署前置检查：仓库没配齐 Secrets 时**跳过**而不是让 master 变红。
   # 之前 Deploy 恒红的一部分原因就是密钥缺失时直接 exit 1；现在把缺失项列成告警，
   # 配好之后下一次 master push 自动恢复部署，不需要再改 workflow。
   preflight:
     name: Deploy Preflight
-    needs: verify
+    needs: [verify, verify-workers]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     outputs:
@@ -144,9 +136,12 @@ jobs:
 
   deploy:
     name: Deploy
-    needs: [verify, preflight]
+    needs: [verify, verify-workers, preflight]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master' && needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://img.yuuverne.site
     steps:
       - uses: actions/checkout@v4
 
@@ -202,3 +197,68 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy --env production
+
+      - name: Verify production healthz
+        env:
+          HEALTHZ_URL: https://img.yuuverne.site/healthz
+        run: |
+          set -uo pipefail
+          max_attempts=6
+          backoffs=(5 10 15 20 20)
+          body_file=$(mktemp)
+          trap 'rm -f "$body_file"' EXIT
+
+          last_http_code="000"
+          last_status="unknown"
+          last_issues="[]"
+          last_error=""
+
+          for attempt in $(seq 1 "$max_attempts"); do
+            http_code=$(curl -sS --connect-timeout 10 --max-time 15 -o "$body_file" -w '%{http_code}' "$HEALTHZ_URL" 2>/dev/null) || http_code="000"
+            last_http_code="$http_code"
+
+            eval_out=$(HEALTHZ_HTTP_CODE="$http_code" HEALTHZ_BODY_FILE="$body_file" node -e '
+              const fs = require("node:fs");
+              const code = process.env.HEALTHZ_HTTP_CODE || "000";
+              let parsed;
+              try {
+                parsed = JSON.parse(fs.readFileSync(process.env.HEALTHZ_BODY_FILE, "utf8"));
+              } catch {
+                console.log(JSON.stringify({ pass: false, status: "invalid_json", issues: [], error: "Response body is not valid JSON" }));
+                process.exit(0);
+              }
+              const status = typeof parsed?.status === "string" ? parsed.status : "unknown";
+              const issues = Array.isArray(parsed?.issues) ? parsed.issues : [];
+              const pass = code === "200" && parsed?.ok === true;
+              console.log(JSON.stringify({ pass, status, issues, error: pass ? "" : `HTTP ${code}, ok=${String(parsed?.ok)}` }));
+            ')
+
+            pass=$(printf '%s' "$eval_out" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(String(d.pass));')
+            last_status=$(printf '%s' "$eval_out" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(String(d.status));')
+            last_issues=$(printf '%s' "$eval_out" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(JSON.stringify(d.issues));')
+            last_error=$(printf '%s' "$eval_out" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(String(d.error));')
+
+            if [ "$pass" = "true" ]; then
+              echo "OK: ${HEALTHZ_URL} returned HTTP 200 with ok=true (status=${last_status}) on attempt ${attempt}/${max_attempts}."
+              exit 0
+            fi
+
+            echo "Attempt ${attempt}/${max_attempts} failed: HTTP ${last_http_code}, status=${last_status}, issues=${last_issues} (${last_error})"
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              delay="${backoffs[$((attempt - 1))]}"
+              echo "Retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+          {
+            echo "### Production /healthz Verification Failed"
+            echo ""
+            echo "- **URL**: \`${HEALTHZ_URL}\`"
+            echo "- **HTTP Status**: \`${last_http_code}\`"
+            echo "- **Health Status**: \`${last_status}\`"
+            echo "- **Issues**: \`${last_issues}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::Production /healthz probe failed after ${max_attempts} attempts (HTTP ${last_http_code}, status=${last_status}, issues=${last_issues})"
+          exit 1

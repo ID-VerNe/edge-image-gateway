@@ -1,0 +1,13 @@
+pre-commit:
+  parallel: true
+  commands:
+    check-eol:
+      run: pnpm check:eol
+    check-docs:
+      glob: '*.md'
+      run: pnpm check:docs
+
+pre-push:
+  commands:
+    typecheck:
+      run: pnpm typecheck

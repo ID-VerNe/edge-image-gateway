@@ -21,10 +21,11 @@ const isAdminUser = (c: any): boolean => {
 
 mutateApi.post('/mkdir', async (c) => {
   try {
-    const body = await c.req.json() as any;
+    const body = (await c.req.json()) as any;
     let path = (body.path || '').replace(/^\/+|\/+$/g, '');
     if (!path) return c.json({ error: 'Path is required' }, 400);
-    if (!normalizePath('/' + path)) return c.json({ error: 'Invalid path or path traversal detected' }, 400);
+    if (!normalizePath('/' + path))
+      return c.json({ error: 'Invalid path or path traversal detected' }, 400);
 
     const tokenInfo = c.get('tokenInfo' as any);
     const prefixCheck = checkPathPrefix(tokenInfo, path);
@@ -37,7 +38,7 @@ mutateApi.post('/mkdir', async (c) => {
       fullPath,
       repo,
       Buffer.from('Folder kept alive by Edge Image Gateway').toString('base64'),
-      `Create folder ${path} via Admin UI`
+      `Create folder ${path} via Admin UI`,
     );
 
     if (!githubRes.ok) {
@@ -79,7 +80,12 @@ mutateApi.delete('/*', async (c) => {
 
     if (isDir) {
       if (!path) {
-        return c.json({ error: 'Empty path deletion is not allowed. Specify a directory path.' }, 400);
+        return c.json(
+          {
+            error: 'Empty path deletion is not allowed. Specify a directory path.',
+          },
+          400,
+        );
       }
       if (confirm !== 'true') {
         return c.json({ error: 'Directory deletion requires confirm=true parameter' }, 400);
@@ -89,14 +95,17 @@ mutateApi.delete('/*', async (c) => {
       if (!treeData) return c.json({ error: 'Failed to fetch repository tree' }, 500);
 
       const prefix = path ? `${path}/` : '';
-      const itemsToDelete = treeData.tree.filter((item: any) =>
-        item.type === 'blob' && (item.path === path || item.path.startsWith(prefix))
+      const itemsToDelete = treeData.tree.filter(
+        (item: any) => item.type === 'blob' && (item.path === path || item.path.startsWith(prefix)),
       );
 
       if (itemsToDelete.length > MAX_DELETE_BATCH) {
-        return c.json({
-          error: `Too many files to delete (${itemsToDelete.length}). Maximum is ${MAX_DELETE_BATCH} per request.`
-        }, 400);
+        return c.json(
+          {
+            error: `Too many files to delete (${itemsToDelete.length}). Maximum is ${MAX_DELETE_BATCH} per request.`,
+          },
+          400,
+        );
       }
 
       let deletedCount = 0;
@@ -110,7 +119,7 @@ mutateApi.delete('/*', async (c) => {
           item.path,
           repo,
           item.sha,
-          `Delete ${item.path} (recursive dir delete) via Admin UI`
+          `Delete ${item.path} (recursive dir delete) via Admin UI`,
         );
         if (delRes.ok) {
           deletedCount++;
@@ -121,8 +130,12 @@ mutateApi.delete('/*', async (c) => {
 
       if (deletedCount > 0 && c.env.DB) {
         const batch = [
-          c.env.DB.prepare(`UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`).bind(deletedBytes, deletedCount, repo.meta.id),
-          ...deletedPaths.map((deletedPath: string) => c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(deletedPath))
+          c.env.DB.prepare(
+            `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`,
+          ).bind(deletedBytes, deletedCount, repo.meta.id),
+          ...deletedPaths.map((deletedPath: string) =>
+            c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(deletedPath),
+          ),
         ];
         await c.env.DB.batch(batch);
       }
@@ -130,7 +143,7 @@ mutateApi.delete('/*', async (c) => {
       if (deletedCount > 0) {
         // 目录删除不阻塞响应：R2 按前缀一次清、边缘逐条删（有上限），见 utils/cache.ts
         c.executionCtx.waitUntil(
-          purgeDirectoryCache(path, deletedPaths, c.env, new URL(c.req.url).origin)
+          purgeDirectoryCache(path, deletedPaths, c.env, new URL(c.req.url).origin),
         );
       }
 
@@ -145,7 +158,7 @@ mutateApi.delete('/*', async (c) => {
       path,
       repo,
       fileData.sha,
-      `Delete ${path} via Admin UI`
+      `Delete ${path} via Admin UI`,
     );
 
     if (!delRes.ok) {
@@ -192,8 +205,13 @@ const retry = async <T>(fn: () => Promise<T>, label: string): Promise<T> => {
       lastErr = e;
       if (attempt < MAX_RETRIES - 1) {
         const delay = 1000 * Math.pow(2, attempt);
-        logger.warn('migration_retry', { label, attempt: attempt + 1, delay, error: e.message });
-        await new Promise(r => setTimeout(r, delay));
+        logger.warn('migration_retry', {
+          label,
+          attempt: attempt + 1,
+          delay,
+          error: e.message,
+        });
+        await new Promise((r) => setTimeout(r, delay));
       }
     }
   }
@@ -205,10 +223,7 @@ const runWithTimeout = <T>(promise: Promise<T>, ms: number, label: string): Prom
   const timeout = new Promise<T>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`Migration timed out after ${ms}ms: ${label}`)), ms);
   });
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    timeout,
-  ]);
+  return Promise.race([promise.finally(() => clearTimeout(timer)), timeout]);
 };
 
 export const sanitizeMigrationError = (err: unknown): string => {
@@ -223,7 +238,10 @@ export const runMigration = async (taskId: string, c: any) => {
       try {
         await dbService.upsertTask(db, task);
       } catch (e: any) {
-        logger.error('d1_persist_task_failed', { id: taskId, error: e.message });
+        logger.error('d1_persist_task_failed', {
+          id: taskId,
+          error: e.message,
+        });
       }
     }
   };
@@ -234,8 +252,10 @@ export const runMigration = async (taskId: string, c: any) => {
     task = null;
     if (db) {
       try {
-        task = await dbService.getTask(db, taskId) as MigrationTask | null;
-      } catch (e) { /* fallback below */ }
+        task = (await dbService.getTask(db, taskId)) as MigrationTask | null;
+      } catch (e) {
+        /* fallback below */
+      }
     }
 
     if (!task) return;
@@ -247,130 +267,155 @@ export const runMigration = async (taskId: string, c: any) => {
     let targetRepo: ResolvedRepo | null = null;
     let sourceSha: string | null = null;
 
-    await runWithTimeout((async () => {
-
-      if (t.status === 'pending') {
-        sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead');
-        const sourceData = await retry(async () => {
-          const data = await githubService.getFile(t.sourcePath, sourceRepo!);
-          if (!data || Array.isArray(data)) throw new Error('Source file not found');
-          return data;
-        }, 'getFile');
-        sourceSha = sourceData.sha;
-        const content = await retry(
-          () => githubService.getFileContentBase64(t.sourcePath, sourceRepo!, sourceData, c.env),
-          'getFileContentBase64'
-        );
-        const fileSize = sourceData.size || 0;
-        targetRepo = await retry(() => resolveForWrite(c.env, fileSize), 'resolveForWrite');
-
-        const putRes = await retry(async () => {
-          const res = await githubService.putFile(
-            t.targetPath,
-            targetRepo!,
-            content,
-            `Move ${t.sourcePath} (Task: ${taskId})`
+    await runWithTimeout(
+      (async () => {
+        if (t.status === 'pending') {
+          sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead');
+          const sourceData = await retry(async () => {
+            const data = await githubService.getFile(t.sourcePath, sourceRepo!);
+            if (!data || Array.isArray(data)) throw new Error('Source file not found');
+            return data;
+          }, 'getFile');
+          sourceSha = sourceData.sha;
+          const content = await retry(
+            () => githubService.getFileContentBase64(t.sourcePath, sourceRepo!, sourceData, c.env),
+            'getFileContentBase64',
           );
-          if (!res.ok) throw new Error(`Copy failed: HTTP ${res.status}`);
-          return res;
-        }, 'putFile');
+          const fileSize = sourceData.size || 0;
+          targetRepo = await retry(() => resolveForWrite(c.env, fileSize), 'resolveForWrite');
 
-        let putVerified = false;
-        try {
-          const putJson = await putRes.json() as any;
-          if (putJson?.content?.sha) {
-            putVerified = true;
-          }
-        } catch {
-          // Non-JSON or empty response body; verify via HEAD in copied stage
-        }
-
-        t.lastUpdate = Date.now();
-        t.fileSize = fileSize;
-        t.sourceRepoId = sourceRepo.meta.id;
-        t.targetRepoId = targetRepo.meta.id;
-
-        if (putVerified) {
-          t.status = 'verified';
-          await persistTask(t);
-        } else {
-          t.status = 'copied';
-        }
-      }
-
-      if (t.status === 'copied') {
-        if (!targetRepo) {
-          targetRepo = await retry(() => resolveForRead(t.targetPath, c.env), 'resolveForRead(verify)');
-        }
-        await retry(async () => {
-          const exists = await githubService.fileExists(t.targetPath, targetRepo!);
-          if (!exists) throw new Error('Target verification failed');
-        }, 'fileExists(verify)');
-
-        t.status = 'verified';
-        t.lastUpdate = Date.now();
-        await persistTask(t);
-      }
-
-      if (t.status === 'verified') {
-        if (!sourceRepo) {
-          sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead(delete)');
-        }
-        if (!sourceSha) {
-          const sourceData = await githubService.getFile(t.sourcePath, sourceRepo);
-          if (sourceData && !Array.isArray(sourceData)) {
-            sourceSha = sourceData.sha;
-          }
-        }
-        if (sourceSha) {
-          await retry(async () => {
-            const delRes = await githubService.deleteFile(
-              t.sourcePath,
-              sourceRepo!,
-              sourceSha!,
-              `Delete source after migration ${taskId}`
+          const putRes = await retry(async () => {
+            const res = await githubService.putFile(
+              t.targetPath,
+              targetRepo!,
+              content,
+              `Move ${t.sourcePath} (Task: ${taskId})`,
             );
-            if (!delRes.ok && delRes.status !== 404) throw new Error(`Source deletion failed (${delRes.status})`);
-          }, 'deleteFile');
-        }
-        t.status = 'src_deleted';
-        t.lastUpdate = Date.now();
-      }
+            if (!res.ok) throw new Error(`Copy failed: HTTP ${res.status}`);
+            return res;
+          }, 'putFile');
 
-      if (t.status === 'src_deleted') {
-        const size = t.fileSize || 0;
-        if (db && t.targetRepoId && t.sourceRepoId) {
+          let putVerified = false;
           try {
-            const batch = [
-              db.prepare(`UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + 1 WHERE id = ?`).bind(size, t.targetRepoId),
-              db.prepare(`INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`).bind(t.targetPath, t.targetRepoId, size),
-              db.prepare(`UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1) WHERE id = ?`).bind(size, t.sourceRepoId),
-              db.prepare(`DELETE FROM paths WHERE path = ?`).bind(t.sourcePath)
-            ];
-            await db.batch(batch);
-          } catch (e: any) {
-            logger.error('d1_migration_commit_failed', { id: taskId, error: e.message });
+            const putJson = (await putRes.json()) as any;
+            if (putJson?.content?.sha) {
+              putVerified = true;
+            }
+          } catch {
+            // Non-JSON or empty response body; verify via HEAD in copied stage
+          }
+
+          t.lastUpdate = Date.now();
+          t.fileSize = fileSize;
+          t.sourceRepoId = sourceRepo.meta.id;
+          t.targetRepoId = targetRepo.meta.id;
+
+          if (putVerified) {
+            t.status = 'verified';
+            await persistTask(t);
+          } else {
+            t.status = 'copied';
           }
         }
 
-        t.status = 'indexed';
-        t.lastUpdate = Date.now();
-      }
+        if (t.status === 'copied') {
+          if (!targetRepo) {
+            targetRepo = await retry(
+              () => resolveForRead(t.targetPath, c.env),
+              'resolveForRead(verify)',
+            );
+          }
+          await retry(async () => {
+            const exists = await githubService.fileExists(t.targetPath, targetRepo!);
+            if (!exists) throw new Error('Target verification failed');
+          }, 'fileExists(verify)');
 
-      if (t.status === 'indexed') {
-        c.executionCtx.waitUntil(purgeFileCache(t.sourcePath, c.env, new URL(c.req.url).origin));
+          t.status = 'verified';
+          t.lastUpdate = Date.now();
+          await persistTask(t);
+        }
 
-        t.status = 'done';
-        t.lastUpdate = Date.now();
-        await persistTask(t);
-        c.executionCtx.waitUntil(logger.recordAudit(c, 'MOVE_FILE', {
-          source: t.sourcePath,
-          target: t.targetPath
-        }));
-      }
+        if (t.status === 'verified') {
+          if (!sourceRepo) {
+            sourceRepo = await retry(
+              () => resolveForRead(t.sourcePath, c.env),
+              'resolveForRead(delete)',
+            );
+          }
+          if (!sourceSha) {
+            const sourceData = await githubService.getFile(t.sourcePath, sourceRepo);
+            if (sourceData && !Array.isArray(sourceData)) {
+              sourceSha = sourceData.sha;
+            }
+          }
+          if (sourceSha) {
+            await retry(async () => {
+              const delRes = await githubService.deleteFile(
+                t.sourcePath,
+                sourceRepo!,
+                sourceSha!,
+                `Delete source after migration ${taskId}`,
+              );
+              if (!delRes.ok && delRes.status !== 404)
+                throw new Error(`Source deletion failed (${delRes.status})`);
+            }, 'deleteFile');
+          }
+          t.status = 'src_deleted';
+          t.lastUpdate = Date.now();
+        }
 
-    })(), MIGRATION_TIMEOUT_MS, `migration:${taskId}`);
+        if (t.status === 'src_deleted') {
+          const size = t.fileSize || 0;
+          if (db && t.targetRepoId && t.sourceRepoId) {
+            try {
+              const batch = [
+                db
+                  .prepare(
+                    `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + 1 WHERE id = ?`,
+                  )
+                  .bind(size, t.targetRepoId),
+                db
+                  .prepare(
+                    `INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`,
+                  )
+                  .bind(t.targetPath, t.targetRepoId, size),
+                db
+                  .prepare(
+                    `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1) WHERE id = ?`,
+                  )
+                  .bind(size, t.sourceRepoId),
+                db.prepare(`DELETE FROM paths WHERE path = ?`).bind(t.sourcePath),
+              ];
+              await db.batch(batch);
+            } catch (e: any) {
+              logger.error('d1_migration_commit_failed', {
+                id: taskId,
+                error: e.message,
+              });
+            }
+          }
 
+          t.status = 'indexed';
+          t.lastUpdate = Date.now();
+        }
+
+        if (t.status === 'indexed') {
+          c.executionCtx.waitUntil(purgeFileCache(t.sourcePath, c.env, new URL(c.req.url).origin));
+
+          t.status = 'done';
+          t.lastUpdate = Date.now();
+          await persistTask(t);
+          c.executionCtx.waitUntil(
+            logger.recordAudit(c, 'MOVE_FILE', {
+              source: t.sourcePath,
+              target: t.targetPath,
+            }),
+          );
+        }
+      })(),
+      MIGRATION_TIMEOUT_MS,
+      `migration:${taskId}`,
+    );
   } catch (err: any) {
     console.error(`Migration ${taskId} failed:`, err);
     if (db) {
@@ -389,7 +434,10 @@ export const runMigration = async (taskId: string, c: any) => {
         };
         await dbService.upsertTask(db, failedTask);
       } catch (e) {
-        logger.error('d1_persist_migration_failure_failed', { id: taskId, error: String(e) });
+        logger.error('d1_persist_migration_failure_failed', {
+          id: taskId,
+          error: String(e),
+        });
       }
     }
   }
@@ -410,7 +458,7 @@ const enqueueMigrationTask = async (c: any, sourcePath: string, targetPath: stri
     status: 'pending',
     startTime: Date.now(),
     lastUpdate: Date.now(),
-    createdBy: c.get('user')?.email || 'unknown'
+    createdBy: c.get('user')?.email || 'unknown',
   };
 
   if (c.env.DB) {
@@ -423,7 +471,7 @@ const enqueueMigrationTask = async (c: any, sourcePath: string, targetPath: stri
 
 mutateApi.post('/mutate', async (c) => {
   try {
-    const body = await c.req.json() as any;
+    const body = (await c.req.json()) as any;
     const { action, path, newPath } = body;
 
     if (action === 'rename') {
@@ -448,7 +496,7 @@ mutateApi.get('/migrations/:id', async (c) => {
 
   if (c.env.DB) {
     try {
-      const task = await dbService.getTask(c.env.DB, taskId) as MigrationTask | null;
+      const task = (await dbService.getTask(c.env.DB, taskId)) as MigrationTask | null;
       if (task) {
         if (!isAdmin && tokenInfo?.pathPrefix) {
           const prefixCheck = checkPathPrefix(tokenInfo, task.sourcePath, task.targetPath);
@@ -456,7 +504,9 @@ mutateApi.get('/migrations/:id', async (c) => {
         }
         return c.json(task);
       }
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      /* ignore */
+    }
   }
 
   return c.json({ error: 'Task not found' }, 404);
@@ -464,7 +514,7 @@ mutateApi.get('/migrations/:id', async (c) => {
 
 mutateApi.post('/:path{.+}/move', async (c) => {
   try {
-    const body = await c.req.json() as any;
+    const body = (await c.req.json()) as any;
     const sourcePath = c.req.param('path');
     const targetDir = (body.targetDir || '').replace(/^\/+|\/+$/g, '');
     if (!normalizePath('/' + sourcePath) || (targetDir && !normalizePath('/' + targetDir))) {
