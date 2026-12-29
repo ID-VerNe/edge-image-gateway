@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   normalizeTransformParams,
+  normalizeTransformParamsWithMeta,
+  formatTransformAdjustments,
   toSearchParams,
   hasTransformParams,
   buildVariantUrl,
@@ -13,6 +15,7 @@ import {
 import { r2Cache } from '../../src/utils/r2Cache';
 
 const norm = (qs: string) => normalizeTransformParams(new URLSearchParams(qs));
+const normMeta = (qs: string) => normalizeTransformParamsWithMeta(new URLSearchParams(qs));
 
 describe('transformParams 归一化与 clamp (#11)', () => {
   it('clamp w/h 到 [16, 4096] 并取整', () => {
@@ -49,25 +52,88 @@ describe('transformParams 归一化与 clamp (#11)', () => {
     }
   });
 
-  it('fit 只放行后端支持的枚举', () => {
+  it('fit 只放行后端支持的枚举，且无 w/h 时被丢弃', () => {
     for (const fit of ALLOWED_FITS) {
-      expect(norm(`fit=${fit}`).fit).toBe(fit);
+      expect(norm(`w=100&fit=${fit}`).fit).toBe(fit);
+      // 无尺寸时丢弃孤立 fit
+      expect(norm(`fit=${fit}`)).toEqual({});
+      expect(hasTransformParams(norm(`fit=${fit}`))).toBe(false);
     }
-    expect(norm('fit=bogus')).toEqual({});
+    expect(norm('w=100&fit=bogus')).toEqual({ w: 100 });
     // issue 建议里的 outside 两个后端都不支持（会 422），不纳入白名单
-    expect(norm('fit=outside')).toEqual({});
-    expect(norm('fit=COVER').fit).toBe('cover');
+    expect(norm('w=100&fit=outside')).toEqual({ w: 100 });
+    expect(norm('w=100&fit=COVER').fit).toBe('cover');
+  });
+
+  it('支持纯质量参数 ?q=80，同时丢弃孤立 fit/enlarge', () => {
+    expect(norm('q=80')).toEqual({ q: 80 });
+    expect(hasTransformParams(norm('q=80'))).toBe(true);
+    expect(toSearchParams(norm('q=80')).toString()).toBe('q=80');
+
+    expect(norm('q=80&fit=inside&enlarge=1')).toEqual({ q: 80 });
+    expect(hasTransformParams(norm('q=80&fit=inside&enlarge=1'))).toBe(true);
+  });
+
+  it('enlarge 仅在有尺寸且为 1/true 时保留并序列化为 enlarge=1', () => {
+    expect(norm('w=300&enlarge=1')).toEqual({ w: 300, enlarge: true });
+    expect(norm('w=300&enlarge=true')).toEqual({ w: 300, enlarge: true });
+    expect(norm('w=300&enlarge=TRUE')).toEqual({ w: 300, enlarge: true });
+    expect(toSearchParams(norm('w=300&enlarge=true')).toString()).toBe('w=300&enlarge=1');
+
+    expect(norm('w=300&enlarge=0')).toEqual({ w: 300 });
+    expect(norm('w=300&enlarge=false')).toEqual({ w: 300 });
+    expect(norm('w=300&enlarge=yes')).toEqual({ w: 300 });
+    expect(toSearchParams(norm('w=300&enlarge=0')).toString()).toBe('w=300');
+
+    // 无尺寸时丢弃 enlarge
+    expect(norm('enlarge=1')).toEqual({});
+    expect(hasTransformParams(norm('enlarge=1'))).toBe(false);
   });
 
   it('toSearchParams 只输出存活参数，顺序稳定', () => {
     expect(norm('fit=cover&q=0&h=1&w=1')).toEqual({ w: 16, h: 16, q: 1, fit: 'cover' });
     expect(toSearchParams(norm('fit=cover&q=0&h=1&w=1')).toString()).toBe('w=16&h=16&q=1&fit=cover');
+    expect(toSearchParams(norm('enlarge=true&fit=cover&q=80&h=200&w=300')).toString()).toBe(
+      'w=300&h=200&q=80&fit=cover&enlarge=1',
+    );
     expect(toSearchParams(norm('w=abc')).toString()).toBe('');
   });
 
   it('无变换参数时 hasTransformParams 为 false', () => {
     expect(hasTransformParams(norm(''))).toBe(false);
     expect(hasTransformParams(norm('w=800'))).toBe(true);
+    expect(hasTransformParams(norm('q=80'))).toBe(true);
+    expect(hasTransformParams(norm('fit=inside'))).toBe(false);
+  });
+
+  it('normalizeTransformParamsWithMeta 记录收敛/取整/丢弃诊断信息', () => {
+    expect(normMeta('w=300&h=200&q=80&fit=cover&enlarge=1').adjustments).toEqual([]);
+    expect(formatTransformAdjustments(normMeta('w=300').adjustments)).toBeNull();
+
+    const clamped = normMeta('w=99999&h=1&q=0&fit=crop&enlarge=maybe');
+    expect(clamped.params).toEqual({ w: 4096, h: 16, q: 1 });
+    expect(clamped.adjustments).toEqual([
+      'w:clamped=4096',
+      'h:clamped=16',
+      'q:clamped=1',
+      'fit:dropped',
+      'enlarge:dropped',
+    ]);
+    expect(formatTransformAdjustments(clamped.adjustments)).toBe(
+      'w:clamped=4096, h:clamped=16, q:clamped=1, fit:dropped, enlarge:dropped',
+    );
+
+    const orphaned = normMeta('w=abc&fit=inside&enlarge=1');
+    expect(orphaned.params).toEqual({});
+    expect(orphaned.adjustments).toEqual([
+      'w:dropped',
+      'fit:dropped(no-dims)',
+      'enlarge:dropped(no-dims)',
+    ]);
+
+    const rounded = normMeta('w=100.6&q=80.4');
+    expect(rounded.params).toEqual({ w: 101, q: 80 });
+    expect(rounded.adjustments).toEqual(['w:rounded=101', 'q:rounded=80']);
   });
 });
 
@@ -88,14 +154,14 @@ describe('clamp 后 key / URL / 后端参数一致 (#11)', () => {
     );
   });
 
-  it('变体 URL 的 query 与 R2 key 完全一致（同源保证）', () => {
-    const reqUrl = new URL('https://img.example.com/a.jpg?w=1&h=99999&q=0&fit=bogus&foo=bar');
+  it('变体 URL 的 query 与 R2 key 完全一致（同源保证，含 enlarge=1）', () => {
+    const reqUrl = new URL('https://img.example.com/a.jpg?w=1&h=99999&q=0&fit=bogus&enlarge=true&foo=bar');
     const t = normalizeTransformParams(reqUrl.searchParams);
     const variantUrl = buildVariantUrl(reqUrl, t);
     const key = r2Cache.generateKey('/a.jpg', toSearchParams(t));
 
     // 非变换参数不进入缓存 key，被丢弃的非法值同样不进入
-    expect(variantUrl).toBe('https://img.example.com/a.jpg?w=16&h=4096&q=1');
+    expect(variantUrl).toBe('https://img.example.com/a.jpg?w=16&h=4096&q=1&enlarge=1');
 
     const keyQuery = key.slice(key.indexOf('?') + 1).split('&').sort();
     const urlQuery = new URL(variantUrl).searchParams;

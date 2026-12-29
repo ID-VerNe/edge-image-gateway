@@ -29,7 +29,7 @@ export interface ResizeRequest {
   image: ArrayBuffer | Uint8Array;
   /** Source format hint. If omitted, detected from magic bytes. */
   format?: InputFormat;
-  /** Target width. At least one of width/height required. */
+  /** Target width. At least one of width, height, quality, or lossless required. */
   width?: number;
   /** Target height. Omit to preserve aspect ratio. */
   height?: number;
@@ -37,6 +37,8 @@ export interface ResizeRequest {
   quality?: number;
   /** Scaling mode. Default 'cover'. */
   fit?: FitMode;
+  /** Allow upscaling beyond source dimensions. Default false. */
+  enlarge?: boolean;
   /** Resampling filter. Default 'lanczos3'. */
   filter?: ResizeFilter;
   /** Lossless WebP output. Default false. */

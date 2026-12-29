@@ -30,12 +30,22 @@ GET /{path}
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `w` | number | 原图宽度 | 缩放宽度（像素） |
-| `h` | number | 原图高度 | 缩放高度（像素） |
-| `q` | number | `85` | 图片质量（1-100） |
-| `fit` | string | `scale-down` | 缩放模式：`scale-down` / `contain` / `cover` / `crop` / `pad` |
+| `w` | number | 原图宽度 | 目标宽度（像素），允许范围 `16`–`4096`（越界自动收敛，非数字丢弃） |
+| `h` | number | 原图高度 | 目标高度（像素），允许范围 `16`–`4096`（越界自动收敛，非数字丢弃） |
+| `q` | number | `80` | WebP 输出质量（`1`–`100`，越界自动收敛）。支持仅传 `q`（如 `?q=80`）进行无缩放 WebP 重编码 |
+| `fit` | string | `cover` | 缩放模式：`cover`（同时指定 `w` 和 `h` 时居中裁剪填充目标宽高）/ `contain` / `inside` / `fill`。仅在指定 `w` 或 `h` 时生效，无尺寸时会被自动丢弃 |
+| `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再居中裁剪）；无尺寸时会被自动丢弃 |
 
-> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行。处理后的图片会自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。
+> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，统一输出 WebP 格式，并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
+
+**诊断响应头**
+
+| 响应头 | 说明 |
+|--------|------|
+| `X-Transform-Adjusted` | 当查询参数在归一化阶段被收敛、取整或丢弃时返回（例如 `w:clamped=4096, fit:dropped`），不影响规范缓存键 |
+| `X-Resize-Error` | 缩放后端在输入超出像素/尺寸上限（> 24MP 或 > 8000px）返回 HTTP 413 时附带 `input-too-large`，网关据此将其归类为 `unsupported`（1 天边缘缓存，不触发故障告警） |
+| `X-Resize-Fallback` | 缩放降级回原图时的原因：`unsupported`（输入不支持或超限，缓存 1 天）/ `backend` / `auth` / `network`（故障降级，缓存 60 秒） |
+| `X-Cache` | 缓存状态：`HIT` / `R2-HIT` / `MISS` / `UNSUPPORTED` / `SKIP` / `FALLBACK` |
 
 **响应**
 
@@ -53,11 +63,17 @@ GET /{path}
 # 获取原图
 curl https://image.example.com/images/photo.jpg
 
-# 获取 200x200 缩略图
-curl https://image.example.com/images/photo.jpg?w=200&h=200
+# 获取 200x200 居中裁剪缩略图（默认 fit=cover, q=80, 不放大）
+curl "https://image.example.com/images/photo.jpg?w=200&h=200"
 
-# 裁剪 + 指定质量
-curl "https://image.example.com/images/photo.jpg?w=400&h=400&fit=crop&q=90"
+# 居中裁剪 + 指定质量
+curl "https://image.example.com/images/photo.jpg?w=400&h=400&fit=cover&q=90"
+
+# 仅重编码 WebP 质量（不改变尺寸）
+curl "https://image.example.com/images/photo.jpg?q=80"
+
+# 允许放大超出原图尺寸
+curl "https://image.example.com/images/photo.jpg?w=1200&h=800&fit=cover&enlarge=1"
 ```
 
 ---
