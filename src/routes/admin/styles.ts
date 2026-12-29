@@ -192,7 +192,7 @@ export const CSS = `
     font-size: 0.875rem;
     transition: all 0.2s;
   }
-  .search-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1); }
+  .search-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1); }
   .search-icon { position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%); color: var(--text-2); font-size: 0.875rem; display: flex; }
 
   .actions { display: flex; gap: 0.5rem; align-items: center; flex-shrink: 0; }
@@ -349,7 +349,7 @@ export const CSS = `
   .copy-group { margin-bottom: 1.5rem; }
   .copy-group label { display: block; font-size: 0.75rem; color: #94A3B8; margin-bottom: 0.5rem; font-weight: 600; text-transform: uppercase; }
   .copy-group input { width: 100%; background: #1E293B; border: 1px solid #334155; border-radius: var(--radius-sm); padding: 0.625rem; color: #F8FAFC; font-size: 0.8125rem; font-family: monospace; transition: border-color 0.2s; }
-  .copy-group input:focus { outline: none; border-color: var(--primary); }
+  .copy-group input:focus { border-color: var(--primary); }
   .exif-hint { background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.2); color: #F59E0B; padding: 0.75rem; border-radius: var(--radius-sm); font-size: 0.75rem; margin-bottom: 1.5rem; }
 
   .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -358,4 +358,19 @@ export const CSS = `
   .justify-between { justify-content: space-between; }
   .gap-2 { gap: 0.5rem; }
   .mt-4 { margin-top: 1rem; }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:not([tabindex="-1"]):focus-visible,
+  .btn:focus-visible,
+  .tree-item:focus-visible,
+  .breadcrumb-item:focus-visible,
+  .file-name:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--surface);
+  }
 `;

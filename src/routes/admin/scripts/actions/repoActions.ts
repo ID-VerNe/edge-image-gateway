@@ -22,47 +22,45 @@ export const REPO_ACTIONS = `
       branch: document.getElementById('repoBranch').value,
       tokenSecretName: document.getElementById('repoSecret').value
     };
-    showLoader();
-    try {
-      const res = await fetch('/admin/api/repos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if(!res.ok) throw new Error(data.error || 'Failed to register repo');
-
-      await loadRepos(data);
-      await loadStats();
-      hideAddRepoModal();
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest('/admin/api/repos', {
+      method: 'POST',
+      body,
+      errorFallback: 'Failed to register repo',
+      onSuccess: async (data) => {
+        await loadRepos(data);
+        await loadStats();
+        hideAddRepoModal();
+      }
+    });
   }
 
   async function setWriteRepo(rawId) {
-    let repoId = rawId;
-    try { repoId = decodeURIComponent(rawId); } catch(e) {}
-    showLoader('Switching write target...');
-    try {
-      const res = await fetch('/admin/api/repos/route/write', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: repoId })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Failed to switch write target');
-      await loadRepos(data);
-      await loadFiles('');
-      showToast('Write target switched to ' + repoId);
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    const repoId = safeDecode(rawId);
+    await apiRequest('/admin/api/repos/route/write', {
+      method: 'POST',
+      body: { repo: repoId },
+      loaderText: 'Switching write target...',
+      errorFallback: 'Failed to switch write target',
+      onSuccess: async (data) => {
+        await loadRepos(data);
+        await loadFiles('');
+        showToast('Write target switched to ' + repoId);
+      }
+    });
   }
 
   function showEditRepoModal(raw) {
     let repo = raw;
     if (typeof raw === 'string') {
-      try { repo = JSON.parse(decodeURIComponent(raw)); } catch(e) {}
+      const decoded = safeDecode(raw);
+      const found = (repos || []).find(r => r.id === raw || r.id === decoded);
+      if (found) {
+        repo = found;
+      } else {
+        try { repo = JSON.parse(decoded); } catch(e) { return; }
+      }
     }
+    if (!repo || typeof repo !== 'object') return;
     const modal = document.getElementById('editRepoModal');
     if(modal) {
       document.getElementById('editRepoOldId').value = repo.id;
@@ -89,70 +87,62 @@ export const REPO_ACTIONS = `
       branch: document.getElementById('editRepoBranch').value,
       capacityLimitBytes: parseInt(document.getElementById('editRepoCapacity').value)
     };
-    showLoader('Updating repo...');
-    try {
-      const res = await fetch(\`/admin/api/repos/\${oldId}\`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Update failed');
-
-      await loadRepos(data);
-      hideEditRepoModal();
-      showToast('Repository updated');
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest(\`/admin/api/repos/\${encodeURIComponent(oldId)}\`, {
+      method: 'PUT',
+      body,
+      loaderText: 'Updating repo...',
+      errorFallback: 'Update failed',
+      onSuccess: async (data) => {
+        await loadRepos(data);
+        hideEditRepoModal();
+        showToast('Repository updated');
+      }
+    });
   }
 
   async function deleteRepo(rawId) {
-    let id = rawId;
-    try { id = decodeURIComponent(rawId); } catch(e) {}
+    const id = safeDecode(rawId);
     const confirmText = prompt('This will delete the repository mapping from the database. The GitHub repository will NOT be touched. \\nType the repository ID "' + id + '" to confirm deletion:');
     if (confirmText !== id) {
       if (confirmText !== null) alert('Confirmation failed. ID mismatch.');
       return;
     }
 
-    showLoader('Deleting mapping...');
-    try {
-      const res = await fetch(\`/admin/api/repos/\${encodeURIComponent(id)}\`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delete failed');
-
-      await loadRepos(data);
-      await loadStats();
-      showToast('Repository mapping deleted');
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest(\`/admin/api/repos/\${encodeURIComponent(id)}\`, {
+      method: 'DELETE',
+      loaderText: 'Deleting mapping...',
+      errorFallback: 'Delete failed',
+      onSuccess: async (data) => {
+        await loadRepos(data);
+        await loadStats();
+        showToast('Repository mapping deleted');
+      }
+    });
   }
 
   async function purgeCache() {
     if(!confirm('Purge all edge cache?')) return;
-    showLoader('Purging...');
-    try {
-      const res = await fetch('/admin/api/cache/purge', { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Purge failed');
-      showToast(data.message || 'Cache purge requested');
-    } catch(e) { alert('Cache purge failed: ' + e.message); }
-    hideLoader();
+    await apiRequest('/admin/api/cache/purge', {
+      method: 'POST',
+      loaderText: 'Purging...',
+      errorFallback: 'Purge failed',
+      alertPrefix: 'Cache purge failed: ',
+      validate: (data) => (!data.success ? (data.message || data.error || 'Purge failed') : null),
+      onSuccess: (data) => showToast(data.message || 'Cache purge requested')
+    });
   }
 
   async function syncRepo(rawId) {
-    let id = rawId;
-    try { id = decodeURIComponent(rawId); } catch(e) {}
-    showLoader('Syncing with GitHub...');
-    try {
-      const res = await fetch(\`/admin/api/repos/\${encodeURIComponent(id)}/sync\`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sync failed');
-
-      await loadRepos(data);
-      await loadStats();
-      showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`);
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    const id = safeDecode(rawId);
+    await apiRequest(\`/admin/api/repos/\${encodeURIComponent(id)}/sync\`, {
+      method: 'POST',
+      loaderText: 'Syncing with GitHub...',
+      errorFallback: 'Sync failed',
+      onSuccess: async (data) => {
+        await loadRepos(data);
+        await loadStats();
+        showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`);
+      }
+    });
   }
 `;

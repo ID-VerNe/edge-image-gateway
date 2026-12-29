@@ -1,10 +1,19 @@
 export const UTILS = `
-  // Escape a string for safe insertion into HTML text content
+  // Escape a string for safe insertion into HTML text content or quoted attributes
   function eHtml(str) {
-    if (!str) return '';
-    const d = document.createElement('div');
-    d.textContent = str;
-    return d.innerHTML;
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  // Safe decode for URI-encoded path segments (handles already-decoded strings safely)
+  function safeDecode(str) {
+    if (!str || str.indexOf('%') === -1) return str;
+    try { return decodeURIComponent(str); } catch(e) { return str; }
   }
 
   // Escape a string for safe insertion into a URL path inside an HTML attribute
@@ -51,12 +60,73 @@ export const UTILS = `
   }
   
   function formatBytes(bytes, decimals = 2) {
-    if (bytes === 0) return '0 Bytes';
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 Bytes';
     const k = 1024;
     const dm = decimals < 0 ? 0 : decimals;
     const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    const i = Math.max(0, Math.min(sizes.length - 1, Math.floor(Math.log(n) / Math.log(k))));
+    return parseFloat((n / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+  }
+
+  async function apiRequest(url, options = {}) {
+    const {
+      method = 'GET',
+      body,
+      loaderText = 'Processing...',
+      errorFallback = 'Request failed',
+      alertPrefix = '',
+      validate,
+      onSuccess
+    } = options;
+    showLoader(loaderText);
+    try {
+      const fetchOpts = { method };
+      if (body !== undefined) {
+        fetchOpts.headers = { 'Content-Type': 'application/json' };
+        fetchOpts.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, fetchOpts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || data.message || errorFallback);
+      }
+      if (validate) {
+        const validationError = validate(data, res);
+        if (validationError) throw new Error(validationError);
+      }
+      if (onSuccess) await onSuccess(data, res);
+      return data;
+    } catch (e) {
+      alert(alertPrefix + e.message);
+      return null;
+    } finally {
+      hideLoader();
+    }
+  }
+
+  async function runBulkFileOp({ loaderText, progressVerb, task, onComplete }) {
+    showLoader(loaderText);
+    showProgress(true);
+    const total = selectedFiles.size;
+    const failedItems = [];
+    let i = 0;
+    for (const p of selectedFiles) {
+      updateProgress((i / total) * 100, progressVerb + ' ' + (i + 1) + '/' + total);
+      try {
+        const ok = await task(p);
+        if (ok === false) failedItems.push(p.split('/').pop());
+      } catch (e) {
+        failedItems.push(p.split('/').pop());
+      }
+      i++;
+    }
+    showProgress(false);
+    hideLoader();
+    if (onComplete) onComplete({ total, failedItems });
+    selectedFiles.clear();
+    updateBulkToolbar();
+    loadFiles(currentPath);
   }
 
   async function copyWithFeedback(text, btn) {

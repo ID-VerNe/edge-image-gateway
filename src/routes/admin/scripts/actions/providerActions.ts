@@ -31,6 +31,7 @@ export const PROVIDER_ACTIONS = `
       const usagePercent = Math.min(100, ((p.usedBytes || 0) / (p.capacityLimitBytes || 1)) * 100);
       const progressColor = usagePercent > 90 ? 'var(--danger)' : (usagePercent > 70 ? 'var(--warning)' : 'var(--success)');
       const typeIcon = '🐙';
+      const safeProviderId = eHtml(p.id);
 
       return \`
         <div class="stat-card" style="position:relative; \${isWrite ? 'border-color: var(--primary);' : ''}">
@@ -41,14 +42,14 @@ export const PROVIDER_ACTIONS = `
                 <span style="font-size:1.5rem;">\${typeIcon}</span>
                 <div>
                   <div style="font-size:1.125rem; font-weight:700; letter-spacing:-0.01em;">\${eHtml(p.name)}</div>
-                  <div style="font-size:0.8125rem; color:var(--text-2);">\${eHtml(p.id)} • \${eHtml(p.type)}</div>
+                  <div style="font-size:0.8125rem; color:var(--text-2);">\${safeProviderId} • \${eHtml(p.type)}</div>
                 </div>
               </div>
             </div>
             <div style="display:flex; gap:0.5rem;">
-              \${!isWrite ? \`<button class="btn btn-mini" onclick="setWriteProvider('\${encodeURIComponent(p.id)}')">Set Active</button>\` : ''}
-              <button class="btn btn-mini" onclick="showEditProviderModal('\${encodeURIComponent(JSON.stringify(p))}')">Edit</button>
-              <button class="btn btn-mini btn-danger" onclick="deleteProvider('\${encodeURIComponent(p.id)}')">Delete</button>
+              \${!isWrite ? \`<button class="btn btn-mini" data-action="set-write-provider" data-provider-id="\${safeProviderId}">Set Active</button>\` : ''}
+              <button class="btn btn-mini" data-action="edit-provider" data-provider-id="\${safeProviderId}">Edit</button>
+              <button class="btn btn-mini btn-danger" data-action="delete-provider" data-provider-id="\${safeProviderId}">Delete</button>
             </div>
           </div>
 
@@ -62,7 +63,7 @@ export const PROVIDER_ACTIONS = `
 
           <div style="margin-top:1rem; display:flex; align-items:center; gap:0.5rem; font-size:0.75rem; font-weight:600; color:var(--text-2);">
             <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:\${p.status === 'active' ? 'var(--success)' : 'var(--danger)'}; \${p.status === 'active' ? 'box-shadow: 0 0 8px var(--success);' : ''}"></span>
-            \${(p.status || 'active').toUpperCase()}
+            \${eHtml(String(p.status || 'active').toUpperCase())}
           </div>
         </div>
       \`;
@@ -109,28 +110,31 @@ export const PROVIDER_ACTIONS = `
 
     if (!body.id || !body.name) { alert('Provider ID and Name are required'); return; }
 
-    showLoader('Creating provider...');
-    try {
-      const res = await fetch('/admin/api/providers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create provider');
-
-      await loadProviders();
-      hideAddProviderModal();
-      showToast('Provider created: ' + body.name);
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest('/admin/api/providers', {
+      method: 'POST',
+      body,
+      loaderText: 'Creating provider...',
+      errorFallback: 'Failed to create provider',
+      onSuccess: async () => {
+        await loadProviders();
+        hideAddProviderModal();
+        showToast('Provider created: ' + body.name);
+      }
+    });
   }
 
   function showEditProviderModal(raw) {
     let p = raw;
     if (typeof raw === 'string') {
-      try { p = JSON.parse(decodeURIComponent(raw)); } catch(e) {}
+      const decoded = safeDecode(raw);
+      const found = (providers || []).find(item => item.id === raw || item.id === decoded);
+      if (found) {
+        p = found;
+      } else {
+        try { p = JSON.parse(decoded); } catch(e) { return; }
+      }
     }
+    if (!p || typeof p !== 'object') return;
     const modal = document.getElementById('editProviderModal');
     if(modal) {
       document.getElementById('editProviderId').value = p.id;
@@ -162,54 +166,48 @@ export const PROVIDER_ACTIONS = `
       try { body.settings = JSON.parse(settingsStr); } catch(e) { alert('Invalid JSON in settings'); return; }
     }
 
-    showLoader('Updating provider...');
-    try {
-      const res = await fetch(\`/admin/api/providers/\${encodeURIComponent(id)}\`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Update failed');
-
-      await loadProviders();
-      hideEditProviderModal();
-      showToast('Provider updated');
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest(\`/admin/api/providers/\${encodeURIComponent(id)}\`, {
+      method: 'PUT',
+      body,
+      loaderText: 'Updating provider...',
+      errorFallback: 'Update failed',
+      onSuccess: async () => {
+        await loadProviders();
+        hideEditProviderModal();
+        showToast('Provider updated');
+      }
+    });
   }
 
   async function setWriteProvider(rawId) {
-    let id = rawId;
-    try { id = decodeURIComponent(rawId); } catch(e) {}
-    showLoader('Switching write target...');
-    try {
-      const res = await fetch(\`/admin/api/providers/\${encodeURIComponent(id)}/route/write\`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to switch');
-      currentWriteProviderId = data.currentWriteId;
-      renderProviders();
-      showToast('Write target switched to ' + id);
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    const id = safeDecode(rawId);
+    await apiRequest(\`/admin/api/providers/\${encodeURIComponent(id)}/route/write\`, {
+      method: 'POST',
+      loaderText: 'Switching write target...',
+      errorFallback: 'Failed to switch',
+      onSuccess: (data) => {
+        currentWriteProviderId = data.currentWriteId;
+        renderProviders();
+        showToast('Write target switched to ' + id);
+      }
+    });
   }
 
   async function deleteProvider(rawId) {
-    let id = rawId;
-    try { id = decodeURIComponent(rawId); } catch(e) {}
+    const id = safeDecode(rawId);
     const confirmText = prompt('Type the provider ID "' + id + '" to confirm deletion:');
     if (confirmText !== id) {
       if (confirmText !== null) alert('Confirmation failed. ID mismatch.');
       return;
     }
-    showLoader('Deleting provider...');
-    try {
-      const res = await fetch(\`/admin/api/providers/\${encodeURIComponent(id)}\`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delete failed');
-      await loadProviders();
-      showToast('Provider deleted');
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest(\`/admin/api/providers/\${encodeURIComponent(id)}\`, {
+      method: 'DELETE',
+      loaderText: 'Deleting provider...',
+      errorFallback: 'Delete failed',
+      onSuccess: async () => {
+        await loadProviders();
+        showToast('Provider deleted');
+      }
+    });
   }
 `;

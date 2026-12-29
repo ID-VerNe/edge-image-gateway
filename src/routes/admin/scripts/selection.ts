@@ -1,6 +1,6 @@
 export const SELECTION = `
   function toggleSelection(path) {
-    try { path = decodeURIComponent(path); } catch(e) {}
+    path = safeDecode(path);
     if (selectedFiles.has(path)) selectedFiles.delete(path);
     else selectedFiles.add(path);
     updateBulkToolbar();
@@ -10,10 +10,8 @@ export const SELECTION = `
     const checkboxes = document.querySelectorAll('.file-checkbox');
     checkboxes.forEach(cb => {
       cb.checked = true;
-      const raw = cb.getAttribute('onchange').match(/'([^']+)'/)[1];
-      let path = raw;
-      try { path = decodeURIComponent(raw); } catch(e) {}
-      selectedFiles.add(path);
+      const raw = cb.dataset ? cb.dataset.path : undefined;
+      if (raw !== undefined) selectedFiles.add(safeDecode(raw));
     });
     updateBulkToolbar();
   }
@@ -27,9 +25,9 @@ export const SELECTION = `
   function selectInvert() {
     const checkboxes = document.querySelectorAll('.file-checkbox');
     checkboxes.forEach(cb => {
-      const raw = cb.getAttribute('onchange').match(/'([^']+)'/)[1];
-      let path = raw;
-      try { path = decodeURIComponent(raw); } catch(e) {}
+      const raw = cb.dataset ? cb.dataset.path : undefined;
+      if (raw === undefined) return;
+      const path = safeDecode(raw);
       if (selectedFiles.has(path)) {
         selectedFiles.delete(path);
         cb.checked = false;

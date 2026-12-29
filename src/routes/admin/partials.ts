@@ -283,7 +283,7 @@ export const PARTIALS = {
                   <option value="86400" selected>24 Hours</option>
                   <option value="604800">7 Days</option>
                 </select>
-                <button class="btn btn-mini btn-primary" onclick="generateSignedUrlForLightbox()">Generate</button>
+                <button class="btn btn-mini btn-primary" onclick="generateSignedUrlForLightbox(this)">Generate</button>
               </div>
               <div style="display:flex; gap:0.5rem;">
                 <input type="text" id="copy-signed" readonly placeholder="Link will appear here..." style="flex:1; font-size:0.75rem;">

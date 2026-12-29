@@ -1,11 +1,39 @@
 export const EVENTS = `
+  function isEditableTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+  }
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    const mainFiles = document.getElementById('main-files');
+    if (mainFiles && mainFiles.style && mainFiles.style.display === 'none') return false;
+    if (el.style && el.style.display === 'none') return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    }
+    return true;
+  }
+
+  function closestActionTarget(target, selector) {
+    if (!target) return null;
+    const el = target.closest ? target : target.parentElement;
+    return el && el.closest ? el.closest(selector) : null;
+  }
+
   // Keyboard shortcuts
   document.addEventListener('keydown', e => {
-    // Focus search with /
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
-      e.preventDefault();
+    const editable = isEditableTarget(document.activeElement) || isEditableTarget(e.target);
+
+    // Focus search with Ctrl+K / Cmd+K (WCAG 2.2 SC 2.1.4)
+    if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'k' && !editable) {
       const search = document.getElementById('file-search');
-      if (search) search.focus();
+      if (isElementVisible(search)) {
+        e.preventDefault();
+        search.focus();
+      }
     }
     
     // Close modal/lightbox with Escape
@@ -18,10 +46,12 @@ export const EVENTS = `
       hideNewFolderModal();
       hideBatchRenameModal();
       hideShareModal();
+      hideAddProviderModal();
+      hideEditProviderModal();
     }
 
     // Delete selected with Del
-    if (e.key === 'Delete' && selectedFiles.size > 0 && document.activeElement.tagName !== 'INPUT') {
+    if (e.key === 'Delete' && selectedFiles.size > 0 && !editable) {
       bulkDelete();
     }
 
@@ -30,6 +60,76 @@ export const EVENTS = `
       // Handled by paste event
     }
   });
+
+  // Delegated listeners for dynamic Admin UI containers
+  const breadcrumbsEl = document.getElementById('breadcrumbs');
+  if (breadcrumbsEl) {
+    breadcrumbsEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action="load-files"]');
+      if (el) loadFiles(el.dataset.path || '');
+    });
+  }
+
+  const sidebarTreeEl = document.getElementById('file-tree-sidebar');
+  if (sidebarTreeEl) {
+    sidebarTreeEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action="load-files"]');
+      if (el) loadFiles(el.dataset.path || '');
+    });
+  }
+
+  const fileContainerEl = document.getElementById('file-container');
+  if (fileContainerEl) {
+    fileContainerEl.addEventListener('change', e => {
+      const cb = closestActionTarget(e.target, 'input.file-checkbox[data-action="toggle-selection"]');
+      if (cb) toggleSelection(cb.dataset.path || '');
+    });
+    fileContainerEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'load-files') loadFiles(el.dataset.path || '');
+      else if (action === 'open-lightbox') openLightbox(el.dataset.path || '', el.dataset.url || '');
+      else if (action === 'copy-link') copyLink(el.dataset.path || '');
+      else if (action === 'share-file') showShareModal(el.dataset.path || '');
+      else if (action === 'delete-item') deleteItem(el.dataset.path || '', el.dataset.type || 'file');
+    });
+  }
+
+  const repoListEl = document.getElementById('repo-settings-list');
+  if (repoListEl) {
+    repoListEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      const repoId = el.dataset.repoId || '';
+      if (action === 'sync-repo') syncRepo(repoId);
+      else if (action === 'set-write-repo') setWriteRepo(repoId);
+      else if (action === 'edit-repo') showEditRepoModal(repoId);
+      else if (action === 'delete-repo') deleteRepo(repoId);
+    });
+  }
+
+  const providerListEl = document.getElementById('provider-list');
+  if (providerListEl) {
+    providerListEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      const providerId = el.dataset.providerId || '';
+      if (action === 'set-write-provider') setWriteProvider(providerId);
+      else if (action === 'edit-provider') showEditProviderModal(providerId);
+      else if (action === 'delete-provider') deleteProvider(providerId);
+    });
+  }
+
+  const tokenListEl = document.getElementById('token-list');
+  if (tokenListEl) {
+    tokenListEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action="delete-token"]');
+      if (el) deleteToken(el.dataset.tokenId || '');
+    });
+  }
 
   document.addEventListener('paste', async e => {
     const items = (e.clipboardData || e.originalEvent.clipboardData).items;
@@ -99,20 +199,37 @@ export const EVENTS = `
   // Drag and drop support
   const dropzone = document.getElementById('dropzone');
   if (dropzone) {
+    let dragDepth = 0;
+    const hasFiles = e => Boolean(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files'));
+    document.addEventListener('dragenter', e => {
+      e.preventDefault();
+      if (hasFiles(e)) {
+        dragDepth++;
+        dropzone.style.display = 'flex';
+      }
+    });
     document.addEventListener('dragover', e => {
       e.preventDefault();
-      if (e.dataTransfer.types.includes('Files')) {
+      if (hasFiles(e)) {
         dropzone.style.display = 'flex';
       }
     });
     document.addEventListener('dragleave', e => {
       e.preventDefault();
-      if (e.target === dropzone) dropzone.style.display = 'none';
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dropzone.style.display = 'none';
+      }
+    });
+    document.addEventListener('dragend', () => {
+      dragDepth = 0;
+      dropzone.style.display = 'none';
     });
     document.addEventListener('drop', e => {
       e.preventDefault();
+      dragDepth = 0;
       dropzone.style.display = 'none';
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         handleUpload(Array.from(e.dataTransfer.files));
       }
     });
