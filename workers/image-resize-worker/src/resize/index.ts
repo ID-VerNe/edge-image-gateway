@@ -18,7 +18,7 @@
  */
 import { createFilters } from './filter_gen';
 import type { FilterName } from './filter_info';
-import { convolveHor, convolveVert, convolveHorWithPre, convolveVertWithPre } from './convolve';
+import { convolveHorRgb, convolveVertRgb, convolveHorWithPre, convolveVertWithPre } from './convolve';
 import { unsharp } from './unsharp';
 
 export interface ResizeOptions {
@@ -32,6 +32,8 @@ export interface ResizeOptions {
   unsharpRadius?: number;
   unsharpThreshold?: number;
   dest?: Uint8Array;
+  /** Caller-supplied hint that the input has no alpha (e.g., JPEG). Skips hasAlpha scan. */
+  opaque?: boolean;
 }
 
 function hasAlpha(src: Uint8Array | Uint8ClampedArray, width: number, height: number): boolean {
@@ -42,15 +44,6 @@ function hasAlpha(src: Uint8Array | Uint8ClampedArray, width: number, height: nu
     ptr = (ptr + 4) | 0;
   }
   return false;
-}
-
-function resetAlpha(dst: Uint8Array, width: number, height: number): void {
-  let ptr = 3;
-  const len = (width * height * 4) | 0;
-  while (ptr < len) {
-    dst[ptr] = 0xff;
-    ptr = (ptr + 4) | 0;
-  }
 }
 
 export function resize(options: ResizeOptions): Uint8Array {
@@ -68,15 +61,16 @@ export function resize(options: ResizeOptions): Uint8Array {
   const filtersX = createFilters(filter, srcW, destW, scaleX, 0);
   const filtersY = createFilters(filter, srcH, destH, scaleY, 0);
 
-  const tmp = new Uint16Array(destW * srcH * 4);
+  const isOpaque = options.opaque === true || !hasAlpha(src, srcW, srcH);
 
-  if (hasAlpha(src, srcW, srcH)) {
+  if (!isOpaque) {
+    const tmp = new Uint16Array(destW * srcH * 4);
     convolveHorWithPre(src, tmp, srcW, srcH, destW, filtersX);
     convolveVertWithPre(tmp, dest, srcH, destW, destH, filtersY);
   } else {
-    convolveHor(src, tmp, srcW, srcH, destW, filtersX);
-    convolveVert(tmp, dest, srcH, destW, destH, filtersY);
-    resetAlpha(dest, destW, destH);
+    const tmp = new Uint16Array(destW * srcH * 3);
+    convolveHorRgb(src, tmp, srcW, srcH, destW, filtersX);
+    convolveVertRgb(tmp, dest, srcH, destW, destH, filtersY);
   }
 
   if (options.unsharpAmount) {

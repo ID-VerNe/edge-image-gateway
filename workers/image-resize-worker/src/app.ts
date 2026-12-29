@@ -33,6 +33,7 @@ export interface ResizeAppDeps {
     unsharpAmount?: number;
     unsharpRadius?: number;
     unsharpThreshold?: number;
+    opaque?: boolean;
   }) => Uint8Array;
   encodeWebpImage: (
     image: DecodedImage,
@@ -166,6 +167,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
               unsharpAmount,
               unsharpRadius: req.unsharpRadius,
               unsharpThreshold: req.unsharpThreshold,
+              opaque: fmt === 'jpeg',
             }),
             width: target.w,
             height: target.h,
