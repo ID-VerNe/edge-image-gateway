@@ -272,7 +272,8 @@ export const UTILS = `
       if (onSuccess) await onSuccess(data);
       return data;
     } catch (e) {
-      const msg = (e && e.message) ? e.message : errorFallback;
+      const data = (e && e.data) || {};
+      const msg = (e && e.message) ? e.message : (data.error || data.message || errorFallback);
       showToast(alertPrefix + msg, 'error');
       return null;
     } finally {

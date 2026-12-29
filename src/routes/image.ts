@@ -127,6 +127,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   const transform = normalizeTransformParams(reqUrl.searchParams);
   const transformParams = toSearchParams(transform);
   const isResizing = hasTransformParams(transform);
+  const canUseR2Cache = isImage && isResizing && isResizable;
   // 带变换参数但格式本身不可缩放（gif/svg/avif）：原图直出，给 1 天中等缓存
   const resizeSkipped = isImage && isResizing && !isResizable;
 
@@ -149,23 +150,25 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
       return newResponse;
     }
 
-    const r2Key = r2Cache.generateKey(path, transformParams);
-    const r2Object = await r2Cache.get(c.env, r2Key);
+    const r2Key = canUseR2Cache ? r2Cache.generateKey(path, transformParams) : '';
+    if (canUseR2Cache) {
+      const r2Object = await r2Cache.get(c.env, r2Key);
 
-    if (r2Object) {
-      const duration = Date.now() - startTime;
-      logger.info('cache_hit_r2', { path, key: r2Key, ms: duration });
+      if (r2Object) {
+        const duration = Date.now() - startTime;
+        logger.info('cache_hit_r2', { path, key: r2Key, ms: duration });
 
-      const ttl = parseInt(c.env.CACHE_TTL_SECONDS || '604800', 10);
-      const responseHeaders = new Headers();
-      r2Object.writeHttpMetadata(responseHeaders);
-      responseHeaders.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, immutable`);
-      responseHeaders.set('X-Cache', 'R2-HIT');
-      responseHeaders.set('X-Content-Type-Options', 'nosniff');
+        const ttl = parseInt(c.env.CACHE_TTL_SECONDS || '604800', 10);
+        const responseHeaders = new Headers();
+        r2Object.writeHttpMetadata(responseHeaders);
+        responseHeaders.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, immutable`);
+        responseHeaders.set('X-Cache', 'R2-HIT');
+        responseHeaders.set('X-Content-Type-Options', 'nosniff');
 
-      const r2Response = new Response(r2Object.body, { headers: responseHeaders });
-      c.executionCtx.waitUntil(cache.put(cacheKey, r2Response.clone()));
-      return r2Response;
+        const r2Response = new Response(r2Object.body, { headers: responseHeaders });
+        c.executionCtx.waitUntil(cache.put(cacheKey, r2Response.clone()));
+        return r2Response;
+      }
     }
 
     let finalResponse: Response;
@@ -180,7 +183,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     let originBytesCache: Uint8Array | null = null;
     const ghPath = path.replace(/^\/+/, '');
 
-    if (isImage && isResizing && isResizable) {
+    if (canUseR2Cache) {
       repo = await resolveForRead(ghPath, c.env, (p) => c.executionCtx.waitUntil(p));
       const originResp = await fetchFromGitHub(ghPath, repo, undefined, c.env, c.executionCtx);
 
@@ -364,7 +367,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // `!resizeSkipped` 是冗余项：resizeSkipped = isImage && isResizing && !isResizable，
     // 与 isResizable 互斥，此处置恒为真；保留只为让条件与「不允许写 R2」的白名单字面一致。
     const isResizeVariant =
-      isImage && isResizing && isResizable && !resizeFallback && !resizeUnsupported && !resizeSkipped;
+      canUseR2Cache && !resizeFallback && !resizeUnsupported && !resizeSkipped;
 
     let responseBody: BodyInit | null = finalResponse.body;
     if (isResizeVariant) {

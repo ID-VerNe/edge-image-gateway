@@ -89,7 +89,8 @@ export const TOKEN_ACTIONS = `
       const isExpired = t.expiresAt && new Date(t.expiresAt).getTime() < Date.now();
       const expiresText = t.expiresAt ? \`<div class="\${isExpired ? 'text-danger' : 'text-muted'}" style="font-size:0.75rem;">Exp: \${new Date(t.expiresAt).toLocaleString()}</div>\` : '';
       const lastUsedText = t.lastUsedAt ? \`<div class="text-muted" style="font-size:0.75rem;">Used: \${new Date(t.lastUsedAt).toLocaleString()}</div>\` : '';
-      const safeTokenId = eAttr(t.id);
+      const safeTokenId = eHtml(t.id);
+      const preview = t.preview || (t.id ? t.id.substring(0, 8) + '****' : '');
 
       html += \`
         <div class="token-row">
@@ -103,7 +104,7 @@ export const TOKEN_ACTIONS = `
             \${expiresText}
             \${lastUsedText}
           </div>
-          <div class="text-muted" style="font-family:monospace;">\${eHtml(t.id.substring(0, 8))}...</div>
+          <div class="text-muted" style="font-family:monospace;">\${eHtml(preview)}</div>
           <div>
             <button type="button" class="btn btn-mini btn-danger" data-action="delete-token" data-token-id="\${safeTokenId}">Revoke</button>
           </div>

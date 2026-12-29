@@ -41,19 +41,53 @@ export interface Env {
 
   /** Cookie Bridge API Key. */
   COOKIE_BRIDGE_KEY?: string;
+
+  /** Optional timeout (ms) for cookie-bridge fetch. Defaults to 3000. */
+  COOKIE_BRIDGE_TIMEOUT_MS?: string;
+
+  /** Optional timeout (ms) for local JS challenge fetch. Defaults to 5000. */
+  CHALLENGE_TIMEOUT_MS?: string;
+
+  /** Optional timeout (ms) for upstream PHP resize fetch. Defaults to 15000. */
+  PHP_RESIZE_TIMEOUT_MS?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
 
 const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
 
+const DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS = 3000;
+const DEFAULT_CHALLENGE_TIMEOUT_MS = 5000;
+const DEFAULT_PHP_RESIZE_TIMEOUT_MS = 15000;
+
 // AES-128-CBC key and IV for local fallback
 const AES_KEY_HEX = 'f655ba9d09a112d4968c63579db590b4';
 const AES_IV_HEX = '98344c2eee86c3994890592585b49f80';
 
-// In-memory cookie cache (per-isolate, survives warm starts)
+interface CookieEntry {
+  cookie: string;
+  generation: number;
+}
+
+// In-memory cookie cache & singleflight state (per-isolate, survives warm starts)
 let cachedCookie: string | null = null;
 let cookieExpiry = 0;
+let cookieGeneration = 0;
+let cookieRefreshPromise: Promise<CookieEntry> | null = null;
+
+/** Reset isolate-scoped cookie cache and singleflight state (for unit tests). */
+export function resetCookieCacheForTests(): void {
+  cachedCookie = null;
+  cookieExpiry = 0;
+  cookieGeneration = 0;
+  cookieRefreshPromise = null;
+}
+
+function parseTimeoutMs(raw: string | undefined, fallbackMs: number): number {
+  if (!raw) return fallbackMs;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
 
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
@@ -93,13 +127,14 @@ function extractCiphertext(html: string): string | null {
   return match?.[1] ?? null;
 }
 
-async function solveChallengeLocally(backendBase: string): Promise<string | null> {
+async function solveChallengeLocally(backendBase: string, timeoutMs: number): Promise<string | null> {
   const challengeUrl = `${backendBase.replace(/\/+$/, '')}/api/api.php`;
 
   const resp = await fetch(challengeUrl, {
     headers: {
       'User-Agent': CHROME_UA,
     },
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   const html = await resp.text();
@@ -113,17 +148,9 @@ async function solveChallengeLocally(backendBase: string): Promise<string | null
   }
 }
 
-/**
- * Get a valid __test cookie:
- * 1. Read from in-memory cache
- * 2. Request from cookie-bridge (if configured)
- * 3. Fallback to local AES-128-CBC solver
- */
-async function getCookie(env: Env, forceFresh = false): Promise<string> {
-  const now = Date.now();
-  if (!forceFresh && cachedCookie && now < cookieExpiry) {
-    return cachedCookie;
-  }
+async function refreshCookie(env: Env): Promise<CookieEntry> {
+  const bridgeTimeoutMs = parseTimeoutMs(env.COOKIE_BRIDGE_TIMEOUT_MS, DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS);
+  const challengeTimeoutMs = parseTimeoutMs(env.CHALLENGE_TIMEOUT_MS, DEFAULT_CHALLENGE_TIMEOUT_MS);
 
   // 1. Try cookie-bridge first (if configured in environment)
   const bridgeUrl = env.COOKIE_BRIDGE_URL;
@@ -136,16 +163,19 @@ async function getCookie(env: Env, forceFresh = false): Promise<string> {
           'X-Api-Key': bridgeKey,
           'User-Agent': CHROME_UA,
         },
+        signal: AbortSignal.timeout(bridgeTimeoutMs),
       });
 
       if (bridgeResp.ok) {
         const data = await bridgeResp.json() as { cookie?: string; expires?: number };
         if (data?.cookie) {
+          const refreshedAt = Date.now();
           cachedCookie = data.cookie;
-          cookieExpiry = data.expires && data.expires > now
+          cookieExpiry = data.expires && data.expires > refreshedAt
             ? data.expires - 60000
-            : now + 5 * 60 * 60 * 1000;
-          return cachedCookie;
+            : refreshedAt + 5 * 60 * 60 * 1000;
+          cookieGeneration += 1;
+          return { cookie: cachedCookie, generation: cookieGeneration };
         }
       }
     } catch (err) {
@@ -159,14 +189,49 @@ async function getCookie(env: Env, forceFresh = false): Promise<string> {
     throw new Error('RESIZE_PHP_BACKEND is not configured');
   }
 
-  const localCookie = await solveChallengeLocally(backend);
+  const localCookie = await solveChallengeLocally(backend, challengeTimeoutMs);
   if (localCookie) {
+    const refreshedAt = Date.now();
     cachedCookie = localCookie;
-    cookieExpiry = now + 5 * 60 * 60 * 1000;
-    return localCookie;
+    cookieExpiry = refreshedAt + 5 * 60 * 60 * 1000;
+    cookieGeneration += 1;
+    return { cookie: localCookie, generation: cookieGeneration };
   }
 
   throw new Error('Failed to obtain cookie from both cookie-bridge and local solver');
+}
+
+/**
+ * Get a valid __test cookie with isolate-level singleflight coalescing:
+ * 1. When failedGeneration is provided, only invalidate cache if the current
+ *    generation still matches failedGeneration (so stale retries never wipe a
+ *    newer cookie already stored by an earlier retry).
+ * 2. Read from in-memory cache if still valid.
+ * 3. Share any in-flight refresh promise across concurrent callers.
+ * 4. Request from cookie-bridge (if configured) or fallback to local solver.
+ */
+async function getCookie(env: Env, options?: { failedGeneration?: number }): Promise<CookieEntry> {
+  if (options?.failedGeneration !== undefined && cookieGeneration === options.failedGeneration) {
+    cachedCookie = null;
+    cookieExpiry = 0;
+  }
+
+  const now = Date.now();
+  if (cachedCookie && now < cookieExpiry) {
+    return { cookie: cachedCookie, generation: cookieGeneration };
+  }
+
+  if (cookieRefreshPromise) {
+    return cookieRefreshPromise;
+  }
+
+  const refreshPromise = refreshCookie(env).finally(() => {
+    if (cookieRefreshPromise === refreshPromise) {
+      cookieRefreshPromise = null;
+    }
+  });
+  cookieRefreshPromise = refreshPromise;
+  return refreshPromise;
 }
 
 // ─── Auth gate (protect /resize, not /health) ───────────────────────────────────
@@ -232,14 +297,15 @@ app.post('/resize', async (c) => {
   }
 
   // Get __test cookie
-  let cookie: string;
+  let cookieEntry: CookieEntry;
   try {
-    cookie = await getCookie(c.env);
+    cookieEntry = await getCookie(c.env);
   } catch (e: any) {
     return c.json({ error: `cookie retrieval failed: ${e.message}` }, 502 as any);
   }
 
-  const cookieStr = `__test=${cookie}; CONSENT=YES+`;
+  const phpTimeoutMs = parseTimeoutMs(c.env.PHP_RESIZE_TIMEOUT_MS, DEFAULT_PHP_RESIZE_TIMEOUT_MS);
+  const cookieStr = `__test=${cookieEntry.cookie}; CONSENT=YES+`;
 
   try {
     const phpResp = await fetch(phpUrl.toString(), {
@@ -253,6 +319,7 @@ app.post('/resize', async (c) => {
         ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
       },
       body: imageBytes,
+      signal: AbortSignal.timeout(phpTimeoutMs),
     });
 
     const respBody = await phpResp.arrayBuffer();
@@ -270,13 +337,11 @@ app.post('/resize', async (c) => {
 
     if (!isWebP) {
       const text = new TextDecoder().decode(respBody);
-      // If challenge HTML returned, force fresh cookie and retry once
+      // If challenge HTML returned, refresh cookie (coalesced by generation) and retry once
       if (text.includes('aes.js') || text.includes('toNumbers')) {
-        cachedCookie = null;
-        cookieExpiry = 0;
         try {
-          const freshCookie = await getCookie(c.env, true);
-          const freshCookieStr = `__test=${freshCookie}; CONSENT=YES+`;
+          const freshEntry = await getCookie(c.env, { failedGeneration: cookieEntry.generation });
+          const freshCookieStr = `__test=${freshEntry.cookie}; CONSENT=YES+`;
           const retryResp = await fetch(phpUrl.toString(), {
             method: 'POST',
             headers: {
@@ -288,6 +353,7 @@ app.post('/resize', async (c) => {
               ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
             },
             body: imageBytes,
+            signal: AbortSignal.timeout(phpTimeoutMs),
           });
 
           const retryBody = await retryResp.arrayBuffer();

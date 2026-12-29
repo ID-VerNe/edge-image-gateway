@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { makeMockD1 } from '../helpers/mockDB';
 import { resolveForWrite, resolveForRead, invalidateRepoCache } from '../../src/services/repoRouter';
+import repoApi from '../../src/routes/admin/api/repos';
 
 describe('repoRouter', () => {
   beforeEach(() => {
@@ -100,6 +101,117 @@ describe('repoRouter', () => {
       const env = { ...baseEnv, DB: db, TOKEN_D: 'token-d' };
       const result = await resolveForRead('/unknown/path.jpg', env);
       expect(result.meta.id).toBe('repo-default');
+    });
+
+    it('冷缓存并发 10 次 resolveForRead → 仅触发 1 次 db.batch (singleflight)', async () => {
+      const db = makeMockD1({
+        repos: [
+          { id: 'repo-a', owner: 'u', name: 'r-a', status: 'active', tokenSecretName: 'TOKEN_A' },
+          { id: 'repo-b', owner: 'u', name: 'r-b', status: 'active', tokenSecretName: 'TOKEN_B' },
+        ],
+        configs: {
+          'route::current_write': 'repo-a',
+        },
+      });
+      const origBatch = db.batch.bind(db);
+      const batchSpy = vi.fn(async (stmts: any[]) => {
+        await new Promise((r) => setTimeout(r, 10));
+        return origBatch(stmts);
+      });
+      db.batch = batchSpy;
+
+      const env = { ...baseEnv, DB: db, TOKEN_A: 'token-a', TOKEN_B: 'token-b' };
+      const results = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => resolveForRead(`/img-${i}.jpg`, env))
+      );
+
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      for (const res of results) {
+        expect(res.meta.id).toBe('repo-a');
+      }
+    });
+
+    it('单仓库快路径 → 跳过 paths 表查询；多仓库 → 正常查询 paths 表', async () => {
+      const singleDb = makeMockD1({
+        repos: [
+          { id: 'only-repo', owner: 'u', name: 'r-only', status: 'active', tokenSecretName: 'TOKEN_ONLY' },
+        ],
+      });
+      const singlePrepareSpy = vi.spyOn(singleDb, 'prepare');
+      const singleEnv = { ...baseEnv, DB: singleDb, TOKEN_ONLY: 'token-only' };
+
+      const singleRes = await resolveForRead('/any/file.jpg', singleEnv);
+      expect(singleRes.meta.id).toBe('only-repo');
+      const singlePathQueries = singlePrepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).includes('FROM paths')
+      );
+      expect(singlePathQueries).toHaveLength(0);
+
+      // 切换为多仓库后，应当查询 paths 表
+      invalidateRepoCache();
+      const multiDb = makeMockD1({
+        repos: [
+          { id: 'repo-1', owner: 'u', name: 'r-1', status: 'active', tokenSecretName: 'TOKEN_1' },
+          { id: 'repo-2', owner: 'u', name: 'r-2', status: 'active', tokenSecretName: 'TOKEN_2' },
+        ],
+        paths: {
+          '/other/file.jpg': 'repo-2',
+        },
+      });
+      const multiPrepareSpy = vi.spyOn(multiDb, 'prepare');
+      const multiEnv = { ...baseEnv, DB: multiDb, TOKEN_1: 't1', TOKEN_2: 't2' };
+
+      const multiRes = await resolveForRead('/other/file.jpg', multiEnv);
+      expect(multiRes.meta.id).toBe('repo-2');
+      const multiPathQueries = multiPrepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).includes('FROM paths')
+      );
+      expect(multiPathQueries).toHaveLength(1);
+    });
+
+    it('route::read_rules 为非法 JSON 时安全降级且不卡死 singleflight', async () => {
+      const db = makeMockD1({
+        repos: [
+          { id: 'repo-a', owner: 'u', name: 'r-a', status: 'active', tokenSecretName: 'TOKEN_A' },
+          { id: 'repo-b', owner: 'u', name: 'r-b', status: 'active', tokenSecretName: 'TOKEN_B' },
+        ],
+        configs: {
+          'route::read_rules': '{invalid-json',
+          'route::current_write': 'repo-b',
+        },
+      });
+      const env = { ...baseEnv, DB: db, TOKEN_B: 'token-b' };
+
+      const res = await resolveForRead('/unknown.jpg', env);
+      expect(res.meta.id).toBe('repo-b');
+
+      // 失效后再次加载应正常执行，不会卡在旧的 promise
+      invalidateRepoCache();
+      const res2 = await resolveForRead('/unknown2.jpg', env);
+      expect(res2.meta.id).toBe('repo-b');
+    });
+  });
+
+  describe('GET /admin/api/repos', () => {
+    it('单次请求仅触发 1 次 D1 batch 查询并返回 repos 与 currentWriteId', async () => {
+      const db = makeMockD1({
+        repos: [
+          { id: 'repo-a', owner: 'u', name: 'r-a', status: 'active', tokenSecretName: 'TOKEN_A' },
+          { id: 'repo-b', owner: 'u', name: 'r-b', status: 'readonly', tokenSecretName: 'TOKEN_B' },
+        ],
+        configs: {
+          'route::current_write': 'repo-a',
+        },
+      });
+      const batchSpy = vi.spyOn(db, 'batch');
+      const env = { ...baseEnv, DB: db };
+
+      const res = await repoApi.fetch(new Request('http://localhost/'), env);
+      expect(res.status).toBe(200);
+      const data = await res.json() as any;
+      expect(data.repos).toHaveLength(2);
+      expect(data.currentWriteId).toBe('repo-a');
+      expect(batchSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

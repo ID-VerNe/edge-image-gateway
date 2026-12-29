@@ -59,6 +59,7 @@ describe('adminAuthGuard', () => {
     app.all('/admin/api/test', (c) => c.json({ ok: true, user: c.get('user') }));
     app.all('/admin/api/files/*', (c) => c.json({ ok: true, user: c.get('user') }));
     app.post('/admin/api/upload', (c) => c.json({ ok: true, user: c.get('user') }));
+    app.get('/admin', (c) => c.html('<html><body>Admin OK</body></html>'));
     return app;
   };
 
@@ -414,5 +415,149 @@ describe('adminAuthGuard', () => {
 
     const res = await app.fetch(req, env);
     expect(res.status).toBe(403);
+  });
+
+  it('无效 Bearer Token 立即返回 401，绝不回退到有效的 admin_session Cookie 或 Cloudflare Access JWT', async () => {
+    const key = await createRsaKeyPair('kid-no-fallthrough');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ keys: [key.publicJwk] }), { status: 200 })
+    );
+
+    const now = Math.floor(Date.now() / 1000);
+    const jwt = await signJwt(
+      key.privateKey,
+      { alg: 'RS256', kid: key.kid },
+      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail }
+    );
+    const exp = now + 3600;
+    const sig = await generateHMAC(`session:${adminEmail}|${exp}`, secret);
+
+    const db: any = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+        }),
+      }),
+    };
+
+    const app = createTestApp();
+    const env = {
+      ADMIN_EMAILS: adminEmail,
+      SIGN_SECRET: secret,
+      CF_ACCESS_TEAM_DOMAIN: teamDomain,
+      CF_ACCESS_AUD: aud,
+      DB: db,
+    };
+
+    const res = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: {
+          Authorization: 'Bearer gt_invalid',
+          'Cf-Access-Jwt-Assertion': jwt,
+          Cookie: `admin_session=${adminEmail}.${exp}.${sig}`,
+        },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toBe('Invalid API token');
+    expect(res.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('过期 Bearer Token 返回 401 Token expired（而非 403）', async () => {
+    const app = createTestApp();
+    const db: any = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({
+            token: 'gt_expired_token',
+            name: 'Expired',
+            permissions: JSON.stringify(['read', 'write']),
+            expires_at: new Date(Date.now() - 60_000).toISOString(),
+          }),
+        }),
+      }),
+    };
+    const env = { ADMIN_EMAILS: adminEmail, SIGN_SECRET: secret, DB: db };
+
+    const res = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: { Authorization: 'Bearer gt_expired_token' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toBe('Token expired');
+  });
+
+  it('携带 Bearer Token 但缺少 D1 DB 绑定时返回 503', async () => {
+    const app = createTestApp();
+    const env = { ADMIN_EMAILS: adminEmail, SIGN_SECRET: secret };
+
+    const res = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: { Authorization: 'Bearer gt_some_token' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(503);
+  });
+
+  it('浏览器访问 /admin 且 Accept: text/html 未认证时返回转义且不含敏感值的 HTML 401 引导页，而 /admin/api/* 保持 JSON 401', async () => {
+    const app = createTestApp();
+    const env = {
+      ADMIN_EMAILS: adminEmail,
+      SIGN_SECRET: secret,
+      APP_TITLE: 'Gateway <script>alert(1)</script>',
+    };
+
+    // Browser HTML request to /admin
+    const htmlRes = await app.fetch(
+      new Request('http://localhost/admin', {
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+      }),
+      env
+    );
+    expect(htmlRes.status).toBe(401);
+    expect(htmlRes.headers.get('Content-Type')).toContain('text/html');
+    expect(htmlRes.headers.get('Cache-Control')).toContain('no-store');
+    const html = await htmlRes.text();
+    expect(html).toContain('Admin Sign-In Required');
+    expect(html).toContain('href="/admin"');
+    // Escaped APP_TITLE, no raw script injection, no leaked secrets or emails
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain(adminEmail);
+    expect(html).not.toContain(secret);
+
+    // Browser HTML request when ADMIN_EMAILS is unset
+    const unconfiguredRes = await app.fetch(
+      new Request('http://localhost/admin', {
+        headers: { Accept: 'text/html' },
+      }),
+      { SIGN_SECRET: secret }
+    );
+    expect(unconfiguredRes.status).toBe(401);
+    expect(unconfiguredRes.headers.get('Content-Type')).toContain('text/html');
+    const unconfiguredHtml = await unconfiguredRes.text();
+    expect(unconfiguredHtml).toContain('Admin Access Not Configured');
+    expect(unconfiguredHtml).toContain('ADMIN_EMAILS');
+
+    // API path must ALWAYS return JSON 401 even when Accept: text/html
+    const apiRes = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: { Accept: 'text/html' },
+      }),
+      env
+    );
+    expect(apiRes.status).toBe(401);
+    expect(apiRes.headers.get('Content-Type')).toContain('application/json');
+    const apiBody: any = await apiRes.json();
+    expect(apiBody.error).toContain('Unauthorized');
   });
 });

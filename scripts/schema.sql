@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS paths (
     FOREIGN KEY (repo_id) REFERENCES repos(id)
 );
 CREATE INDEX IF NOT EXISTS idx_paths_repo_id ON paths(repo_id);
+CREATE INDEX IF NOT EXISTS idx_paths_hash ON paths(hash);
 
 -- Admin Authentication Tokens
 CREATE TABLE IF NOT EXISTS auth_tokens (
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS migration_tasks (
     start_time DATETIME NOT NULL,
     last_update DATETIME NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_migration_tasks_status ON migration_tasks(status);
 
 -- System Configurations (Mirrored from/to KV)
 CREATE TABLE IF NOT EXISTS system_config (
@@ -106,6 +108,7 @@ CREATE TABLE IF NOT EXISTS path_providers (
     FOREIGN KEY (provider_id) REFERENCES providers(id)
 );
 CREATE INDEX IF NOT EXISTS idx_path_providers_provider_id ON path_providers(provider_id);
+CREATE INDEX IF NOT EXISTS idx_path_providers_repo_id ON path_providers(repo_id);
 
 -- Initial Data (Optional - e.g. current_write placeholder)
 -- INSERT OR IGNORE INTO system_config (key, value) VALUES ('route::current_write', 'fallback');

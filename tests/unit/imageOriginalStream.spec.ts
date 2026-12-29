@@ -104,19 +104,21 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(res.status).toBe(200);
     // 未调用 finalResponse.arrayBuffer()：源响应整图没有被读进内存
     expect(origin.arrayBuffer).not.toHaveBeenCalled();
+    expect(m.r2Get).not.toHaveBeenCalled();
     expect(m.r2Put).not.toHaveBeenCalled();
     // 流式返回的内容依然完整
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
     expect(res.headers.get('X-Cache')).toBe('MISS');
   });
 
-  it('带 ?w=100 且后端成功：只写一次 R2 变体', async () => {
+  it('带 ?w=100 且后端成功：查询一次 R2 并只写一次 R2 变体', async () => {
     m.fetchFromGitHub.mockResolvedValue(originResponse());
     const workerFetch = vi.fn(async () => new Response(RESIZED_BYTES, { status: 200, headers: { 'Content-Type': 'image/webp' } }));
 
     const res = await request('http://localhost/images/b.jpg?w=100', baseEnv(workerFetch));
 
     expect(res.status).toBe(200);
+    expect(m.r2Get).toHaveBeenCalledTimes(1);
     expect(workerFetch).toHaveBeenCalledTimes(1);
     expect(m.r2Put).toHaveBeenCalledTimes(1);
     const [env, key, , mime] = m.r2Put.mock.calls[0] as any[];
@@ -158,7 +160,7 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400');
   });
 
-  it('不可缩放格式（gif）带变换参数：流式直出，不写 R2', async () => {
+  it('不可缩放格式（gif）带变换参数：跳过 R2 查询，流式直出，不写 R2', async () => {
     const origin = originResponse();
     m.fetchFromGitHub.mockResolvedValue(origin);
 
@@ -166,7 +168,48 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
 
     expect(res.status).toBe(200);
     expect(origin.arrayBuffer).not.toHaveBeenCalled();
+    expect(m.r2Get).not.toHaveBeenCalled();
     expect(m.r2Put).not.toHaveBeenCalled();
     expect(res.headers.get('X-Resize-Skipped')).toBe('unsupported-input');
+  });
+
+  it('非图片路径：跳过 R2 查询与写入', async () => {
+    const origin = originResponse();
+    m.fetchFromGitHub.mockResolvedValue(origin);
+
+    const res = await request('http://localhost/docs/readme.txt', baseEnv());
+
+    expect(res.status).toBe(200);
+    expect(m.r2Get).not.toHaveBeenCalled();
+    expect(m.r2Put).not.toHaveBeenCalled();
+  });
+
+  it('仅携带非法变换参数（?w=abc）：归一化后跳过 R2 查询与写入', async () => {
+    const origin = originResponse();
+    m.fetchFromGitHub.mockResolvedValue(origin);
+
+    const res = await request('http://localhost/images/invalid-param.jpg?w=abc', baseEnv());
+
+    expect(res.status).toBe(200);
+    expect(m.r2Get).not.toHaveBeenCalled();
+    expect(m.r2Put).not.toHaveBeenCalled();
+    expect(res.headers.get('X-Cache')).toBe('MISS');
+  });
+
+  it('可缩放图片带有效变换参数且 R2 命中：调用一次 r2Cache.get 并返回 X-Cache: R2-HIT', async () => {
+    m.r2Get.mockResolvedValueOnce({
+      body: RESIZED_BYTES,
+      writeHttpMetadata: (headers: Headers) => {
+        headers.set('Content-Type', 'image/webp');
+      },
+    } as any);
+
+    const res = await request('http://localhost/images/hit.jpg?w=100', baseEnv());
+
+    expect(res.status).toBe(200);
+    expect(m.r2Get).toHaveBeenCalledTimes(1);
+    expect(m.fetchFromGitHub).not.toHaveBeenCalled();
+    expect(res.headers.get('X-Cache')).toBe('R2-HIT');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(RESIZED_BYTES);
   });
 });

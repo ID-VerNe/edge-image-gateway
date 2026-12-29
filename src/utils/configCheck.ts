@@ -37,10 +37,24 @@ export const envSchema = z.object({
 // @lat: [[configCheck]]
 export function checkConfig(env: Bindings) {
   const result = envSchema.safeParse(env);
+  const warnings: string[] = [];
+
+  const adminEmails = typeof env?.ADMIN_EMAILS === 'string'
+    ? env.ADMIN_EMAILS.split(',').map(e => e.trim()).filter(Boolean)
+    : [];
+  if (adminEmails.length === 0) {
+    warnings.push('ADMIN_EMAILS: not configured (admin panel login disabled)');
+  }
+
+  if (!env?.DB) {
+    warnings.push('DB: D1 database binding is missing (API tokens, repo metadata, and audit logs unavailable)');
+  }
+
   return result.success
-    ? { ok: true as const }
-    : { 
-        ok: false as const, 
-        issues: result.error.issues.map(i => `${i.path.join('.')}: ${i.message}`) 
+    ? { ok: true as const, warnings }
+    : {
+        ok: false as const,
+        issues: result.error.issues.map(i => `${i.path.join('.')}: ${i.message}`),
+        warnings,
       };
 }
