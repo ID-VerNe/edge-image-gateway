@@ -7,6 +7,8 @@ import { getRegistry, resetRegistry } from '../../../providers/registry';
 
 const providersApi = new Hono<AppEnvironment>();
 
+const VALID_PROVIDER_STATUSES = ['active', 'readonly', 'full', 'draining', 'inactive', 'archived'] as const;
+
 /**
  * GET / — List all storage providers.
  */
@@ -45,6 +47,10 @@ providersApi.post('/', async (c) => {
     const validTypes = ['github'];
     if (!validTypes.includes(type)) {
       return c.json({ error: `Invalid provider type. Must be one of: ${validTypes.join(', ')}` }, 400);
+    }
+
+    if (status !== undefined && (typeof status !== 'string' || !(VALID_PROVIDER_STATUSES as readonly string[]).includes(status))) {
+      return c.json({ error: `Invalid status. Must be one of: ${VALID_PROVIDER_STATUSES.join(', ')}` }, 400);
     }
 
     // Check for duplicate ID
@@ -88,6 +94,10 @@ providersApi.put('/:id', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json() as any;
     const { type, name, settings, status, capacityLimitBytes } = body;
+
+    if (status !== undefined && (typeof status !== 'string' || !(VALID_PROVIDER_STATUSES as readonly string[]).includes(status))) {
+      return c.json({ error: `Invalid status. Must be one of: ${VALID_PROVIDER_STATUSES.join(', ')}` }, 400);
+    }
 
     const existing = await dbService.getAllProviders(c.env.DB);
     const current = existing.find(p => p.id === id);

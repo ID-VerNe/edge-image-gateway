@@ -1,13 +1,16 @@
 export const SHARE_ACTIONS = `
-  function copyLink(p) {
-    let path = p;
-    try { path = decodeURIComponent(p); } catch(e) {}
-    navigator.clipboard.writeText(window.location.origin + '/' + path);
-    showToast('Copied');
+  async function copyLink(p) {
+    const path = safeDecode(p);
+    try {
+      await navigator.clipboard.writeText(window.location.origin + '/' + eUrl(path));
+      showToast('Copied');
+    } catch (e) {
+      showToast('Failed to copy');
+    }
   }
 
   function showShareModal(path) {
-    try { path = decodeURIComponent(path); } catch(e) {}
+    path = safeDecode(path);
     const modal = document.getElementById('shareModal');
     if(!modal) return;
     document.getElementById('shareFilePath').value = path;
@@ -25,25 +28,21 @@ export const SHARE_ACTIONS = `
     const path = document.getElementById('shareFilePath').value;
     const expires = parseInt(document.getElementById('shareExpiry').value);
     const btn = document.getElementById('btn-generate-share');
-    
-    showLoader('Generating signature...');
-    try {
-      const res = await fetch('/admin/api/files/sign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, expires })
-      });
-      const data = await res.json();
-      if(!res.ok) throw new Error(data.error || 'Failed to sign');
 
-      const urlArea = document.getElementById('shareUrl');
-      urlArea.value = data.url;
-      document.getElementById('shareResult').style.display = 'block';
-      
-      await navigator.clipboard.writeText(data.url);
-      showToast('Signed URL copied to clipboard');
-      btn.innerText = 'Copy Again';
-    } catch(e) { alert(e.message); }
-    hideLoader();
+    await apiRequest('/admin/api/files/sign', {
+      method: 'POST',
+      body: { path, expires },
+      loaderText: 'Generating signature...',
+      errorFallback: 'Failed to sign',
+      onSuccess: async (data) => {
+        const urlArea = document.getElementById('shareUrl');
+        urlArea.value = data.url;
+        document.getElementById('shareResult').style.display = 'block';
+
+        await navigator.clipboard.writeText(data.url);
+        showToast('Signed URL copied to clipboard');
+        btn.innerText = 'Copy Again';
+      }
+    });
   }
 `;

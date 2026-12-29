@@ -27,11 +27,8 @@ export const NAVIGATION = `
     } catch(e) {}
   }
 
-  // Safe decode for URI-encoded path segments (handles already-decoded strings safely)
-  function safeDecode(str) {
-    if (!str || str.indexOf('%') === -1) return str;
-    try { return decodeURIComponent(str); } catch(e) { return str; }
-  }
+  let loadFilesRequestId = 0;
+  let loadFilesAbortController = null;
 
   async function loadRepos(data = null) {
     try {
@@ -49,23 +46,22 @@ export const NAVIGATION = `
         const isFallback = repo.id === 'fallback';
         const usagePercent = Math.min(100, (repo.sizeBytes / repo.capacityLimitBytes) * 100);
         const progressColor = usagePercent > 90 ? 'var(--danger)' : (usagePercent > 70 ? 'var(--warning)' : 'var(--success)');
-        const encodedRepoId = encodeURIComponent(repo.id);
-        const encodedRepoJson = encodeURIComponent(JSON.stringify(repo));
+        const safeRepoId = eHtml(repo.id);
 
         return \`
           <div class="stat-card" style="position:relative; \${isCurrentWrite ? 'border-color: var(--primary);' : ''}">
             \${isCurrentWrite ? '<div style="position:absolute; top:0; right:1.5rem; background:var(--primary); color:#fff; font-size:0.65rem; padding:2px 8px; border-radius:0 0 6px 6px; font-weight:700; text-transform:uppercase;">Active Write Target</div>' : ''}
             <div style="display:flex; justify-content:space-between; align-items:start; margin-bottom:1.25rem;">
               <div>
-                <div style="font-size:1.125rem; font-weight:700; letter-spacing:-0.01em; margin-bottom:0.25rem;">\${eHtml(repo.id)}</div>
+                <div style="font-size:1.125rem; font-weight:700; letter-spacing:-0.01em; margin-bottom:0.25rem;">\${safeRepoId}</div>
                 <div style="font-size:0.8125rem; color:var(--text-2);">\${eHtml(repo.owner)}/\${eHtml(repo.name)} • \${eHtml(repo.branch)}</div>
               </div>
               <div style="display:flex; gap:0.5rem;">
-                <button class="btn btn-mini" onclick="syncRepo('\${encodedRepoId}')">Sync</button>
-                \${!isCurrentWrite ? \`<button class="btn btn-mini" onclick="setWriteRepo('\${encodedRepoId}')">Set Active</button>\` : ''}
+                <button class="btn btn-mini" data-action="sync-repo" data-repo-id="\${safeRepoId}">Sync</button>
+                \${!isCurrentWrite ? \`<button class="btn btn-mini" data-action="set-write-repo" data-repo-id="\${safeRepoId}">Set Active</button>\` : ''}
                 \${!isFallback ? \`
-                  <button class="btn btn-mini" onclick='showEditRepoModal("\${encodedRepoJson}")'>Edit</button>
-                  <button class="btn btn-mini btn-danger" onclick="deleteRepo('\${encodedRepoId}')">Delete</button>
+                  <button class="btn btn-mini" data-action="edit-repo" data-repo-id="\${safeRepoId}">Edit</button>
+                  <button class="btn btn-mini btn-danger" data-action="delete-repo" data-repo-id="\${safeRepoId}">Delete</button>
                 \` : ''}
               </div>
             </div>
@@ -80,7 +76,7 @@ export const NAVIGATION = `
 
             <div style="margin-top:1rem; display:flex; align-items:center; gap:0.5rem; font-size:0.75rem; font-weight:600; color:var(--text-2);">
               <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:\${repo.status === 'active' ? 'var(--success)' : 'var(--danger)'}; \${repo.status === 'active' ? 'box-shadow: 0 0 8px var(--success);' : ''}"></span>
-              \${repo.status.toUpperCase()}
+              \${eHtml(String(repo.status || 'active').toUpperCase())}
             </div>
           </div>
         \`;
@@ -89,7 +85,7 @@ export const NAVIGATION = `
   }
 
   async function loadFiles(path = '') {
-    try { path = decodeURIComponent(path); } catch(e) {}
+    path = safeDecode(path || '');
     currentPath = path.replace(/^\\/+|\\/+$/g, '');
     window.location.hash = currentPath;
     selectedFiles.clear();
@@ -97,16 +93,29 @@ export const NAVIGATION = `
     renderBreadcrumbs();
     switchView('files');
 
+    const reqId = ++loadFilesRequestId;
+    if (loadFilesAbortController) {
+      loadFilesAbortController.abort();
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    loadFilesAbortController = controller;
+
     const container = document.getElementById('file-container');
     if(container) container.innerHTML = '<div style="padding:4rem; text-align:center; color:var(--text-2);">Loading storage...</div>';
     try {
-      const r = await fetch('/admin/api/files?prefix=' + encodeURIComponent(currentPath));
+      const fetchOpts = controller ? { signal: controller.signal } : {};
+      const r = await fetch('/admin/api/files?prefix=' + encodeURIComponent(currentPath), fetchOpts);
+      if (reqId !== loadFilesRequestId) return;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
+      if (reqId !== loadFilesRequestId) return;
       allFiles = data.files || [];
       renderFileList(allFiles);
       renderSidebarTree(allFiles);
-    } catch (e) { if(container) container.innerHTML = '<div style="padding:4rem; text-align:center; color:var(--danger);">Failed to load storage</div>'; }
+    } catch (e) {
+      if ((e && e.name === 'AbortError') || reqId !== loadFilesRequestId) return;
+      if(container) container.innerHTML = '<div style="padding:4rem; text-align:center; color:var(--danger);">Failed to load storage</div>';
+    }
   }
 
   function filterFiles(query) {
@@ -127,7 +136,7 @@ export const NAVIGATION = `
     const pathParts = currentPath ? currentPath.split('/') : [];
 
     let html = \`
-      <div class="tree-item root \${!currentPath ? 'active' : ''}" onclick="loadFiles('')">
+      <div class="tree-item root \${!currentPath ? 'active' : ''}" data-action="load-files" data-path="">
         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
         All Files
       </div>
@@ -137,7 +146,7 @@ export const NAVIGATION = `
     pathParts.forEach((p, i) => {
       build += (i === 0 ? '' : '/') + p;
       html += \`
-        <div class="tree-item active" style="padding-left: \${((i+1) * 1.5)}rem" onclick="loadFiles('\${encodeURIComponent(build)}')">
+        <div class="tree-item active" style="padding-left: \${((i+1) * 1.5)}rem" data-action="load-files" data-path="\${eHtml(build)}">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
           \${eHtml(p)}
         </div>
@@ -146,7 +155,7 @@ export const NAVIGATION = `
 
     folders.forEach(f => {
       html += \`
-        <div class="tree-item" style="padding-left: \${((pathParts.length + 1) * 1.5)}rem" onclick="loadFiles('\${encodeURIComponent(f.path)}')">
+        <div class="tree-item" style="padding-left: \${((pathParts.length + 1) * 1.5)}rem" data-action="load-files" data-path="\${eHtml(f.path)}">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
           \${eHtml(f.name)}
         </div>
@@ -160,13 +169,13 @@ export const NAVIGATION = `
     const bc = document.getElementById('breadcrumbs');
     if(!bc) return;
     const parts = currentPath ? currentPath.split('/') : [];
-    let html = '<span class="breadcrumb-item" onclick="loadFiles(\\'\\')">root</span>';
+    let html = '<span class="breadcrumb-item" data-action="load-files" data-path="">root</span>';
     let build = '';
     parts.forEach((p, i) => {
       build += (i === 0 ? '' : '/') + p;
       const cls = i === parts.length-1 ? 'current' : '';
       html += '<span class="breadcrumb-sep">/</span>';
-      html += '<span class="breadcrumb-item ' + cls + '" onclick="loadFiles(\\'' + encodeURIComponent(build) + '\\')">' + eHtml(p) + '</span>';
+      html += '<span class="breadcrumb-item ' + cls + '" data-action="load-files" data-path="' + eHtml(build) + '">' + eHtml(p) + '</span>';
     });
     bc.innerHTML = html;
   }
