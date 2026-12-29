@@ -31,7 +31,7 @@ export function createFilters(
   const srcWindow = FILTERS[filter].win / scaleClamped;
 
   let destPixel: number, srcPixel: number, srcFirst: number, srcLast: number;
-  let filterElementSize: number, floatFilter: Float32Array, fxpFilter: Int16Array;
+  let filterElementSize: number;
   let total: number, pxl: number, idx: number, floatVal: number;
   let filterTotal: number, filterVal: number;
   let leftNotEmpty: number, rightNotEmpty: number;
@@ -40,6 +40,10 @@ export function createFilters(
   const maxFilterElementSize = Math.floor((srcWindow + 1) * 2);
   const packedFilter = new Int16Array((maxFilterElementSize + 2) * destSize);
   let packedFilterPtr = 0;
+
+  const scratchSize = Math.ceil((srcWindow + 1) * 2) + 1;
+  const floatFilter = new Float32Array(scratchSize);
+  const fxpFilter = new Int16Array(scratchSize);
 
   const slowCopy = !packedFilter.subarray || !packedFilter.set;
 
@@ -51,8 +55,6 @@ export function createFilters(
     srcLast = Math.min(srcSize - 1, Math.ceil(srcPixel + srcWindow));
 
     filterElementSize = srcLast - srcFirst + 1;
-    floatFilter = new Float32Array(filterElementSize);
-    fxpFilter = new Int16Array(filterElementSize);
 
     total = 0.0;
 
@@ -64,7 +66,7 @@ export function createFilters(
 
     // Normalize filter, convert to fixed point, accumulate conversion error
     filterTotal = 0;
-    for (idx = 0; idx < floatFilter.length; idx++) {
+    for (idx = 0; idx < filterElementSize; idx++) {
       filterVal = floatFilter[idx] / total;
       filterTotal += filterVal;
       fxpFilter[idx] = toFixedPoint(filterVal);
@@ -73,17 +75,20 @@ export function createFilters(
     // Compensate normalization error to minimize brightness drift.
     // Note: original pica uses fxpFilter[destSize >> 1] — this is a long-standing
     // quirk that should index into the *filter* center, but we preserve upstream
-    // behaviour verbatim to keep output identical.
-    fxpFilter[destSize >> 1] += toFixedPoint(1.0 - filterTotal);
+    // behaviour verbatim to keep output identical. Guard against writing into
+    // unused tail elements of the hoisted scratch buffer.
+    if ((destSize >> 1) < filterElementSize) {
+      fxpFilter[destSize >> 1] += toFixedPoint(1.0 - filterTotal);
+    }
 
     // Trim leading/trailing zeros and pack.
     leftNotEmpty = 0;
-    while (leftNotEmpty < fxpFilter.length && fxpFilter[leftNotEmpty] === 0) {
+    while (leftNotEmpty < filterElementSize && fxpFilter[leftNotEmpty] === 0) {
       leftNotEmpty++;
     }
 
-    if (leftNotEmpty < fxpFilter.length) {
-      rightNotEmpty = fxpFilter.length - 1;
+    if (leftNotEmpty < filterElementSize) {
+      rightNotEmpty = filterElementSize - 1;
       while (rightNotEmpty > 0 && fxpFilter[rightNotEmpty] === 0) {
         rightNotEmpty--;
       }
