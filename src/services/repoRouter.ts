@@ -30,7 +30,22 @@ let cachedRepos: Map<string, RepoMeta> = new Map();
 let cachedReadRules: ReadRule[] | null = null;
 let cachedCurrentWrite: string | null = null;
 let lastCacheTime = 0;
+let inflightRefresh: Promise<void> | null = null;
+let cacheGeneration = 0;
 const CACHE_TTL_MS = 30 * 1000;
+
+const mapRepoRow = (r: any): RepoMeta => ({
+  id: r.id,
+  owner: r.owner,
+  name: r.name,
+  branch: r.branch,
+  status: r.status,
+  createdAt: r.created_at,
+  sizeBytes: r.used_bytes,
+  fileCount: r.file_count,
+  capacityLimitBytes: r.capacity_limit_bytes,
+  tokenSecretName: r.token_secret_name,
+});
 
 const ensureCache = async (env: Bindings, force: boolean = false) => {
   const now = Date.now();
@@ -38,33 +53,65 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
     return;
   }
 
-  try {
-    let repos: RepoMeta[] = [];
-    let readRules: ReadRule[] | null = null;
-    let currentWrite: string | null = null;
+  if (!force && inflightRefresh) {
+    return inflightRefresh;
+  }
 
-    // D1 is the only source of truth
-    if (env.DB) {
-      try {
-        repos = await dbService.getAllRepos(env.DB);
-        const rulesStr = await dbService.getConfig(env.DB, 'route::read_rules');
-        readRules = rulesStr ? JSON.parse(rulesStr) : null;
-        currentWrite = await dbService.getConfig(env.DB, 'route::current_write');
-      } catch (e) {
-        console.error('D1 cache load failed:', e);
+  const gen = cacheGeneration;
+  let refreshPromise!: Promise<void>;
+  refreshPromise = (async () => {
+    try {
+      let repos: RepoMeta[] = [];
+      let readRules: ReadRule[] | null = null;
+      let currentWrite: string | null = null;
+
+      // D1 is the only source of truth
+      if (env.DB) {
+        try {
+          const batchResults = await env.DB.batch([
+            env.DB.prepare('SELECT * FROM repos'),
+            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind('route::read_rules'),
+            env.DB.prepare('SELECT value FROM system_config WHERE key = ?').bind('route::current_write'),
+          ]);
+
+          const repoRows = (batchResults[0]?.results || []) as any[];
+          repos = repoRows.map(mapRepoRow);
+
+          const rulesRow = batchResults[1]?.results?.[0] as { value?: string } | undefined;
+          if (rulesRow?.value) {
+            try {
+              readRules = JSON.parse(rulesRow.value);
+            } catch (parseErr) {
+              console.error('Failed to parse route::read_rules JSON:', parseErr);
+              readRules = null;
+            }
+          }
+
+          const writeRow = batchResults[2]?.results?.[0] as { value?: string } | undefined;
+          currentWrite = writeRow?.value ?? null;
+        } catch (e) {
+          console.error('D1 cache load failed:', e);
+        }
+      }
+
+      if (gen === cacheGeneration && repos.length > 0) {
+        cachedRepos.clear();
+        repos.forEach(repo => cachedRepos.set(repo.id, repo));
+        cachedReadRules = readRules;
+        cachedCurrentWrite = currentWrite;
+        lastCacheTime = Date.now();
+      }
+    } catch (err) {
+      console.error('Failed to load repo registry:', err);
+    } finally {
+      if (inflightRefresh === refreshPromise) {
+        inflightRefresh = null;
       }
     }
+  })();
 
-    if (repos.length > 0) {
-      cachedRepos.clear();
-      repos.forEach(repo => cachedRepos.set(repo.id, repo));
-      cachedReadRules = readRules;
-      cachedCurrentWrite = currentWrite;
-      lastCacheTime = now;
-    }
-  } catch (err) {
-    console.error('Failed to load repo registry:', err);
-  }
+  inflightRefresh = refreshPromise;
+  return refreshPromise;
 };
 
 const getFallbackRepo = (env: Bindings): ResolvedRepo => {
@@ -97,6 +144,8 @@ export interface PathRecord {
 }
 
 export const invalidateRepoCache = () => {
+  cacheGeneration++;
+  inflightRefresh = null;
   lastCacheTime = 0;
   cachedRepos.clear();
   cachedReadRules = null;
@@ -113,6 +162,12 @@ export const resolveForRead = async (
 
   if (cachedRepos.size === 0) {
     return getFallbackRepo(env);
+  }
+
+  // Single-repo fast path: skip D1 paths lookup when only one repository exists
+  if (cachedRepos.size === 1) {
+    const onlyRepo = cachedRepos.values().next().value as RepoMeta;
+    return { meta: onlyRepo, token: getTokenFromEnv(env, onlyRepo.tokenSecretName) };
   }
 
   // 1. Check exact path in D1
@@ -239,4 +294,18 @@ export const getRepoById = async (id: string, env: Bindings): Promise<ResolvedRe
 export const getCurrentWriteId = async (env: Bindings, force: boolean = false): Promise<string> => {
   await ensureCache(env, force);
   return cachedCurrentWrite || 'fallback';
+};
+
+export const getRepoSnapshot = async (
+  env: Bindings,
+  force: boolean = false
+): Promise<{ repos: RepoMeta[]; currentWriteId: string }> => {
+  await ensureCache(env, force);
+  const repos = cachedRepos.size === 0
+    ? [getFallbackRepo(env).meta]
+    : Array.from(cachedRepos.values());
+  return {
+    repos,
+    currentWriteId: cachedCurrentWrite || 'fallback',
+  };
 };

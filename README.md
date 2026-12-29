@@ -139,8 +139,9 @@ pnpm install
 # 3. 复制配置模板
 copy wrangler.toml.example wrangler.toml
 
-# 4. 初始化本地/远程 D1 数据库结构
+# 4. 初始化本地/远程 D1 数据库结构（已有数据库升级可执行幂等索引迁移）
 pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/schema.sql
+pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/migrations/001_add_missing_indexes.sql
 
 # 5. 运行测试与类型检查
 pnpm test

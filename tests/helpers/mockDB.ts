@@ -20,6 +20,7 @@ export function makeMockD1(initialState?: {
     prepare: (sql: string) => {
       let boundParams: any[] = [];
       const stmt = {
+        _sql: sql,
         bind: (...args: any[]) => {
           boundParams = args;
           return stmt;
@@ -33,7 +34,7 @@ export function makeMockD1(initialState?: {
           if (sql.includes('FROM system_config WHERE key =')) {
             const k = boundParams[0];
             const val = configs[k];
-            return val ? { value: val } : null;
+            return val !== undefined ? { value: val } : null;
           }
           if (sql.includes('FROM auth_tokens WHERE token =')) {
             const t = boundParams[0];
@@ -50,6 +51,7 @@ export function makeMockD1(initialState?: {
         all: async () => {
           if (sql.includes('FROM repos')) {
             return {
+              success: true,
               results: repos.map(r => ({
                 id: r.id,
                 owner: r.owner,
@@ -64,13 +66,23 @@ export function makeMockD1(initialState?: {
               }))
             };
           }
+          if (sql.includes('FROM system_config WHERE key =')) {
+            const k = boundParams[0];
+            const val = configs[k];
+            return { success: true, results: val !== undefined ? [{ value: val }] : [] };
+          }
+          if (sql.includes('FROM paths WHERE path =')) {
+            const p = boundParams[0];
+            const repo_id = paths[p];
+            return { success: true, results: repo_id !== undefined ? [{ repo_id }] : [] };
+          }
           if (sql.includes('FROM providers')) {
-            return { results: providers };
+            return { success: true, results: providers };
           }
           if (sql.includes('FROM auth_tokens')) {
-            return { results: tokens };
+            return { success: true, results: tokens };
           }
-          return { results: [] };
+          return { success: true, results: [] };
         },
         run: async () => {
           if (sql.includes('INSERT INTO system_config') || sql.includes('UPDATE system_config')) {
@@ -84,7 +96,11 @@ export function makeMockD1(initialState?: {
     batch: async (statements: any[]) => {
       const results = [];
       for (const s of statements) {
-        results.push(await s.run());
+        if (typeof s._sql === 'string' && /^\s*SELECT\b/i.test(s._sql)) {
+          results.push(await s.all());
+        } else {
+          results.push(await s.run());
+        }
       }
       return results;
     }
