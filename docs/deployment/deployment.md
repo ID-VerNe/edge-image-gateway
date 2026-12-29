@@ -6,7 +6,7 @@
 
 1. **Cloudflare 账号**：访问 [dash.cloudflare.com](https://dash.cloudflare.com/) 注册并登录。
 2. **Node.js 与 pnpm**：
-   - Node.js >= 18（推荐 20+ LTS）
+   - Node.js >= 22（推荐 22+ LTS，wrangler 要求 >= 22.0.0）
    - 全局安装 pnpm：`npm install -g pnpm`
    - 全局或本地安装 wrangler 并登录：
      ```bash

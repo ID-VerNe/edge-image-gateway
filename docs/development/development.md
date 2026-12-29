@@ -6,7 +6,7 @@
 
 | 工具 | 版本要求 | 说明 |
 |---|---|---|
-| Node.js | >= 18（推荐 20+ LTS） | JavaScript 运行时 |
+| Node.js | >= 22（推荐 22+ LTS） | JavaScript 运行时（wrangler 要求 >= 22.0.0） |
 | pnpm | >= 9（项目指定 `pnpm@10.27.0`） | 唯一包管理器（严禁使用 npm/yarn） |
 | wrangler | 最新版 | Cloudflare Workers CLI 工具 |
 
