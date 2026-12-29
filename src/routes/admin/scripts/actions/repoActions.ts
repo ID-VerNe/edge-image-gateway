@@ -1,27 +1,28 @@
 export const REPO_ACTIONS = `
   function showAddRepoModal() {
-    const modal = document.getElementById('addRepoModal');
-    if(modal) {
-      document.getElementById('repoOwner').value = window.DEFAULT_GITHUB_USER || '';
-      document.getElementById('repoName').value = window.DEFAULT_GITHUB_REPO || '';
-      document.getElementById('repoBranch').value = 'main';
-      document.getElementById('repoSecret').value = 'GITHUB_TOKEN';
-      modal.style.display = 'flex';
-    }
+    document.getElementById('repoId').value = '';
+    document.getElementById('repoOwner').value = window.DEFAULT_GITHUB_USER || '';
+    document.getElementById('repoName').value = window.DEFAULT_GITHUB_REPO || '';
+    document.getElementById('repoBranch').value = 'main';
+    document.getElementById('repoSecret').value = 'GITHUB_TOKEN';
+    openDialog('addRepoModal');
   }
   function hideAddRepoModal() {
-    const modal = document.getElementById('addRepoModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('addRepoModal');
   }
 
   async function addRepo() {
     const body = {
-      id: document.getElementById('repoId').value,
-      owner: document.getElementById('repoOwner').value,
-      name: document.getElementById('repoName').value,
-      branch: document.getElementById('repoBranch').value,
-      tokenSecretName: document.getElementById('repoSecret').value
+      id: document.getElementById('repoId').value.trim(),
+      owner: document.getElementById('repoOwner').value.trim(),
+      name: document.getElementById('repoName').value.trim(),
+      branch: document.getElementById('repoBranch').value.trim(),
+      tokenSecretName: document.getElementById('repoSecret').value.trim()
     };
+    if (!body.id || !body.owner || !body.name) {
+      showToast('Repository ID, GitHub Owner, and Repository Name are required', 'warning');
+      return;
+    }
     await apiRequest('/admin/api/repos', {
       method: 'POST',
       body,
@@ -30,6 +31,7 @@ export const REPO_ACTIONS = `
         await loadRepos(data);
         await loadStats();
         hideAddRepoModal();
+        showToast('Repository registered', 'success');
       }
     });
   }
@@ -43,8 +45,7 @@ export const REPO_ACTIONS = `
       errorFallback: 'Failed to switch write target',
       onSuccess: async (data) => {
         await loadRepos(data);
-        await loadFiles('');
-        showToast('Write target switched to ' + repoId);
+        showToast('Write target switched to ' + repoId, 'success');
       }
     });
   }
@@ -61,31 +62,38 @@ export const REPO_ACTIONS = `
       }
     }
     if (!repo || typeof repo !== 'object') return;
-    const modal = document.getElementById('editRepoModal');
-    if(modal) {
-      document.getElementById('editRepoOldId').value = repo.id;
-      document.getElementById('editRepoId').value = repo.id;
-      document.getElementById('editRepoOwner').value = repo.owner;
-      document.getElementById('editRepoName').value = repo.name;
-      document.getElementById('editRepoBranch').value = repo.branch;
-      document.getElementById('editRepoCapacity').value = repo.capacityLimitBytes;
-      modal.style.display = 'flex';
-    }
+    document.getElementById('editRepoOldId').value = repo.id;
+    document.getElementById('editRepoId').value = repo.id;
+    document.getElementById('editRepoOwner').value = repo.owner;
+    document.getElementById('editRepoName').value = repo.name;
+    document.getElementById('editRepoBranch').value = repo.branch;
+    const cap = bytesToCapacityUnit(repo.capacityLimitBytes);
+    document.getElementById('editRepoCapacity').value = cap.value;
+    const unitEl = document.getElementById('editRepoCapacityUnit');
+    if (unitEl) unitEl.value = cap.unit;
+    openDialog('editRepoModal');
   }
 
   function hideEditRepoModal() {
-    const modal = document.getElementById('editRepoModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('editRepoModal');
   }
 
   async function updateRepo() {
     const oldId = document.getElementById('editRepoOldId').value;
+    const capVal = document.getElementById('editRepoCapacity').value;
+    const capUnitEl = document.getElementById('editRepoCapacityUnit');
+    const capacityLimitBytes = capacityUnitToBytes(capVal, capUnitEl ? capUnitEl.value : 'GB');
+    if (!Number.isFinite(capacityLimitBytes)) {
+      showToast('Please enter a valid positive capacity', 'warning');
+      return;
+    }
+
     const body = {
-      newId: document.getElementById('editRepoId').value,
-      owner: document.getElementById('editRepoOwner').value,
-      name: document.getElementById('editRepoName').value,
-      branch: document.getElementById('editRepoBranch').value,
-      capacityLimitBytes: parseInt(document.getElementById('editRepoCapacity').value)
+      newId: document.getElementById('editRepoId').value.trim(),
+      owner: document.getElementById('editRepoOwner').value.trim(),
+      name: document.getElementById('editRepoName').value.trim(),
+      branch: document.getElementById('editRepoBranch').value.trim(),
+      capacityLimitBytes
     };
     await apiRequest(\`/admin/api/repos/\${encodeURIComponent(oldId)}\`, {
       method: 'PUT',
@@ -95,18 +103,22 @@ export const REPO_ACTIONS = `
       onSuccess: async (data) => {
         await loadRepos(data);
         hideEditRepoModal();
-        showToast('Repository updated');
+        showToast('Repository updated', 'success');
       }
     });
   }
 
   async function deleteRepo(rawId) {
     const id = safeDecode(rawId);
-    const confirmText = prompt('This will delete the repository mapping from the database. The GitHub repository will NOT be touched. \\nType the repository ID "' + id + '" to confirm deletion:');
-    if (confirmText !== id) {
-      if (confirmText !== null) alert('Confirmation failed. ID mismatch.');
-      return;
-    }
+    const confirmed = await showPromptConfirm({
+      title: 'Delete Repository Mapping',
+      message: 'This removes the repository mapping from the database. The GitHub repository itself will NOT be touched.',
+      expectedValue: id,
+      inputLabel: 'Type "' + id + '" to confirm deletion',
+      confirmText: 'Delete Mapping',
+      danger: true,
+    });
+    if (!confirmed) return;
 
     await apiRequest(\`/admin/api/repos/\${encodeURIComponent(id)}\`, {
       method: 'DELETE',
@@ -115,20 +127,27 @@ export const REPO_ACTIONS = `
       onSuccess: async (data) => {
         await loadRepos(data);
         await loadStats();
-        showToast('Repository mapping deleted');
+        showToast('Repository mapping deleted', 'success');
       }
     });
   }
 
   async function purgeCache() {
-    if(!confirm('Purge all edge cache?')) return;
+    const confirmed = await showConfirm({
+      title: 'Purge Edge Cache',
+      message: 'Purge all cached images from Cloudflare edge?',
+      confirmText: 'Purge Cache',
+      danger: true,
+    });
+    if (!confirmed) return;
+
     await apiRequest('/admin/api/cache/purge', {
       method: 'POST',
       loaderText: 'Purging...',
       errorFallback: 'Purge failed',
       alertPrefix: 'Cache purge failed: ',
       validate: (data) => (!data.success ? (data.message || data.error || 'Purge failed') : null),
-      onSuccess: (data) => showToast(data.message || 'Cache purge requested')
+      onSuccess: (data) => showToast(data.message || 'Cache purge requested', 'success')
     });
   }
 
@@ -141,7 +160,7 @@ export const REPO_ACTIONS = `
       onSuccess: async (data) => {
         await loadRepos(data);
         await loadStats();
-        showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`);
+        showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`, 'success');
       }
     });
   }

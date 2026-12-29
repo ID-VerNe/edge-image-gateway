@@ -15,7 +15,7 @@ export interface Bindings {
   // NOTE: For 24MP images, the Workers free plan 10ms CPU limit is too
   // restrictive. The fallback PHP resize endpoint is used instead — set
   // RESIZE_PHP_URL to the URL of your PHP resize server.
-  IMAGE_RESIZE_WORKER: Fetcher;
+  IMAGE_RESIZE_WORKER?: Fetcher;
 
   // URL of the PHP image resize server (e.g.
   // "https://your-server.com/resize.php"). When set, img-proxy will POST

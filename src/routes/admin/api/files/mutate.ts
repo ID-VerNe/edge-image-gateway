@@ -8,6 +8,7 @@ import { logger } from '../../../../utils/logger';
 import { dbService } from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
 import { checkPathPrefix } from '../../../../middleware/adminAuth';
+import { mapGitHubError, sanitizeErrorMessage } from '../../../../utils/githubError';
 
 const mutateApi = new Hono<AppEnvironment>();
 
@@ -40,7 +41,8 @@ mutateApi.post('/mkdir', async (c) => {
     );
 
     if (!githubRes.ok) {
-      return c.json({ error: 'Failed to create folder' }, 500);
+      const mapped = mapGitHubError(githubRes.status, 'Failed to create folder');
+      return c.json({ error: mapped.error }, mapped.status as any);
     }
 
     if (c.env.DB) {
@@ -209,19 +211,8 @@ const runWithTimeout = <T>(promise: Promise<T>, ms: number, label: string): Prom
   ]);
 };
 
-const MAX_MIGRATION_ERROR_LENGTH = 300;
-
 export const sanitizeMigrationError = (err: unknown): string => {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  const cleaned = raw
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+/g, '[REDACTED]')
-    .trim();
-  if (!cleaned) return 'Migration failed';
-  return cleaned.length > MAX_MIGRATION_ERROR_LENGTH
-    ? cleaned.slice(0, MAX_MIGRATION_ERROR_LENGTH)
-    : cleaned;
+  return sanitizeErrorMessage(err, 'Migration failed');
 };
 
 export const runMigration = async (taskId: string, c: any) => {
@@ -280,7 +271,7 @@ export const runMigration = async (taskId: string, c: any) => {
             content,
             `Move ${t.sourcePath} (Task: ${taskId})`
           );
-          if (!res.ok) throw new Error(`Copy failed (${res.status}): ${await res.text()}`);
+          if (!res.ok) throw new Error(`Copy failed: HTTP ${res.status}`);
           return res;
         }, 'putFile');
 

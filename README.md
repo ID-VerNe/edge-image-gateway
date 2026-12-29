@@ -22,7 +22,7 @@
 
 | 痛点 | 传统方案 | Edge Image Gateway |
 |------|----------|-------------------|
-| **存储成本** | 云对象存储按月付费，外网流量费用高昂 | 支持 GitHub 私有仓库、Google Drive、S3 等多后端存储，低成本甚至零额外存储开销 |
+| **存储成本** | 云对象存储按月付费，外网流量费用高昂 | 支持多 GitHub 私有仓库作为后端存储，低成本甚至零额外存储开销 |
 | **存储扩展** | 厂商锁定，多存储迁移困难 | 可插拔架构（[`ProviderRegistry`](src/providers/registry.ts)），统一读写接口与跨存储热迁移 |
 | **图片处理** | 依赖高昂的云厂商付费处理服务，或受限于 Workers 10ms CPU 限制 | 独立 [`IMAGE_RESIZE_WORKER`](src/routes/image.ts) Service Binding + `RESIZE_PHP_URL` PHP 流式代理，配合原图降级与节流告警 |
 | **隐私脱敏** | 原始 EXIF、地理位置信息随图泄露 | 纯 JS 零依赖元数据剥离（[`stripMetadata`](src/utils/imageProcessor.ts)），毫秒级移除 JPEG APPn / PNG 敏感 Chunks |
@@ -55,7 +55,7 @@
 
 | 类别 | 特性 | 说明 |
 |------|------|------|
-| **可插拔存储** | 多 Provider 架构 | 支持 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)、`GoogleDriveProvider` (OAuth2)、`MemoryProvider`，可扩展 S3 |
+| **可插拔存储** | Provider 架构 | 当前支持 [`GitHubProvider`](src/providers/github/GitHubProvider.ts)（`type = "github"`），基于统一 `StorageProvider` 接口便于扩展 |
 | **存储调度** | [`ProviderRegistry`](src/providers/registry.ts) | 统一提供者注册中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
 | **权威存储** | D1 唯一主数据库 | 使用 Cloudflare D1 (SQLite) 存储所有仓库、提供者、路径映射、令牌、配置与审计日志，**KV 不再承载业务元数据** |
 | **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。两套后端均不依赖付费 Image Resizing |
@@ -93,14 +93,11 @@
                     │  └──────────┬──────────┘ │
                     └─────────────┼───────────┘
                                   │
-          ┌───────────────────────┼───────────────────────┐
-          │                       │                       │
-┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌─────────▼─────────┐
-│   GitHubProvider  │   │ GoogleDriveProvider│  │   Memory / S3     │
-│  (Active/Readonly)│   │  (OAuth2 / Drive)  │  │  (Extension Ready)│
-└───────────────────┘   └───────────────────┘   └───────────────────┘
-          │                       │                       │
-          └───────────────────────┼───────────────────────┘
+                    ┌─────────────▼─────────────┐
+                    │       GitHubProvider      │
+                    │  (type = "github"，多仓库) │
+                    │      Active / Readonly    │
+                    └─────────────┬─────────────┘
                                   │
       ┌───────────────────────────┼───────────────────────────┐
       │                           │                           │
@@ -124,7 +121,7 @@
 - [Node.js](https://nodejs.org/) >= 18
 - [pnpm](https://pnpm.io/) >= 9（**项目强制使用 pnpm**，`package.json` 中配置 `pnpm@10.27.0`）
 - [Cloudflare 账号](https://dash.cloudflare.com/)（需 D1, R2, KV, Workers 权限）
-- 至少一个存储源（如 GitHub 仓库与 Personal Access Token，或 Google Drive API 凭据）
+- 至少一个 GitHub 存储仓库与 Personal Access Token（`repo` 权限）
 
 ### 本地开发
 
@@ -137,7 +134,7 @@ cd edge-image-gateway
 pnpm install
 
 # 3. 复制配置模板
-copy wrangler.toml.example wrangler.toml
+cp wrangler.toml.example wrangler.toml
 
 # 4. 初始化本地/远程 D1 数据库结构（已有数据库升级可执行幂等索引迁移）
 pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/schema.sql
@@ -183,9 +180,7 @@ edge-image-gateway/
 │   ├── providers/                # 可插拔存储提供者层
 │   │   ├── types.ts              # StorageProvider 核心接口定义
 │   │   ├── registry.ts           # ProviderRegistry 注册中心 (30s 内存缓存)
-│   │   ├── github/               # GitHubProvider 实现
-│   │   ├── googledrive/          # GoogleDriveProvider 实现 (OAuth2 / Drive API)
-│   │   └── memory/               # MemoryProvider 实现 (测试与临时存储)
+│   │   └── github/               # GitHubProvider 实现（当前唯一支持的 provider 类型）
 │   ├── routes/
 │   │   ├── image.ts              # 图片路由：分发、双引擎缩放、原图降级、L1/L2 缓存
 │   │   ├── admin.ts              # 管理面板入口 (HTML 渲染与 API 聚合)
@@ -239,8 +234,10 @@ edge-image-gateway/
 | `GITHUB_USER` | 是 | 明文 Vars | 默认 GitHub 用户名或组织名 |
 | `GITHUB_REPO` | 是 | 明文 Vars | 默认 GitHub 存储仓库名 |
 | `GITHUB_TOKEN` | 是 | Secret | 默认 GitHub Personal Access Token (`repo` 权限) |
-| `SIGN_SECRET` | 是 | Secret | HMAC 签名密钥 (长度需 >= 16) |
-| `ADMIN_EMAILS` | 否 | 明文 Vars | 管理员邮箱白名单 (Cloudflare Access 认证) |
+| `SIGN_SECRET` | 是 | Secret | HMAC 签名密钥 (长度需 >= 16)，用于分享链接签名与 `admin_session` Cookie |
+| `ADMIN_EMAILS` | 否 | 明文 Vars | 管理员邮箱白名单（逗号分隔，配合 Cloudflare Access JWT 与 `admin_session` Cookie 使用） |
+| `CF_ACCESS_TEAM_DOMAIN` | 否 | 明文 Vars / Secret | Cloudflare Access Team Domain（如 `your-team.cloudflareaccess.com`），与 `CF_ACCESS_AUD` 成对配置用于 `/admin` 登录 |
+| `CF_ACCESS_AUD` | 否 | 明文 Vars / Secret | Cloudflare Access Application Audience (AUD) Tag，与 `CF_ACCESS_TEAM_DOMAIN` 成对配置 |
 | `EMERGENCY_LOCKDOWN`| 否 | 明文 Vars | 紧急熔断开关，设为 `"true"` 拒绝所有写操作 |
 | `RATE_LIMIT_PER_MIN`| 否 | 明文 Vars | 公共接口每分钟每 IP 最大请求数，默认 `600` |
 | `ALLOWED_REFERERS` | 否 | 明文 Vars | 防盗链 Referer 允许域名列表（逗号分隔） |
@@ -257,10 +254,10 @@ edge-image-gateway/
 
 ## 管理面板
 
-系统内置现代化 Web 管理后台，访问 `https://{你的域名}/admin` 即可使用：
+系统内置现代化 Web 管理后台，访问 `https://{你的域名}/admin` 即可使用。管理后台认证支持三种方式：D1 Bearer API Token（`Authorization: Bearer <token>`）、Cloudflare Access 严格 JWT 校验（需配置 `ADMIN_EMAILS` + `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`），以及通过 Cloudflare Access 验证后由 `SIGN_SECRET`（至少 16 字符）自动签发的 HMAC `admin_session` Cookie：
 
 - **文件管理**：文件树检索、多格式预览、拖拽上传、批量删除、移动与跨存储迁移
-- **存储管理**：多 Provider 动态注册（GitHub / Google Drive）、容量监控与状态调度
+- **存储管理**：多 GitHub Provider 动态注册（当前仅支持 `type = "github"`）、容量监控与状态调度
 - **Token 权限**：生成指定有效期、读写权限与路径前缀绑定的 API 令牌
 - **审计追溯**：完整记录所有文件变更、配置调整等管理操作
 - **缓存控制**：全局或按路径清除 Cloudflare 边缘缓存与 R2 变体
@@ -282,7 +279,7 @@ Edge Image Gateway 采用深度防御体系：
 | **L1** | IP 速率限制 + 404 封禁 | 令牌桶限流，高频 404 扫描触发 KV 全局封禁 5 分钟 |
 | **L2** | Referer 防盗链 | 白名单域名校验，结合 `Sec-Fetch-Dest: image` 智能放行正常浏览器加载 |
 | **L3** | HMAC 签名 + 紧急熔断 | 敏感路径与写操作强制校验签名，`EMERGENCY_LOCKDOWN` 可一键拒绝所有写入 |
-| **L4** | 管理面板鉴权 | 支持 Bearer API Token / Cloudflare Access / Session Cookie |
+| **L4** | 管理面板鉴权 | 支持 D1 Bearer API Token / Cloudflare Access 严格 JWT 校验（`ADMIN_EMAILS` + `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`） / HMAC 签名 `admin_session` Cookie（`SIGN_SECRET >= 16`） |
 | **L5** | 数据脱敏与响应安全 | 纯 JS 剥离 EXIF/元数据，清洗敏感响应头并配置严格的 CSP/nosniff |
 
 详细安全设计见 [docs/security/security.md](docs/security/security.md)。
@@ -356,7 +353,7 @@ CI 需要的仓库 Secrets（Settings → Secrets and variables → Actions）�
 <details>
 <summary><strong>支持哪些存储后端？</strong></summary>
 
-原生支持 GitHub 私有仓库（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)）、Google Drive（`GoogleDriveProvider`），并提供内存存储（`MemoryProvider`）与 S3 扩展接口，由 [`ProviderRegistry`](src/providers/registry.ts) 统一调度。
+当前仅支持 GitHub 仓库后端（[`GitHubProvider`](src/providers/github/GitHubProvider.ts)，`type = "github"`），支持多仓库注册、容量监控与跨仓库热迁移，由 [`ProviderRegistry`](src/providers/registry.ts) 统一调度。
 </details>
 
 <details>

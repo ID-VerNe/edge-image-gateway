@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { CSS } from '../../src/routes/admin/styles';
 import { EVENTS } from '../../src/routes/admin/scripts/events';
+import { MODALS } from '../../src/routes/admin/scripts/modals';
+import { PARTIALS } from '../../src/routes/admin/partials';
 
 describe('Admin UI Accessibility (Focus-Visible & Keyboard Shortcuts)', () => {
   describe('Focus-visible CSS (WCAG 2.2 SC 2.4.7 / C40 / C45)', () => {
@@ -42,9 +44,13 @@ describe('Admin UI Accessibility (Focus-Visible & Keyboard Shortcuts)', () => {
       expect(EVENTS).toContain('isElementVisible(search)');
     });
 
-    it('closes add/edit provider modals on Escape', () => {
-      expect(EVENTS).toContain('hideAddProviderModal()');
-      expect(EVENTS).toContain('hideEditProviderModal()');
+    it('handles Escape via native <dialog> showModal() and blocks shortcuts while a dialog is open', () => {
+      expect(PARTIALS.modals).toContain('<dialog class="modal" id="addProviderModal"');
+      expect(PARTIALS.modals).toContain('<dialog class="modal" id="editProviderModal"');
+      expect(MODALS).toContain('dialog.showModal()');
+      expect(MODALS).toContain('function hasOpenDialog()');
+      expect(EVENTS).toContain('hasOpenDialog()');
+      expect(EVENTS).toContain('if (dialogOpen) return;');
     });
   });
 });

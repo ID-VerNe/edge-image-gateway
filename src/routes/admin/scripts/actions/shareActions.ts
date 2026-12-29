@@ -3,7 +3,7 @@ export const SHARE_ACTIONS = `
     const path = safeDecode(p);
     try {
       await navigator.clipboard.writeText(window.location.origin + '/' + eUrl(path));
-      showToast('Copied');
+      showToast('Copied', 'success');
     } catch (e) {
       showToast('Failed to copy');
     }
@@ -11,22 +11,19 @@ export const SHARE_ACTIONS = `
 
   function showShareModal(path) {
     path = safeDecode(path);
-    const modal = document.getElementById('shareModal');
-    if(!modal) return;
     document.getElementById('shareFilePath').value = path;
     document.getElementById('shareResult').style.display = 'none';
-    document.getElementById('btn-generate-share').innerText = 'Generate & Copy';
-    modal.style.display = 'flex';
+    document.getElementById('btn-generate-share').textContent = 'Generate & Copy';
+    openDialog('shareModal');
   }
 
   function hideShareModal() {
-    const modal = document.getElementById('shareModal');
-    if(modal) modal.style.display = 'none';
+    closeDialog('shareModal');
   }
 
   async function generateShareLink() {
     const path = document.getElementById('shareFilePath').value;
-    const expires = parseInt(document.getElementById('shareExpiry').value);
+    const expires = parseInt(document.getElementById('shareExpiry').value, 10);
     const btn = document.getElementById('btn-generate-share');
 
     await apiRequest('/admin/api/files/sign', {
@@ -39,9 +36,13 @@ export const SHARE_ACTIONS = `
         urlArea.value = data.url;
         document.getElementById('shareResult').style.display = 'block';
 
-        await navigator.clipboard.writeText(data.url);
-        showToast('Signed URL copied to clipboard');
-        btn.innerText = 'Copy Again';
+        try {
+          await navigator.clipboard.writeText(data.url);
+          showToast('Signed URL copied to clipboard', 'success');
+        } catch (e) {
+          showToast('Signed URL generated', 'success');
+        }
+        btn.textContent = 'Copy Again';
       }
     });
   }

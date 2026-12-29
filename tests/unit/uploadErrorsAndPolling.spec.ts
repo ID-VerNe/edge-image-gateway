@@ -280,40 +280,75 @@ describe('githubService.getFileContentBase64 (>1 MB fallback)', () => {
 });
 
 describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts)', () => {
+  const jsonRes = (body: any, ok = true, status = ok ? 200 : 400) => ({
+    ok,
+    status,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+
+  const makeEl = (extra: Record<string, any> = {}) => ({
+    style: { display: 'none' },
+    classList: { add: () => {}, remove: () => {} },
+    setAttribute: () => {},
+    textContent: '',
+    ...extra,
+  });
+
   const createScriptSandbox = (fetchImpl: (url: string, opts?: any) => Promise<any>) => {
-    const alerts: string[] = [];
+    const toasts: Array<{ message: string; variant: string }> = [];
     const elements: Record<string, any> = {
       renameSearch: { value: 'old' },
       renameReplace: { value: 'new' },
       moveTargetPath: { value: 'archive' },
-      batchRenameModal: { style: { display: 'flex' } },
-      moveModal: { style: { display: 'flex' } },
-      'loader-status': { innerText: '' },
-      'global-loader': { style: { display: 'none' } },
-      'upload-progress-container': { style: { display: 'none' } },
-      'upload-progress-bar': { style: { width: '0%' } },
-      'upload-progress-text': { style: { display: 'none' }, innerText: '' },
+      batchRenameModal: makeEl(),
+      moveModal: makeEl(),
+      toast: makeEl(),
+      'loader-status': makeEl(),
+      'global-loader': makeEl(),
+      'upload-progress-container': makeEl(),
+      'upload-progress-bar': makeEl({ style: { width: '0%' } }),
+      'upload-progress-text': makeEl(),
     };
     const selectedFiles = new Set<string>();
     const document = { getElementById: (id: string) => elements[id] || null };
-    const alert = (msg: string) => alerts.push(msg);
+    const openDialog = () => {};
+    const closeDialog = () => {};
     const updateBulkToolbar = () => {};
-    const loadFiles = () => {};
+    const loadFiles = async () => {};
 
     const factory = new Function(
       'fetch',
       'document',
-      'alert',
+      'openDialog',
+      'closeDialog',
       'selectedFiles',
       'currentPath',
       'allFiles',
       'updateBulkToolbar',
       'loadFiles',
-      `${UTILS}\n${FILE_ACTIONS}\nreturn { pollMigrationTask, applyBatchRename, bulkMove };`
+      'onToast',
+      `${UTILS}
+      const _origShowToast = showToast;
+      showToast = (m, variant = 'info') => { onToast(m, variant); return _origShowToast(m, variant); };
+      ${FILE_ACTIONS}
+      return { pollMigrationTask, applyBatchRename, bulkMove };`
     );
 
-    const api = factory(fetchImpl, document, alert, selectedFiles, '', [], updateBulkToolbar, loadFiles);
-    return { api, alerts, selectedFiles, elements };
+    const api = factory(
+      fetchImpl,
+      document,
+      openDialog,
+      closeDialog,
+      selectedFiles,
+      '',
+      [],
+      updateBulkToolbar,
+      loadFiles,
+      (message: string, variant: string) => toasts.push({ message, variant })
+    );
+    return { api, toasts, selectedFiles, elements };
   };
 
   it('pollMigrationTask skips noop, polls until done/failed, and enforces bounded timeout', async () => {
@@ -321,12 +356,12 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
     const { api } = createScriptSandbox(async (url: string) => {
       calls++;
       if (url.includes('t-done')) {
-        return { ok: true, json: async () => ({ status: calls >= 2 ? 'done' : 'pending' }) };
+        return jsonRes({ status: calls >= 2 ? 'done' : 'pending' });
       }
       if (url.includes('t-fail')) {
-        return { ok: true, json: async () => ({ status: 'failed', error: 'Copy failed (422)' }) };
+        return jsonRes({ status: 'failed', error: 'Copy failed (422)' });
       }
-      return { ok: true, json: async () => ({ status: 'pending' }) };
+      return jsonRes({ status: 'pending' });
     });
 
     expect(await api.pollMigrationTask('noop', 50, 5)).toEqual({ ok: true });
@@ -340,19 +375,19 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
     expect(await api.pollMigrationTask('t-stuck', 20, 5)).toEqual({ ok: false, error: 'Migration timed out' });
   });
 
-  it('bulkMove checks res.ok, skips noop polling, polls active tasks, and alerts per-file failure reasons', async () => {
+  it('bulkMove checks res.ok, skips noop polling, polls active tasks, and reports per-file failure reasons', async () => {
     const polledUrls: string[] = [];
-    const { api, alerts, selectedFiles } = createScriptSandbox(async (url: string) => {
+    const { api, toasts, selectedFiles } = createScriptSandbox(async (url: string) => {
       if (url.includes('/move')) {
-        if (url.includes('ok.png')) return { ok: true, json: async () => ({ success: true, taskId: 'task-ok' }) };
-        if (url.includes('same.png')) return { ok: true, json: async () => ({ success: true, taskId: 'noop' }) };
-        if (url.includes('bad-req.png')) return { ok: false, json: async () => ({ error: 'Access denied' }) };
-        if (url.includes('fail-bg.png')) return { ok: true, json: async () => ({ success: true, taskId: 'task-fail' }) };
+        if (url.includes('ok.png')) return jsonRes({ success: true, taskId: 'task-ok' });
+        if (url.includes('same.png')) return jsonRes({ success: true, taskId: 'noop' });
+        if (url.includes('bad-req.png')) return jsonRes({ error: 'Access denied' }, false, 403);
+        if (url.includes('fail-bg.png')) return jsonRes({ success: true, taskId: 'task-fail' });
       }
       polledUrls.push(url);
-      if (url.includes('task-ok')) return { ok: true, json: async () => ({ status: 'done' }) };
-      if (url.includes('task-fail')) return { ok: true, json: async () => ({ status: 'failed', error: 'Source file not found' }) };
-      return { ok: true, json: async () => ({ status: 'done' }) };
+      if (url.includes('task-ok')) return jsonRes({ status: 'done' });
+      if (url.includes('task-fail')) return jsonRes({ status: 'failed', error: 'Source file not found' });
+      return jsonRes({ status: 'done' });
     });
 
     selectedFiles.add('dir/ok.png');
@@ -365,20 +400,21 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
     expect(polledUrls).toContain('/admin/api/files/migrations/task-ok');
     expect(polledUrls).toContain('/admin/api/files/migrations/task-fail');
     expect(polledUrls.some(u => u.includes('noop'))).toBe(false);
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toContain('2/4 failure(s)');
-    expect(alerts[0]).toContain('bad-req.png: Access denied');
-    expect(alerts[0]).toContain('fail-bg.png: Source file not found');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].variant).toBe('error');
+    expect(toasts[0].message).toContain('2/4 failures');
+    expect(toasts[0].message).toContain('bad-req.png (Access denied)');
+    expect(toasts[0].message).toContain('fail-bg.png (Source file not found)');
   });
 
   it('applyBatchRename polls active tasks and reports per-file failures', async () => {
-    const { api, alerts, selectedFiles } = createScriptSandbox(async (url: string, opts?: any) => {
+    const { api, toasts, selectedFiles } = createScriptSandbox(async (url: string, opts?: any) => {
       if (url === '/admin/api/files/mutate') {
         const body = JSON.parse(opts.body);
-        if (body.path === 'dir/old-1.png') return { ok: true, json: async () => ({ success: true, taskId: 'ren-1' }) };
-        return { ok: false, json: async () => ({ error: 'Invalid path' }) };
+        if (body.path === 'dir/old-1.png') return jsonRes({ success: true, taskId: 'ren-1' });
+        return jsonRes({ error: 'Invalid path' }, false, 400);
       }
-      return { ok: true, json: async () => ({ status: 'failed', error: 'Target conflict' }) };
+      return jsonRes({ status: 'failed', error: 'Target conflict' });
     });
 
     selectedFiles.add('dir/old-1.png');
@@ -386,9 +422,10 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
 
     await api.applyBatchRename();
 
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toContain('2/2 failure(s)');
-    expect(alerts[0]).toContain('old-1.png: Target conflict');
-    expect(alerts[0]).toContain('old-2.png: Invalid path');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].variant).toBe('error');
+    expect(toasts[0].message).toContain('2/2 failures');
+    expect(toasts[0].message).toContain('old-1.png (Target conflict)');
+    expect(toasts[0].message).toContain('old-2.png (Invalid path)');
   });
 });

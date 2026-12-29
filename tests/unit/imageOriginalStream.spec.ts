@@ -212,4 +212,53 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(res.headers.get('X-Cache')).toBe('R2-HIT');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(RESIZED_BYTES);
   });
+
+  it('未配置任何缩放后端（无 RESIZE_PHP_URL 与 IMAGE_RESIZE_WORKER）：返回原图 + X-Resize-Skipped: unconfigured、仅拉源一次、不写 R2', async () => {
+    const origin = originResponse();
+    m.fetchFromGitHub.mockResolvedValue(origin);
+
+    const envWithoutResizer = {
+      GITHUB_USER: 'u',
+      GITHUB_REPO: 'r',
+      GITHUB_BRANCH: 'main',
+      GITHUB_TOKEN: 't',
+      CACHE_TTL_SECONDS: '604800',
+    } as any;
+
+    const res = await request('http://localhost/images/no-resizer.jpg?w=400', envWithoutResizer);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Resize-Skipped')).toBe('unconfigured');
+    expect(res.headers.get('X-Resize-Fallback')).toBeNull();
+    expect(res.headers.get('X-Cache')).toBe('SKIP');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(m.fetchFromGitHub).toHaveBeenCalledTimes(1);
+    expect(origin.arrayBuffer).not.toHaveBeenCalled();
+    expect(m.r2Put).not.toHaveBeenCalled();
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+  });
+
+  it('WebP 请求仅配置 RESIZE_PHP_URL 但未绑定 IMAGE_RESIZE_WORKER：跳过缩放并返回 X-Resize-Skipped: unconfigured', async () => {
+    const origin = originResponse();
+    m.fetchFromGitHub.mockResolvedValue(origin);
+
+    const envPhpOnly = {
+      GITHUB_USER: 'u',
+      GITHUB_REPO: 'r',
+      GITHUB_BRANCH: 'main',
+      GITHUB_TOKEN: 't',
+      CACHE_TTL_SECONDS: '604800',
+      RESIZE_PHP_URL: 'https://resize.example.com/resize',
+    } as any;
+
+    const res = await request('http://localhost/images/no-worker.webp?w=400', envPhpOnly);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Resize-Skipped')).toBe('unconfigured');
+    expect(res.headers.get('X-Cache')).toBe('SKIP');
+    expect(m.fetchFromGitHub).toHaveBeenCalledTimes(1);
+    expect(origin.arrayBuffer).not.toHaveBeenCalled();
+    expect(m.r2Put).not.toHaveBeenCalled();
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+  });
 });
