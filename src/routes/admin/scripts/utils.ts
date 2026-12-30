@@ -35,13 +35,96 @@ export const UTILS = `
       grid: '<rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect>',
       list: '<line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line>',
       trash: '<path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>',
+      upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line>',
+      plus: '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>',
     };
     return '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (paths[name] || '') + '</svg>';
+  }
+
+  function renderActionButton(label, ariaLabel, className, attrs = '') {
+    return '<button type="button" class="' + eAttr(className) + '" aria-label="' + eAttr(ariaLabel) + '"' + (attrs ? ' ' + attrs : '') + '>' + eHtml(label) + '</button>';
   }
 
   function renderDeleteIconBtn(safePath, name, type) {
     const label = 'Delete ' + (type === 'dir' ? 'folder' : 'file') + ' ' + name;
     return '<button type="button" class="btn btn-mini btn-danger" aria-label="' + eAttr(label) + '" title="' + eAttr(label) + '" data-action="delete-item" data-path="' + safePath + '" data-type="' + eAttr(type) + '">' + renderIconSvg('trash', 14) + '</button>';
+  }
+
+  // Accessible inline form validation helpers (WCAG 2.2 SC 3.3.1 / ARIA21)
+  function setFieldError(inputId, message) {
+    const input = document.getElementById(inputId);
+    const errEl = document.getElementById(inputId + '-error');
+    if (input) {
+      input.setAttribute('aria-invalid', 'true');
+      const errId = inputId + '-error';
+      const existing = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      if (!existing.includes(errId)) {
+        existing.push(errId);
+        input.setAttribute('aria-describedby', existing.join(' '));
+      }
+    }
+    if (errEl) {
+      errEl.textContent = String(message || '');
+      errEl.hidden = !message;
+    }
+    return input;
+  }
+
+  function clearFieldError(inputId) {
+    if (!inputId) return;
+    const input = document.getElementById(inputId);
+    const errEl = document.getElementById(inputId + '-error');
+    const errId = inputId + '-error';
+    if (input) {
+      input.removeAttribute('aria-invalid');
+      const existing = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== errId);
+      if (existing.length > 0) input.setAttribute('aria-describedby', existing.join(' '));
+      else input.removeAttribute('aria-describedby');
+    }
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.hidden = true;
+    }
+  }
+
+  function clearFormErrors(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    container.querySelectorAll('[aria-invalid="true"]').forEach(el => {
+      if (el.id) clearFieldError(el.id);
+      else el.removeAttribute('aria-invalid');
+    });
+    container.querySelectorAll('.field-error').forEach(el => {
+      el.textContent = '';
+      el.hidden = true;
+    });
+  }
+
+  // Sticky toolbar height synchronization for scroll-padding-top (WCAG 2.2 SC 2.4.11)
+  let stickyToolbarResizeObserver = null;
+
+  function syncStickyToolbarHeight() {
+    const main = document.getElementById('admin-main');
+    if (!main || !main.style) return;
+    const activeView = document.querySelector('.admin-view:not([hidden])');
+    if (!activeView) return;
+    const stickyEl = activeView.querySelector('.sticky-toolbar-stack') || activeView.querySelector('.toolbar');
+    if (!stickyEl) return;
+    const rect = typeof stickyEl.getBoundingClientRect === 'function' ? stickyEl.getBoundingClientRect() : null;
+    const h = Math.ceil((rect && rect.height) || stickyEl.offsetHeight || 72);
+    if (h > 0) {
+      main.style.setProperty('--sticky-toolbar-height', h + 'px');
+    }
+  }
+
+  function initStickyToolbarObserver() {
+    syncStickyToolbarHeight();
+    if (typeof ResizeObserver !== 'function' || stickyToolbarResizeObserver) return;
+    stickyToolbarResizeObserver = new ResizeObserver(() => {
+      syncStickyToolbarHeight();
+    });
+    document.querySelectorAll('.sticky-toolbar-stack, .admin-view > .toolbar').forEach(el => {
+      stickyToolbarResizeObserver.observe(el);
+    });
   }
 
   function bytesToCapacityUnit(bytes) {
@@ -78,12 +161,16 @@ export const UTILS = `
     srLastAnnouncedAt[dedupeKey] = now;
 
     const targetId = politeness === 'assertive' ? 'sr-alert' : 'sr-status';
-    const node = document.getElementById(targetId);
+    const dialogNode = typeof getActiveDialogLiveRegion === 'function'
+      ? getActiveDialogLiveRegion(politeness)
+      : null;
+    const node = dialogNode || document.getElementById(targetId);
     if (!node) return;
 
-    if (srTimers[targetId]) clearTimeout(srTimers[targetId]);
+    const timerKey = dialogNode ? ('dialog-' + politeness) : targetId;
+    if (srTimers[timerKey]) clearTimeout(srTimers[timerKey]);
     node.textContent = '';
-    srTimers[targetId] = setTimeout(() => {
+    srTimers[timerKey] = setTimeout(() => {
       node.textContent = String(message);
     }, 50);
   }
@@ -281,22 +368,28 @@ export const UTILS = `
     }
   }
 
-  async function runBulkFileOp({ loaderText, progressVerb, task, onComplete }) {
+  async function runBulkFileOp({ loaderText, progressVerb, failureLabel, successVerb, items: customItems, task, onComplete }) {
     showLoader(loaderText);
     showProgress(true);
-    const items = Array.from(selectedFiles);
+    const items = Array.isArray(customItems) ? customItems : Array.from(selectedFiles);
     const total = items.length;
     const failedItems = [];
     const failedPaths = new Set();
+    let changedCount = 0;
+    let unchangedCount = 0;
     let i = 0;
     for (const p of items) {
       const name = p.split('/').pop() || p;
       updateProgress((i / total) * 100, progressVerb + ' ' + (i + 1) + '/' + total + ': ' + name);
       try {
-        const ok = await task(p);
-        if (ok === false) {
+        const result = await task(p);
+        if (result === false) {
           failedItems.push({ path: p, name, error: 'Operation failed' });
           failedPaths.add(p);
+        } else if (result === 'unchanged') {
+          unchangedCount++;
+        } else {
+          changedCount++;
         }
       } catch (e) {
         failedItems.push({ path: p, name, error: (e && e.message) ? e.message : 'Operation failed' });
@@ -312,12 +405,22 @@ export const UTILS = `
     await loadFiles(currentPath, { preserveSelection: true });
 
     if (onComplete) {
-      onComplete({ total, failedItems });
+      onComplete({ total, changedCount, unchangedCount, failedItems });
     } else if (failedItems.length > 0) {
+      const label = failureLabel || progressVerb;
       const summary = failedItems.map(item => item.name + ' (' + item.error + ')').join(', ');
-      showToast(progressVerb + ' finished with ' + failedItems.length + '/' + total + ' failure' + (failedItems.length === 1 ? '' : 's') + ': ' + summary, 'error');
+      showToast(label + ' finished with ' + failedItems.length + '/' + total + ' failure' + (failedItems.length === 1 ? '' : 's') + ': ' + summary, 'error');
     } else if (total > 0) {
-      showToast(progressVerb + ' completed for ' + total + ' item' + (total === 1 ? '' : 's'), 'success');
+      if (unchangedCount > 0 && changedCount === 0) {
+        showToast('No filenames changed (' + unchangedCount + ' unchanged)', 'info');
+      } else if (unchangedCount > 0) {
+        const prefix = successVerb || (progressVerb + ' completed for');
+        showToast(prefix + ' ' + changedCount + ' ' + (changedCount === 1 ? 'item' : 'items') + ' (' + unchangedCount + ' unchanged)', 'success');
+      } else if (successVerb) {
+        showToast(successVerb + ' ' + total + ' ' + (total === 1 ? 'item' : 'items'), 'success');
+      } else {
+        showToast(progressVerb + ' completed for ' + total + ' item' + (total === 1 ? '' : 's'), 'success');
+      }
     }
   }
 
@@ -331,11 +434,11 @@ export const UTILS = `
       } else {
         const oldText = btn.textContent;
         btn.textContent = 'Copied';
-        btn.style.color = 'var(--success-text)';
+        btn.classList.add('is-copied');
         announceStatus('Copied to clipboard', { politeness: 'polite', dedupeKey: 'copy' });
         setTimeout(() => {
           btn.textContent = oldText;
-          btn.style.color = '';
+          btn.classList.remove('is-copied');
         }, 1500);
       }
     } catch (err) {

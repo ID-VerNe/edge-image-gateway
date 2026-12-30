@@ -104,7 +104,6 @@ adminApp.get('/', (c) => {
       ${PARTIALS.header(userEmail, appTitle)}
 
       <div class="app-container">
-        <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
         ${PARTIALS.sidebar(appTitle)}
         <main id="admin-main" tabindex="-1">
           ${PARTIALS.mainFiles}

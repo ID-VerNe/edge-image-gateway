@@ -236,6 +236,9 @@ const retry = async <T>(fn: () => Promise<T>, label: string): Promise<T> => {
       return await fn();
     } catch (e: any) {
       lastErr = e;
+      if (e?.nonRetryable) {
+        throw e;
+      }
       if (attempt < MAX_RETRIES - 1) {
         const delay = 1000 * Math.pow(2, attempt);
         logger.warn('migration_retry', {
@@ -306,7 +309,14 @@ export const runMigration = async (taskId: string, c: any) => {
           sourceRepo = await retry(() => resolveForRead(t.sourcePath, c.env), 'resolveForRead');
           const sourceData = await retry(async () => {
             const data = await githubService.getFile(t.sourcePath, sourceRepo!);
-            if (!data || Array.isArray(data)) throw new Error('Source file not found');
+            if (Array.isArray(data)) {
+              const dirErr = new Error('Folders cannot be moved or renamed') as Error & {
+                nonRetryable?: boolean;
+              };
+              dirErr.nonRetryable = true;
+              throw dirErr;
+            }
+            if (!data) throw new Error('Source file not found');
             return data;
           }, 'getFile');
           sourceSha = sourceData.sha;

@@ -421,11 +421,11 @@ const renderAdminLockoutHtml = (options: {
       color: #ffffff;
       border: 1px solid rgba(240, 246, 252, 0.1);
     }
-    .btn:hover { background: #2ea043; }
+    .btn:hover { background: #1b6e2d; }
     .btn-secondary {
       background: transparent;
       color: #58a6ff;
-      border: 1px solid #30363d;
+      border: 1px solid #6e7681;
     }
     .btn-secondary:hover { background: rgba(88, 166, 255, 0.1); }
   </style>

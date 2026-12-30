@@ -73,4 +73,22 @@ describe('Admin Client Script Robustness & Helper Consolidation', () => {
     expect(SHARE_ACTIONS).toContain('await apiRequest(');
     expect(TOKEN_ACTIONS).toContain('await apiRequest(');
   });
+
+  it('guards paste and drag-drop uploads to the Files view when no dialog is open', () => {
+    expect(EVENTS).toContain('function canAcceptFileUpload()');
+    expect(EVENTS).toContain('if (!canAcceptFileUpload()) return;');
+  });
+
+  it('provides folder classification, rename preview, migration polling helper, and filter selection pruning', () => {
+    expect(SELECTION).toContain('function classifySelectedItems()');
+    expect(SELECTION).toContain('function syncSelectAllCheckbox()');
+    expect(FILE_ACTIONS).toContain('function updateBatchRenamePreview()');
+    expect(FILE_ACTIONS).toContain('async function waitForMigrationOrThrow(');
+    expect(NAVIGATION).toContain('selectedFiles.delete(p)');
+  });
+
+  it('splits share modal actions into Copy Link and Regenerate', () => {
+    expect(SHARE_ACTIONS).toContain('async function copyShareUrl(btn)');
+    expect(SHARE_ACTIONS).toContain('Regenerate');
+  });
 });

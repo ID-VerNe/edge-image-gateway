@@ -23,7 +23,7 @@ export const PARTIALS = {
             title: 'Menu',
             icon: 'menu',
             iconSize: 20,
-            extraAttrs: 'aria-expanded="false" aria-controls="admin-sidebar"',
+            extraAttrs: 'aria-expanded="false" aria-controls="mobile-nav-dialog"',
           })}
           <a class="logo" href="/admin">${escapeHtml(appTitle)}</a>
         </div>
@@ -84,45 +84,36 @@ export const PARTIALS = {
   `,
   mainFiles: `
     <section class="admin-view" id="main-files" aria-labelledby="files-view-heading">
-      <h1 id="files-view-heading" class="sr-only">Files</h1>
-      <div class="toolbar bulk-toolbar" id="bulk-toolbar">
-        <div class="bulk-toolbar-inner">
-          <span id="selected-count">0 items selected</span>
-          <button type="button" class="btn btn-danger" onclick="bulkDelete()">Delete</button>
-          <button type="button" class="btn" onclick="showMoveModal()">Move</button>
-          <button type="button" class="btn" onclick="showBatchRenameModal()">Rename</button>
-          <button type="button" class="btn btn-secondary" onclick="clearSelection()">Clear</button>
+      <h1 id="files-view-heading" class="sr-only" tabindex="-1">Files</h1>
+      <div class="sticky-toolbar-stack">
+        <div class="toolbar">
+          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
+          <div class="search-box">
+            <label for="file-search" class="sr-only">Search files</label>
+            <span class="search-icon">${renderIcon('search', 16)}</span>
+            <input type="text" class="search-input" id="file-search" placeholder="Search files..." oninput="filterFiles(this.value)">
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" onclick="toggleViewMode()" id="toggle-view-btn">
+              ${renderIcon('grid', 16)}
+              Grid View
+            </button>
+            <button type="button" class="btn btn-primary" onclick="fi.click()">
+              ${renderIcon('plus', 16)}
+              Add file
+            </button>
+            <button type="button" class="btn" onclick="showNewFolderModal()">New folder</button>
+          </div>
         </div>
-      </div>
-      <div class="toolbar">
-        <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
-        <div class="search-box">
-          <label for="file-search" class="sr-only">Search files</label>
-          <span class="search-icon">${renderIcon('search', 16)}</span>
-          <input type="text" class="search-input" id="file-search" placeholder="Search files..." oninput="filterFiles(this.value)">
-        </div>
-        <div class="actions">
-          <button type="button" class="btn btn-secondary" onclick="selectAll()" title="Select All">
-            ${renderIcon('check-square', 16)}
-            All
-          </button>
-          <button type="button" class="btn btn-secondary" onclick="selectNone()" title="Select None">
-            ${renderIcon('square', 16)}
-            None
-          </button>
-          <button type="button" class="btn btn-secondary" onclick="selectInvert()" title="Invert Selection">
-            ${renderIcon('invert', 16)}
-            Invert
-          </button>
-          <button type="button" class="btn" onclick="toggleViewMode()" id="toggle-view-btn">
-            ${renderIcon('grid', 16)}
-            Grid View
-          </button>
-          <button type="button" class="btn btn-primary" onclick="fi.click()">
-            ${renderIcon('plus', 16)}
-            Add file
-          </button>
-          <button type="button" class="btn" onclick="showNewFolderModal()">New folder</button>
+        <div class="toolbar bulk-toolbar" id="bulk-toolbar" hidden>
+          <div class="bulk-toolbar-inner">
+            <span id="selected-count">0 items selected</span>
+            <button type="button" class="btn btn-danger" id="btn-bulk-delete" onclick="bulkDelete()">Delete</button>
+            <button type="button" class="btn" id="btn-bulk-move" onclick="showMoveModal()">Move</button>
+            <button type="button" class="btn" id="btn-bulk-rename" onclick="showBatchRenameModal()">Rename</button>
+            <button type="button" class="btn btn-secondary" onclick="selectInvert()">Invert</button>
+            <button type="button" class="btn btn-secondary" onclick="clearSelection()">Clear</button>
+          </div>
         </div>
       </div>
       <div class="content-area">
@@ -133,7 +124,7 @@ export const PARTIALS = {
   mainRepos: `
     <section class="admin-view" id="main-repos" aria-labelledby="repos-view-heading" hidden>
       <div class="toolbar">
-        <div class="breadcrumbs"><h1 id="repos-view-heading" class="view-title">System Settings</h1></div>
+        <div class="breadcrumbs"><h1 id="repos-view-heading" class="view-title" tabindex="-1">System Settings</h1></div>
         <div class="actions">
           <button type="button" class="btn btn-primary" onclick="showAddRepoModal()">Register New Repo</button>
           <button type="button" class="btn" onclick="purgeCache()">Purge Edge Cache</button>
@@ -172,7 +163,7 @@ export const PARTIALS = {
   mainTokens: `
     <section class="admin-view" id="main-tokens" aria-labelledby="tokens-view-heading" hidden>
       <div class="toolbar">
-        <div class="breadcrumbs"><h1 id="tokens-view-heading" class="view-title">API Tokens</h1></div>
+        <div class="breadcrumbs"><h1 id="tokens-view-heading" class="view-title" tabindex="-1">API Tokens</h1></div>
         <div class="actions">
           <button type="button" class="btn btn-primary" onclick="showAddTokenModal()">Generate New Token</button>
         </div>
@@ -189,21 +180,21 @@ export const PARTIALS = {
   mainAudit: `
     <section class="admin-view" id="main-audit" aria-labelledby="audit-view-heading" hidden>
       <div class="toolbar">
-        <div class="breadcrumbs"><h1 id="audit-view-heading" class="view-title">Audit Logs</h1></div>
+        <div class="breadcrumbs"><h1 id="audit-view-heading" class="view-title" tabindex="-1">Audit Logs</h1></div>
         <div class="actions">
           <button type="button" class="btn btn-primary" onclick="loadAuditLogs()">Refresh</button>
         </div>
       </div>
       <div class="content-area">
-        <div class="file-list-card table-scroll">
+        <div class="file-list-card table-scroll" tabindex="0" role="region" aria-label="Audit logs table">
           <table>
             <thead>
               <tr>
-                <th>Time</th>
-                <th>User</th>
-                <th>Action</th>
-                <th>IP Address</th>
-                <th>Details</th>
+                <th scope="col">Time</th>
+                <th scope="col">User</th>
+                <th scope="col">Action</th>
+                <th scope="col">IP Address</th>
+                <th scope="col">Details</th>
               </tr>
             </thead>
             <tbody id="audit-log-list">
@@ -235,9 +226,28 @@ export const PARTIALS = {
       </div>
     </div>
 
+    <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" aria-label="Admin navigation" tabindex="-1">
+      <div class="mobile-nav-header">
+        <span class="mobile-nav-title">Navigation</span>
+        ${renderIconButton({
+          id: 'mobile-nav-close-btn',
+          className: 'mobile-nav-close-btn',
+          ariaLabel: 'Close navigation menu',
+          title: 'Close',
+          icon: 'close',
+          iconSize: 20,
+          onclick: 'closeMobileDrawer()',
+        })}
+      </div>
+      <div id="mobile-nav-mount" class="mobile-nav-mount"></div>
+    </dialog>
+
     <dialog id="lightbox" aria-labelledby="lightbox-filename" tabindex="-1">
       <div class="lightbox-header">
-        <div id="lightbox-filename" class="truncate" style="font-weight:600; font-size: 1.125rem;">image.jpg</div>
+        <div class="lightbox-header-meta">
+          <div id="lightbox-filename" class="truncate" style="font-weight:600; font-size: 1.125rem;">image.jpg</div>
+          <span id="lightbox-counter" class="lightbox-counter" aria-live="polite"></span>
+        </div>
         ${renderIconButton({
           id: 'btn-close-lightbox',
           className: 'lightbox-close-btn',
@@ -250,7 +260,30 @@ export const PARTIALS = {
       </div>
       <div class="lightbox-body">
         <div class="lightbox-content">
+          ${renderIconButton({
+            id: 'lightbox-prev',
+            className: 'lightbox-nav-btn lightbox-nav-prev',
+            ariaLabel: 'Previous image',
+            title: 'Previous image',
+            icon: 'chevron-left',
+            iconSize: 24,
+            onclick: 'navigateLightbox(-1)',
+          })}
+          <div id="lightbox-loading" class="lightbox-loading" hidden>Loading image...</div>
+          <div id="lightbox-error" class="lightbox-error" hidden>
+            <div class="lightbox-error-msg">Failed to load image preview.</div>
+            <button type="button" class="btn btn-mini" id="btn-lightbox-retry" onclick="retryLightboxImage()">Retry</button>
+          </div>
           <img id="lightbox-img" class="lightbox-img" src="" alt="">
+          ${renderIconButton({
+            id: 'lightbox-next',
+            className: 'lightbox-nav-btn lightbox-nav-next',
+            ariaLabel: 'Next image',
+            title: 'Next image',
+            icon: 'chevron-right',
+            iconSize: 24,
+            onclick: 'navigateLightbox(1)',
+          })}
         </div>
         <div class="lightbox-sidebar">
           <div class="exif-hint"><span aria-hidden="true">✨</span> <b>Privacy Guard</b>: Metadata stripped automatically.</div>
@@ -277,13 +310,14 @@ export const PARTIALS = {
                     <button type="button" class="btn btn-mini btn-primary" onclick="generateSignedUrlForLightbox(this)">Generate</button>
                   </div>
                 </div>
-                <div class="copy-group" style="margin-bottom:0;">
-                  <label for="copy-signed">Generated Signed URL</label>
-                  <div class="copy-row">
-                    <input type="text" id="copy-signed" readonly placeholder="Link will appear here..." onclick="this.select()">
-                    <button type="button" class="btn btn-mini" id="btn-copy-signed" onclick="copySignedUrlFromLightbox()" disabled>Copy</button>
-                  </div>
-                </div>
+                ${renderCopyField({
+                  id: 'copy-signed',
+                  label: 'Generated Signed URL',
+                  buttonId: 'btn-copy-signed',
+                  placeholder: 'Link will appear here...',
+                  onclick: 'copySignedUrlFromLightbox()',
+                  disabled: true,
+                })}
               </div>
             `,
           })}
@@ -310,139 +344,155 @@ export const PARTIALS = {
       <div class="modal-content">
         <h2 class="modal-title" id="batchRenameModalTitle">Batch Rename</h2>
         <p class="text-muted" style="font-size:0.875rem; margin:0 0 1.25rem 0;">Replace text in selected filenames.</p>
-        <div class="form-stack">
-          ${renderTextField({ id: 'renameSearch', label: 'Find text', placeholder: 'e.g. IMG_' })}
-          ${renderTextField({ id: 'renameReplace', label: 'Replace with', placeholder: 'e.g. photo_' })}
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideBatchRenameModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="applyBatchRename()">Rename All</button>
-        </div>
+        <div id="renameFolderNotice" class="folder-skip-notice" hidden></div>
+        <form novalidate onsubmit="event.preventDefault(); applyBatchRename()">
+          <div class="form-stack">
+            ${renderTextField({ id: 'renameSearch', label: 'Find text', placeholder: 'e.g. IMG_', oninput: 'updateBatchRenamePreview()' })}
+            ${renderTextField({ id: 'renameReplace', label: 'Replace with', placeholder: 'e.g. photo_', oninput: 'updateBatchRenamePreview()' })}
+          </div>
+          <div id="renamePreview" class="rename-preview" hidden></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" onclick="hideBatchRenameModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnApplyBatchRename">Rename All</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
     <dialog class="modal" id="addTokenModal" aria-labelledby="addTokenModalTitle" tabindex="-1">
       <div class="modal-content modal-content-wide">
         <h2 class="modal-title" id="addTokenModalTitle">Generate API Token</h2>
-        <div class="form-stack">
-          ${renderTextField({ id: 'tokenName', label: 'Token Name', placeholder: 'e.g. PicGo Desktop' })}
-          ${renderFieldsetGroup({
-            legend: 'Permissions',
-            content: `
-              <div class="checkbox-row">
-                <label class="checkbox-label" for="scopeRead"><input type="checkbox" id="scopeRead" value="read" checked> Read</label>
-                <label class="checkbox-label" for="scopeWrite"><input type="checkbox" id="scopeWrite" value="write" checked> Write</label>
-                <label class="checkbox-label" for="scopeDelete"><input type="checkbox" id="scopeDelete" value="delete"> Delete</label>
-              </div>
-            `,
-          })}
-          ${renderTextField({ id: 'tokenPathPrefix', label: 'Path Prefix (Optional)', placeholder: 'e.g. /photos/' })}
-          ${renderSelectField({
-            id: 'tokenExpires',
-            label: 'Expiration',
-            options: [
-              { value: '', label: 'Never expire' },
-              { value: '7', label: '7 Days' },
-              { value: '30', label: '30 Days' },
-              { value: '365', label: '1 Year' },
-            ],
-          })}
-        </div>
-        <div id="tokenDisplay" class="token-banner">
-          <div class="token-banner-title">Save this token now! It will not be shown again.</div>
-          <div class="token-banner-row">
-            <div id="tokenValue" class="token-value"></div>
-            <button type="button" class="btn btn-mini btn-secondary" id="btnCopyToken" onclick="copyWithFeedback(document.getElementById('tokenValue').textContent, this)">Copy</button>
+        <form novalidate onsubmit="event.preventDefault(); generateToken()">
+          <div class="form-stack">
+            ${renderTextField({ id: 'tokenName', label: 'Token Name', placeholder: 'e.g. PicGo Desktop', required: true })}
+            ${renderFieldsetGroup({
+              legend: 'Permissions',
+              content: `
+                <div class="checkbox-row">
+                  <label class="checkbox-label" for="scopeRead"><input type="checkbox" id="scopeRead" value="read" checked> Read</label>
+                  <label class="checkbox-label" for="scopeWrite"><input type="checkbox" id="scopeWrite" value="write" checked> Write</label>
+                  <label class="checkbox-label" for="scopeDelete"><input type="checkbox" id="scopeDelete" value="delete"> Delete</label>
+                </div>
+              `,
+            })}
+            ${renderTextField({ id: 'tokenPathPrefix', label: 'Path Prefix (Optional)', placeholder: 'e.g. /photos/' })}
+            ${renderSelectField({
+              id: 'tokenExpires',
+              label: 'Expiration',
+              options: [
+                { value: '', label: 'Never expire' },
+                { value: '7', label: '7 Days' },
+                { value: '30', label: '30 Days' },
+                { value: '365', label: '1 Year' },
+              ],
+            })}
           </div>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" id="btnAddTokenCancel" onclick="hideAddTokenModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" id="btnGenerateToken" onclick="generateToken()">Generate</button>
-        </div>
+          <div id="tokenDisplay" class="token-banner">
+            <div class="token-banner-title">Save this token now! It will not be shown again.</div>
+            <div class="token-banner-row">
+              <div id="tokenValue" class="token-value"></div>
+              <button type="button" class="btn btn-mini btn-secondary" id="btnCopyToken" aria-label="Copy generated API token" onclick="copyWithFeedback(document.getElementById('tokenValue').textContent, this)">Copy</button>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" id="btnAddTokenCancel" onclick="hideAddTokenModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnGenerateToken">Generate</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
     <dialog class="modal" id="newFolderModal" aria-labelledby="newFolderModalTitle" tabindex="-1">
       <div class="modal-content">
         <h2 class="modal-title" id="newFolderModalTitle">New folder</h2>
-        <div class="form-stack">
-          ${renderTextField({ id: 'newFolderName', label: 'Folder name', placeholder: 'e.g. 2026/travel' })}
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideNewFolderModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="createNewFolder()">Create</button>
-        </div>
+        <form novalidate onsubmit="event.preventDefault(); createNewFolder()">
+          <div class="form-stack">
+            ${renderTextField({ id: 'newFolderName', label: 'Folder name', placeholder: 'e.g. 2026/travel', required: true })}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" onclick="hideNewFolderModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Create</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
     <dialog class="modal" id="moveModal" aria-labelledby="moveModalTitle" tabindex="-1">
       <div class="modal-content">
         <h2 class="modal-title" id="moveModalTitle">Move to folder</h2>
-        <div class="form-stack">
-          ${renderTextField({
-            id: 'moveTargetPath',
-            label: 'Target directory',
-            placeholder: 'e.g. 2026/travel',
-            hint: 'Enter target directory path relative to root (leave blank for root).',
-            hintId: 'moveTargetPathHint',
-          })}
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideMoveModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="bulkMove()">Move</button>
-        </div>
+        <div id="moveFolderNotice" class="folder-skip-notice" hidden></div>
+        <form novalidate onsubmit="event.preventDefault(); bulkMove()">
+          <div class="form-stack">
+            ${renderTextField({
+              id: 'moveTargetPath',
+              label: 'Target directory',
+              placeholder: 'e.g. 2026/travel',
+              hint: 'Enter target directory path relative to root (leave blank for root).',
+              hintId: 'moveTargetPathHint',
+            })}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" onclick="hideMoveModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Move</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
     <dialog class="modal" id="addRepoModal" aria-labelledby="addRepoModalTitle" tabindex="-1">
       <div class="modal-content modal-content-wide">
         <h2 class="modal-title" id="addRepoModalTitle">Register Repository</h2>
-        <div class="form-stack">
-          ${renderTextField({ id: 'repoId', label: 'Repository ID', placeholder: 'e.g. v2' })}
-          ${renderTextField({ id: 'repoOwner', label: 'GitHub Owner', placeholder: 'e.g. octocat' })}
-          ${renderTextField({ id: 'repoName', label: 'GitHub Repository Name', placeholder: 'e.g. image-bucket' })}
-          ${renderTextField({ id: 'repoBranch', label: 'Branch', placeholder: 'main' })}
-          ${renderTextField({ id: 'repoSecret', label: 'Token Secret Name', placeholder: 'GITHUB_TOKEN' })}
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideAddRepoModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="addRepo()">Register</button>
-        </div>
+        <form novalidate onsubmit="event.preventDefault(); addRepo()">
+          <div class="form-stack">
+            ${renderTextField({ id: 'repoId', label: 'Repository ID', placeholder: 'e.g. v2', required: true })}
+            ${renderTextField({ id: 'repoOwner', label: 'GitHub Owner', placeholder: 'e.g. octocat', required: true })}
+            ${renderTextField({ id: 'repoName', label: 'GitHub Repository Name', placeholder: 'e.g. image-bucket', required: true })}
+            ${renderTextField({ id: 'repoBranch', label: 'Branch', placeholder: 'main' })}
+            ${renderTextField({ id: 'repoSecret', label: 'Token Secret Name', placeholder: 'GITHUB_TOKEN' })}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" onclick="hideAddRepoModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Register</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
     <dialog class="modal" id="editRepoModal" aria-labelledby="editRepoModalTitle" tabindex="-1">
       <div class="modal-content modal-content-wide">
         <h2 class="modal-title" id="editRepoModalTitle">Edit Repository</h2>
-        <input type="hidden" id="editRepoOldId">
-        <div class="form-stack">
-          ${renderTextField({ id: 'editRepoId', label: 'Repo ID' })}
-          ${renderTextField({ id: 'editRepoOwner', label: 'GitHub Owner' })}
-          ${renderTextField({ id: 'editRepoName', label: 'GitHub Repo Name' })}
-          ${renderTextField({ id: 'editRepoBranch', label: 'Branch' })}
-          ${renderSelectField({
-            id: 'editRepoStatus',
-            label: 'Status',
-            options: [
-              { value: 'active', label: 'Active' },
-              { value: 'readonly', label: 'Read-Only' },
-              { value: 'full', label: 'Full' },
-              { value: 'draining', label: 'Draining' },
-              { value: 'inactive', label: 'Inactive' },
-              { value: 'archived', label: 'Archived' },
-            ],
-          })}
-          ${renderCapacityField({
-            valueId: 'editRepoCapacity',
-            unitId: 'editRepoCapacityUnit',
-            label: 'Capacity Limit',
-            hint: 'Automatically converted to bytes on save.',
-          })}
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn" onclick="hideEditRepoModal()">Cancel</button>
-          <button type="button" class="btn btn-primary" onclick="updateRepo()">Save Changes</button>
-        </div>
+        <form novalidate onsubmit="event.preventDefault(); updateRepo()">
+          <input type="hidden" id="editRepoOldId">
+          <div class="form-stack">
+            ${renderTextField({ id: 'editRepoId', label: 'Repo ID' })}
+            ${renderTextField({ id: 'editRepoOwner', label: 'GitHub Owner' })}
+            ${renderTextField({ id: 'editRepoName', label: 'GitHub Repo Name' })}
+            ${renderTextField({ id: 'editRepoBranch', label: 'Branch' })}
+            ${renderSelectField({
+              id: 'editRepoStatus',
+              label: 'Status',
+              options: [
+                { value: 'active', label: 'Active' },
+                { value: 'readonly', label: 'Read-Only' },
+                { value: 'full', label: 'Full' },
+                { value: 'draining', label: 'Draining' },
+                { value: 'inactive', label: 'Inactive' },
+                { value: 'archived', label: 'Archived' },
+              ],
+            })}
+            ${renderCapacityField({
+              valueId: 'editRepoCapacity',
+              unitId: 'editRepoCapacityUnit',
+              label: 'Capacity Limit',
+              hint: 'Automatically converted to bytes on save.',
+              required: true,
+            })}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn" onclick="hideEditRepoModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
       </div>
     </dialog>
 
@@ -462,6 +512,9 @@ export const PARTIALS = {
             ],
           })}
           <div id="shareResult" style="display:none;">
+            <div class="share-result-header">
+              <button type="button" class="btn btn-primary btn-mini" id="btn-copy-share" aria-label="Copy generated signed link" onclick="copyShareUrl(this)">Copy Link</button>
+            </div>
             ${renderTextareaField({
               id: 'shareUrl',
               label: 'Signed URL',

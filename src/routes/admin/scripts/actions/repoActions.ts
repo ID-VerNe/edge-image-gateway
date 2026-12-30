@@ -12,6 +12,8 @@ export const REPO_ACTIONS = `
   }
 
   async function addRepo() {
+    const modal = document.getElementById('addRepoModal');
+    if (typeof clearFormErrors === 'function') clearFormErrors(modal);
     const body = {
       id: document.getElementById('repoId').value.trim(),
       owner: document.getElementById('repoOwner').value.trim(),
@@ -19,8 +21,14 @@ export const REPO_ACTIONS = `
       branch: document.getElementById('repoBranch').value.trim(),
       tokenSecretName: document.getElementById('repoSecret').value.trim()
     };
-    if (!body.id || !body.owner || !body.name) {
-      showToast('Repository ID, GitHub Owner, and Repository Name are required', 'warning');
+    const invalid = [];
+    if (!body.id) invalid.push(setFieldError('repoId', 'Repository ID is required'));
+    if (!body.owner) invalid.push(setFieldError('repoOwner', 'GitHub Owner is required'));
+    if (!body.name) invalid.push(setFieldError('repoName', 'GitHub Repository Name is required'));
+    if (invalid.length > 0) {
+      announceStatus('Please fill in all required repository fields', { politeness: 'assertive', dedupeKey: 'form-error' });
+      const first = invalid.find(Boolean);
+      if (first && typeof first.focus === 'function') first.focus();
       return;
     }
     await apiRequest('/admin/api/repos', {
@@ -81,12 +89,16 @@ export const REPO_ACTIONS = `
   }
 
   async function updateRepo() {
+    const modal = document.getElementById('editRepoModal');
+    if (typeof clearFormErrors === 'function') clearFormErrors(modal);
     const oldId = document.getElementById('editRepoOldId').value;
     const capVal = document.getElementById('editRepoCapacity').value;
     const capUnitEl = document.getElementById('editRepoCapacityUnit');
     const capacityLimitBytes = capacityUnitToBytes(capVal, capUnitEl ? capUnitEl.value : 'GB');
     if (!Number.isFinite(capacityLimitBytes)) {
-      showToast('Please enter a valid positive capacity', 'warning');
+      const target = setFieldError('editRepoCapacity', 'Please enter a valid positive capacity');
+      announceStatus('Please enter a valid positive capacity', { politeness: 'assertive', dedupeKey: 'form-error' });
+      if (target && typeof target.focus === 'function') target.focus();
       return;
     }
 

@@ -6,6 +6,7 @@ import { githubService } from '../../src/services/github';
 import { ResolvedRepo } from '../../src/services/repoRouter';
 import { FILE_ACTIONS } from '../../src/routes/admin/scripts/actions/fileActions';
 import { UTILS } from '../../src/routes/admin/scripts/utils';
+import { MODALS } from '../../src/routes/admin/scripts/modals';
 
 const VALID_PNG = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00,
@@ -462,5 +463,154 @@ describe('Admin UI batch move/rename polling & failure reporting (fileActions.ts
     expect(toasts[0].message).toContain('2/2 failures');
     expect(toasts[0].message).toContain('old-1.png (Target conflict)');
     expect(toasts[0].message).toContain('old-2.png (Invalid path)');
+  });
+
+  it('runBulkFileOp tracks unchanged items separately from processed items', async () => {
+    const { api, toasts, selectedFiles } = createScriptSandbox(async () =>
+      jsonRes({ success: true, taskId: 'noop' }),
+    );
+
+    selectedFiles.add('dir/keep.png');
+    await api.applyBatchRename();
+
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].variant).toBe('info');
+    expect(toasts[0].message).toContain('No filenames changed (1 unchanged)');
+  });
+
+  it('openConfirmModal supports showConfirm and showPromptConfirm Enter confirmation with listener cleanup', async () => {
+    const listeners = new Map<string, Set<(...args: any[]) => void>>();
+    const makeInteractiveEl = (id: string, extra: Record<string, any> = {}) => {
+      const el: any = {
+        id,
+        dataset: {} as Record<string, string>,
+        style: { display: 'none' },
+        classList: {
+          _set: new Set<string>(),
+          add(c: string) {
+            this._set.add(c);
+          },
+          remove(c: string) {
+            this._set.delete(c);
+          },
+          toggle(c: string, force?: boolean) {
+            if (force === undefined) {
+              if (this._set.has(c)) this._set.delete(c);
+              else this._set.add(c);
+            } else if (force) this._set.add(c);
+            else this._set.delete(c);
+          },
+        },
+        textContent: '',
+        value: '',
+        placeholder: '',
+        disabled: false,
+        open: false,
+        attributes: {} as Record<string, string>,
+        setAttribute(k: string, v: string) {
+          this.attributes[k] = v;
+        },
+        removeAttribute(k: string) {
+          delete this.attributes[k];
+        },
+        focus() {},
+        select() {},
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+          this.dispatchEvent({ type: 'close' });
+        },
+        addEventListener(type: string, fn: (...args: any[]) => void) {
+          const key = `${id}:${type}`;
+          if (!listeners.has(key)) listeners.set(key, new Set());
+          listeners.get(key)!.add(fn);
+        },
+        removeEventListener(type: string, fn: (...args: any[]) => void) {
+          listeners.get(`${id}:${type}`)?.delete(fn);
+        },
+        dispatchEvent(evt: any) {
+          for (const fn of Array.from(listeners.get(`${id}:${evt.type}`) || [])) {
+            fn(evt);
+          }
+        },
+        querySelector() {
+          return null;
+        },
+        querySelectorAll() {
+          return [];
+        },
+        appendChild() {},
+        ...extra,
+      };
+      return el;
+    };
+
+    const modalEl = makeInteractiveEl('confirmModal');
+    const titleEl = makeInteractiveEl('confirmModalTitle');
+    const msgEl = makeInteractiveEl('confirmModalMessage');
+    const okEl = makeInteractiveEl('confirmModalConfirm');
+    const cancelEl = makeInteractiveEl('confirmModalCancel');
+    const inputWrapEl = makeInteractiveEl('confirmModalInputWrap');
+    const inputLabelEl = makeInteractiveEl('confirmModalInputLabel');
+    const inputEl = makeInteractiveEl('confirmModalInput');
+    const els: Record<string, any> = {
+      confirmModal: modalEl,
+      confirmModalTitle: titleEl,
+      confirmModalMessage: msgEl,
+      confirmModalConfirm: okEl,
+      confirmModalCancel: cancelEl,
+      confirmModalInputWrap: inputWrapEl,
+      confirmModalInputLabel: inputLabelEl,
+      confirmModalInput: inputEl,
+    };
+
+    const doc = {
+      getElementById: (id: string) => els[id] || null,
+      activeElement: null,
+      addEventListener: () => {},
+      createElement: (tag: string) => makeInteractiveEl(tag),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      body: { contains: () => true },
+    };
+    const win = {
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {},
+    };
+
+    const factory = new Function(
+      'document',
+      'window',
+      `${MODALS}
+      return { showConfirm, showPromptConfirm };`,
+    );
+    const modalApi = factory(doc, win);
+
+    const confirmPromise = modalApi.showConfirm({
+      title: 'Delete?',
+      message: 'Confirm deletion',
+      confirmText: 'Delete',
+      danger: true,
+    });
+    expect(modalEl.open).toBe(true);
+    expect(okEl.textContent).toBe('Delete');
+    okEl.onclick();
+    expect(await confirmPromise).toBe(true);
+    expect(okEl.onclick).toBeNull();
+
+    const promptPromise = modalApi.showPromptConfirm({
+      title: 'Confirm Repo',
+      message: 'Type DELETE',
+      expectedValue: 'DELETE',
+    });
+    expect(okEl.disabled).toBe(true);
+    inputEl.value = 'DELETE';
+    inputEl.oninput();
+    expect(okEl.disabled).toBe(false);
+    inputEl.onkeydown({ key: 'Enter', preventDefault: () => {} });
+    expect(await promptPromise).toBe(true);
+    expect(inputEl.onkeydown).toBeNull();
   });
 });
