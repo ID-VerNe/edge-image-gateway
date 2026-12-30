@@ -194,4 +194,53 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
     });
     expect(upsertSpy).not.toHaveBeenCalled();
   });
+
+  it('fails migration immediately without retries when sourcePath resolves to a directory array', async () => {
+    const tasks = new Map<string, any>();
+    const upsertSpy = vi.spyOn(dbService, 'upsertTask').mockImplementation(async (_db, task) => {
+      tasks.set(task.id, { ...task });
+      return { success: true } as any;
+    });
+    vi.spyOn(dbService, 'getTask').mockImplementation(async (_db, id) => tasks.get(id) ?? null);
+    vi.spyOn(dbService, 'recordAudit').mockResolvedValue({ success: true } as any);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify([{ name: 'child.png', path: 'album/child.png', type: 'file' }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const app = buildApp({ userEmail: 'ops@example.com' });
+    const ctx = createExecutionContext();
+
+    const res = await app.fetch(
+      new Request('http://localhost/admin/api/files/mutate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'rename',
+          path: 'album',
+          newPath: 'album-renamed',
+        }),
+      }),
+      {
+        DB: {},
+        GITHUB_USER: 'owner',
+        GITHUB_REPO: 'repo',
+        GITHUB_BRANCH: 'main',
+        GITHUB_TOKEN: 'ghp_test',
+      } as any,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const finalTask = tasks.get(body.taskId);
+    expect(finalTask?.status).toBe('failed');
+    expect(finalTask?.error).toBe('Folders cannot be moved or renamed');
+    expect(upsertSpy).toHaveBeenCalled();
+  });
 });

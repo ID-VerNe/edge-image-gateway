@@ -23,16 +23,30 @@ export const EVENTS = `
     return el && el.closest ? el.closest(selector) : null;
   }
 
+  function canAcceptFileUpload() {
+    const mainFiles = document.getElementById('main-files');
+    if (!isElementVisible(mainFiles)) return false;
+    if (typeof hasOpenDialog === 'function' && hasOpenDialog()) return false;
+    return true;
+  }
+
   // Keyboard shortcuts
   document.addEventListener('keydown', e => {
     const editable = isEditableTarget(document.activeElement) || isEditableTarget(e.target);
     const dialogOpen = typeof hasOpenDialog === 'function' && hasOpenDialog();
 
-    // Close mobile drawer on Escape when no modal <dialog> is open
-    // (Native <dialog> elements handle Escape dismissal automatically)
-    if (e.key === 'Escape' && !dialogOpen) {
-      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
-      return;
+    const lb = document.getElementById('lightbox');
+    if (lb && (lb.open || lb.hasAttribute('open')) && !editable) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (typeof navigateLightbox === 'function') navigateLightbox(-1);
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (typeof navigateLightbox === 'function') navigateLightbox(1);
+        return;
+      }
     }
 
     if (dialogOpen) return;
@@ -57,13 +71,6 @@ export const EVENTS = `
   if (mobileMenuBtn) {
     mobileMenuBtn.addEventListener('click', () => {
       if (typeof toggleMobileDrawer === 'function') toggleMobileDrawer();
-    });
-  }
-
-  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
-  if (sidebarBackdrop) {
-    sidebarBackdrop.addEventListener('click', () => {
-      if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
     });
   }
 
@@ -101,6 +108,12 @@ export const EVENTS = `
   const fileContainerEl = document.getElementById('file-container');
   if (fileContainerEl) {
     fileContainerEl.addEventListener('change', e => {
+      const selectAllCb = closestActionTarget(e.target, 'input[data-action="toggle-select-all"]');
+      if (selectAllCb) {
+        if (selectAllCb.checked) selectAll();
+        else selectNone();
+        return;
+      }
       const cb = closestActionTarget(e.target, 'input.file-checkbox[data-action="toggle-selection"]');
       if (cb) toggleSelection(cb.dataset.path || '');
     });
@@ -113,6 +126,9 @@ export const EVENTS = `
       else if (action === 'copy-link') copyLink(el.dataset.path || '');
       else if (action === 'share-file') showShareModal(el.dataset.path || '');
       else if (action === 'delete-item') deleteItem(el.dataset.path || '', el.dataset.type || 'file');
+      else if (action === 'trigger-upload') {
+        if (fi) fi.click();
+      }
       else if (action === 'clear-search') {
         const searchInput = document.getElementById('file-search');
         if (searchInput) {
@@ -148,7 +164,9 @@ export const EVENTS = `
   }
 
   document.addEventListener('paste', async e => {
-    const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+    if (!canAcceptFileUpload()) return;
+    const clipboardData = e.clipboardData || (e.originalEvent && e.originalEvent.clipboardData);
+    const items = clipboardData && clipboardData.items ? clipboardData.items : [];
     const files = [];
     for (const item of items) {
       if (item.kind === 'file') {
@@ -225,6 +243,11 @@ export const EVENTS = `
     let dragDepth = 0;
     const hasFiles = e => Boolean(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files'));
     document.addEventListener('dragenter', e => {
+      if (!canAcceptFileUpload()) {
+        dragDepth = 0;
+        dropzone.style.display = 'none';
+        return;
+      }
       e.preventDefault();
       if (hasFiles(e)) {
         dragDepth++;
@@ -232,6 +255,11 @@ export const EVENTS = `
       }
     });
     document.addEventListener('dragover', e => {
+      if (!canAcceptFileUpload()) {
+        dragDepth = 0;
+        dropzone.style.display = 'none';
+        return;
+      }
       e.preventDefault();
       if (hasFiles(e)) {
         dropzone.style.display = 'flex';
@@ -249,9 +277,10 @@ export const EVENTS = `
       dropzone.style.display = 'none';
     });
     document.addEventListener('drop', e => {
-      e.preventDefault();
       dragDepth = 0;
       dropzone.style.display = 'none';
+      if (!canAcceptFileUpload()) return;
+      e.preventDefault();
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         handleUpload(Array.from(e.dataTransfer.files));
       }

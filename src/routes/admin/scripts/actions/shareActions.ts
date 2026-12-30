@@ -12,6 +12,8 @@ export const SHARE_ACTIONS = `
   function showShareModal(path) {
     path = safeDecode(path);
     document.getElementById('shareFilePath').value = path;
+    const urlArea = document.getElementById('shareUrl');
+    if (urlArea) urlArea.value = '';
     document.getElementById('shareResult').style.display = 'none';
     document.getElementById('btn-generate-share').textContent = 'Generate & Copy';
     openDialog('shareModal');
@@ -19,6 +21,12 @@ export const SHARE_ACTIONS = `
 
   function hideShareModal() {
     closeDialog('shareModal');
+  }
+
+  async function copyShareUrl(btn) {
+    const urlArea = document.getElementById('shareUrl');
+    if (!urlArea || !urlArea.value) return;
+    await copyWithFeedback(urlArea.value, btn);
   }
 
   async function generateShareLink() {
@@ -42,7 +50,7 @@ export const SHARE_ACTIONS = `
         } catch (e) {
           showToast('Signed URL generated', 'success');
         }
-        btn.textContent = 'Copy Again';
+        btn.textContent = 'Regenerate';
       }
     });
   }

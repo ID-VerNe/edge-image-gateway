@@ -42,6 +42,9 @@ export const NAVIGATION = `
     if (typeof updateViewToggleButton === 'function') {
       updateViewToggleButton();
     }
+    if (typeof initStickyToolbarObserver === 'function') {
+      initStickyToolbarObserver();
+    }
     window.addEventListener('hashchange', () => {
       if (isApplyingHash) return;
       applyRouteFromHash();
@@ -75,6 +78,9 @@ export const NAVIGATION = `
 
   async function loadRepos(data = null) {
     const list = document.getElementById('repo-settings-list');
+    const focusCtx = typeof captureFocusContext === 'function'
+      ? captureFocusContext(list, '.stat-card')
+      : null;
     try {
       if (!data) {
         data = await apiFetch('/admin/api/repos');
@@ -86,6 +92,9 @@ export const NAVIGATION = `
       if (!list) return;
       if (!repos.length) {
         list.innerHTML = '<div class="empty-state">No repositories configured.</div>';
+        if (focusCtx && typeof focusNextLogicalTarget === 'function') {
+          focusNextLogicalTarget(list, focusCtx, { itemSelector: '.stat-card', fallbackSelector: '#repos-view-heading' });
+        }
         return;
       }
 
@@ -106,13 +115,13 @@ export const NAVIGATION = `
                 <div class="text-muted" style="font-size:0.8125rem;">\${eHtml(repo.owner)}/\${eHtml(repo.name)} • \${eHtml(repo.branch)}</div>
               </div>
               <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-                <button type="button" class="btn btn-mini" data-action="sync-repo" data-repo-id="\${safeRepoId}">Sync</button>
+                \${renderActionButton('Sync', 'Sync repository ' + repo.id, 'btn btn-mini', 'data-action="sync-repo" data-repo-id="' + safeRepoId + '"')}
                 \${!isCurrentWrite ? (repo.status === 'active'
-                  ? \`<button type="button" class="btn btn-mini" data-action="set-write-repo" data-repo-id="\${safeRepoId}">Set Active</button>\`
-                  : \`<button type="button" class="btn btn-mini" disabled title="Only active repositories can be set as the write target" aria-label="Set Active (unavailable: only active repositories can be set as the write target)">Set Active</button>\`) : ''}
+                  ? renderActionButton('Set Active', 'Set Active write target to ' + repo.id, 'btn btn-mini', 'data-action="set-write-repo" data-repo-id="' + safeRepoId + '"')
+                  : \`<button type="button" class="btn btn-mini" disabled title="Only active repositories can be set as the write target" aria-label="Set Active write target to \${safeRepoId} (unavailable: only active repositories can be set as the write target)">Set Active</button>\`) : ''}
                 \${!isFallback ? \`
-                  <button type="button" class="btn btn-mini" data-action="edit-repo" data-repo-id="\${safeRepoId}">Edit</button>
-                  <button type="button" class="btn btn-mini btn-danger" data-action="delete-repo" data-repo-id="\${safeRepoId}">Delete</button>
+                  \${renderActionButton('Edit', 'Edit repository ' + repo.id, 'btn btn-mini', 'data-action="edit-repo" data-repo-id="' + safeRepoId + '"')}
+                  \${renderActionButton('Delete', 'Delete repository ' + repo.id, 'btn btn-mini btn-danger', 'data-action="delete-repo" data-repo-id="' + safeRepoId + '"')}
                 \` : ''}
               </div>
             </div>
@@ -132,6 +141,9 @@ export const NAVIGATION = `
           </div>
         \`;
       }).join('');
+      if (focusCtx && typeof focusNextLogicalTarget === 'function') {
+        focusNextLogicalTarget(list, focusCtx, { itemSelector: '.stat-card', fallbackSelector: '#repos-view-heading' });
+      }
     } catch (e) {
       renderErrorState(list, 'Failed to load repositories: ' + ((e && e.message) || 'Unknown error'), 'repos');
     }
@@ -142,6 +154,21 @@ export const NAVIGATION = `
     const normalized = path.replace(/^\\/+|\\/+$/g, '');
     const pathChanged = normalized !== currentPath;
     currentPath = normalized;
+
+    const container = document.getElementById('file-container');
+    const sidebarTree = document.getElementById('file-tree-sidebar');
+    const breadcrumbsEl = document.getElementById('breadcrumbs');
+    const fileFocusCtx = typeof captureFocusContext === 'function'
+      ? captureFocusContext(container, 'tbody tr, .grid-item')
+      : null;
+    const navFocusCtx = {
+      hadFocus: Boolean(
+        (fileFocusCtx && fileFocusCtx.hadFocus) ||
+        (sidebarTree && document.activeElement && sidebarTree.contains(document.activeElement)) ||
+        (breadcrumbsEl && document.activeElement && breadcrumbsEl.contains(document.activeElement))
+      ),
+      index: fileFocusCtx ? fileFocusCtx.index : -1,
+    };
 
     if (pathChanged) {
       const searchInput = document.getElementById('file-search');
@@ -166,7 +193,6 @@ export const NAVIGATION = `
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     loadFilesAbortController = controller;
 
-    const container = document.getElementById('file-container');
     if (container) container.innerHTML = '<div class="empty-state">Loading storage...</div>';
     try {
       const fetchOpts = controller ? { signal: controller.signal } : {};
@@ -175,6 +201,15 @@ export const NAVIGATION = `
       allFiles = data.files || [];
       renderFileList(allFiles);
       renderSidebarTree(allFiles);
+      if (typeof focusNextLogicalTarget === 'function' && navFocusCtx.hadFocus) {
+        const targetCtx = (fileFocusCtx && fileFocusCtx.hadFocus && !pathChanged)
+          ? fileFocusCtx
+          : { hadFocus: true, index: 0 };
+        focusNextLogicalTarget(container, targetCtx, {
+          itemSelector: 'tbody tr, .grid-item',
+          fallbackSelector: '#files-view-heading',
+        });
+      }
       if (!allFiles.filter(f => f.name !== '.keep').length) {
         announceStatus('Directory is empty', { politeness: 'polite', dedupeKey: 'files-empty' });
       }
@@ -189,7 +224,22 @@ export const NAVIGATION = `
     const filtered = !q
       ? allFiles
       : allFiles.filter(f => f.name.toLowerCase().includes(q));
+
+    const visiblePaths = new Set(
+      filtered.filter(f => f.name !== '.keep').map(f => f.path)
+    );
+    let selectionPruned = false;
+    selectedFiles.forEach(p => {
+      if (!visiblePaths.has(p)) {
+        selectedFiles.delete(p);
+        selectionPruned = true;
+      }
+    });
+
     renderFileList(filtered);
+    if (selectionPruned && typeof updateBulkToolbar === 'function') {
+      updateBulkToolbar({ silent: true });
+    }
 
     if (!options.silent) {
       if (filterAnnounceTimer) clearTimeout(filterAnnounceTimer);
@@ -277,7 +327,7 @@ export const NAVIGATION = `
     const target = document.getElementById('main-' + v);
     if (target) target.hidden = false;
 
-    document.querySelectorAll('aside .tree-item').forEach(i => {
+    document.querySelectorAll('.sidebar-content .tree-item').forEach(i => {
       i.classList.remove('active');
       i.removeAttribute('aria-current');
     });
@@ -314,6 +364,9 @@ export const NAVIGATION = `
 
     if (typeof closeMobileDrawer === 'function') {
       closeMobileDrawer();
+    }
+    if (typeof syncStickyToolbarHeight === 'function') {
+      syncStickyToolbarHeight();
     }
   }
 
@@ -394,11 +447,11 @@ export const NAVIGATION = `
 
         return \`
           <tr>
-            <td style="white-space:nowrap;" class="text-muted">\${new Date(log.ts).toLocaleString()}</td>
-            <td style="font-weight:600;" class="text-primary">\${eHtml(log.user)}</td>
-            <td><span class="badge \${actionBadge}">\${eHtml(formatAuditAction(log.action))}</span></td>
-            <td style="font-family:monospace; font-size:0.75rem;" class="text-muted">\${eHtml(log.ip)}</td>
-            <td>\${details}</td>
+            <td class="audit-cell-time text-muted" data-label="Time" style="white-space:nowrap;">\${new Date(log.ts).toLocaleString()}</td>
+            <td class="audit-cell-user text-primary" data-label="User" style="font-weight:600;">\${eHtml(log.user)}</td>
+            <td class="audit-cell-action" data-label="Action"><span class="badge \${actionBadge}">\${eHtml(formatAuditAction(log.action))}</span></td>
+            <td class="audit-cell-ip text-muted" data-label="IP Address" style="font-family:monospace; font-size:0.75rem;">\${eHtml(log.ip)}</td>
+            <td class="audit-cell-details" data-label="Details">\${details}</td>
           </tr>
         \`;
       }).join('');

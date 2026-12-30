@@ -264,13 +264,48 @@ describe('HTML Semantics, WCAG 2.2 Accessibility & Responsive Admin UI', () => {
       expect(CSS).toContain('--badge-info-text: #0550AE;');
       expect(CSS).toContain('@media (max-width: 1024px)');
       expect(CSS).toContain('@media (max-width: 768px)');
-      expect(CSS).toContain('aside.drawer-open');
+      expect(CSS).toContain('dialog.mobile-nav-dialog');
+      expect(CSS).toContain('#main-audit table');
+      expect(CSS).toContain('#main-audit td.audit-cell-action');
+      expect(CSS).toContain('.tree-item svg');
+      expect(CSS).toContain('flex-shrink: 0;');
 
       expect(PARTIALS.mainFiles).not.toContain('#fffbdd');
       expect(PARTIALS.modals).not.toContain('#fffbdd');
       expect(TOKEN_ACTIONS).not.toContain('#e1f0fa');
       expect(TOKEN_ACTIONS).not.toContain('#0969da');
       expect(TOKEN_ACTIONS).not.toContain('#57606a');
+    });
+
+    it('uses semantic tables for files and API tokens, 24px/32px checkbox targets, contextual labels, and <form novalidate> modals', () => {
+      expect(RENDER).toContain(
+        '<div class="table-scroll"><table class="file-table" aria-label="Files">',
+      );
+      expect(RENDER).toContain('<th scope="col">Name</th>');
+      expect(RENDER).toContain('grid-checkbox-hit');
+      expect(RENDER).not.toContain('position:absolute;top:10px;left:10px');
+      expect(CSS).toContain('.grid-checkbox-hit');
+      expect(CSS).toContain('.file-checkbox,');
+      expect(TOKEN_ACTIONS).toContain(
+        '<div class="table-scroll"><table class="token-table" aria-label="API tokens">',
+      );
+      expect(TOKEN_ACTIONS).toContain('<th scope="col">Token Detail</th>');
+      expect(UTILS).toContain('function renderActionButton(');
+      expect(PARTIALS.modals).toContain('id="btn-copy-signed"');
+      expect(PARTIALS.modals).toContain('aria-label="Copy Generated Signed URL"');
+      expect(PARTIALS.modals).toContain('aria-label="Copy generated API token"');
+      for (const handler of [
+        'applyBatchRename()',
+        'generateToken()',
+        'createNewFolder()',
+        'bulkMove()',
+        'addRepo()',
+        'updateRepo()',
+      ]) {
+        expect(PARTIALS.modals).toContain(
+          `<form novalidate onsubmit="event.preventDefault(); ${handler}">`,
+        );
+      }
     });
 
     it('supports list view actions, client-side view toggle, empty-search recovery, hash routing, and in-place Set Active', () => {
