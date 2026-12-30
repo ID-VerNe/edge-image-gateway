@@ -22,11 +22,13 @@
 - **排查诊断**:
   检查响应 Header 中的 `X-Resize-Fallback` 字段：
   
-  | `X-Resize-Fallback` 值 | 故障原因 | 处置步骤 |
+  | `X-Resize-Fallback` / `X-Resize-Skipped` 值 | 故障原因 | 处置步骤 |
   |---|---|---|
-  | `auth` | 鉴权失败（缩放服务返回 401/403） | 检查 `RESIZE_API_KEY` Secret 是否与 `image-resize-worker` 或 PHP 代理服务配置一致。运行 `pnpm exec wrangler secret put RESIZE_API_KEY --env production` 重新设置 |
-  | `backend` | 缩放服务端内部错误（返回 5xx 或图片尺寸超出后端上限） | 1. 检查外部 PHP 缩放服务端 (`RESIZE_PHP_URL`) 负载与运行状态；<br>2. 若使用 Worker 缩放，排查是否超过免费版 Workers 10ms CPU 限制（建议高清大图切换至 PHP 代理） |
-  | `network` | 网络连接超时或 Fetch 异常 | 检查 `RESIZE_PHP_URL` 服务网络连通性或 `IMAGE_RESIZE_WORKER` 服务绑定配置 |
+  | `X-Resize-Fallback: auth` | 鉴权失败（缩放服务返回 401/403） | 检查 `RESIZE_API_KEY` Secret 是否与 `image-resize-worker` 或 PHP 代理服务配置一致。运行 `pnpm exec wrangler secret put RESIZE_API_KEY --env production` 重新设置 |
+  | `X-Resize-Fallback: backend` | 缩放服务端内部错误（返回 5xx、422 或不含 `X-Resize-Error: input-too-large` 的 PHP 413/415） | 1. 检查外部 PHP 缩放服务端 (`RESIZE_PHP_URL`) 负载与运行状态；<br>2. 若使用 Worker 缩放，排查是否超过免费版 Workers 10ms CPU 限制（建议高清大图切换至 PHP 代理） |
+  | `X-Resize-Fallback: network` | 网络连接超时或 Fetch 异常 | 检查 `RESIZE_PHP_URL` 服务网络连通性或 `IMAGE_RESIZE_WORKER` 服务绑定配置 |
+  | `X-Resize-Fallback: unsupported` | 输入超出后端能力（worker 返回 413/415，或 PHP 返回 413 且携带 `X-Resize-Error: input-too-large`） | 预期行为（不告警，边缘缓存 1 天，不写 R2）：检查源图是否超过 24MP（WebP 为 8MP）或单边 8000px |
+  | `X-Resize-Skipped: unsupported-input` / `unconfigured` | 格式本身不可缩放（gif/svg/avif，缓存 1 天）或未配置缩放后端（缓存 60s） | 不可缩放格式属预期行为；若为 `unconfigured`，请配置 `IMAGE_RESIZE_WORKER` 或 `RESIZE_PHP_URL` |
 
 - **系统降级保护机制**：
   - 触发缩放失败时，网关会自动退化拉取原图响应客户端，并将缓存头降级为短缓存 `Cache-Control: public, max-age=60`（防止 7 天长缓存固化原图）。
@@ -48,7 +50,7 @@
      - 系统自动维护 `migration_tasks` 表中的断点游标，支持中断后自动断点续传。
 - **监控迁移进度**：
   ```bash
-  pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, last_update, error FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
+  pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, total_files, migrated_files, failed_files, last_update, error FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
   ```
 
 ---
