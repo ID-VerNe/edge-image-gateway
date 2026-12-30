@@ -115,6 +115,8 @@ export function createResizeApp(deps: ResizeAppDeps) {
     const targetOpts = {
       enlarge: req.enlarge === true,
       allowQualityOnly: req.quality !== undefined || req.lossless === true,
+      gravity: req.gravity,
+      dpr: req.dpr,
     };
 
     // 2. Pre-decode header bounds (HTTP 413) & parameter/target validation (HTTP 422),
@@ -331,6 +333,8 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
   if (ct.includes('application/json')) {
     const body = await c.req.json();
     const imageBytes = decodeBase64ToBytes(body.image);
+    const rawGravity =
+      body.g !== undefined && body.g !== null && body.g !== '' ? body.g : body.gravity;
     return {
       image: imageBytes,
       format: body.format,
@@ -338,6 +342,8 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
       height: num(body.height),
       quality: num(body.quality),
       fit: body.fit,
+      gravity: parseGravity(rawGravity),
+      dpr: strictNum(body.dpr),
       enlarge: bool(body.enlarge),
       filter: body.filter,
       lossless: bool(body.lossless),
@@ -356,6 +362,8 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
     height: num(q('h') || q('height')),
     quality: num(q('q') || q('quality')),
     fit: q('fit'),
+    gravity: parseGravity(q('g') || q('gravity')),
+    dpr: strictNum(q('dpr')),
     enlarge: bool(q('enlarge')),
     filter: q('filter'),
     lossless: bool(q('lossless')),
@@ -363,6 +371,18 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
     unsharpRadius: num(q('unsharpRadius')),
     unsharpThreshold: num(q('unsharpThreshold')),
   };
+}
+
+function parseGravity(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  return typeof v === 'string' ? v.trim().toLowerCase() : String(v);
+}
+
+function strictNum(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v === 'boolean') return Number.NaN;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : Number.NaN;
 }
 
 function bool(v: unknown): boolean {

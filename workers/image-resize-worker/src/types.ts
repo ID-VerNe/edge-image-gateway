@@ -22,6 +22,20 @@ export type InputFormat = 'jpeg' | 'png' | 'webp';
 
 export type FitMode = 'cover' | 'contain' | 'fill' | 'inside';
 
+export const ALLOWED_GRAVITIES = [
+  'ce',
+  'no',
+  'so',
+  'ea',
+  'we',
+  'noea',
+  'nowe',
+  'soea',
+  'sowe',
+] as const;
+
+export type Gravity = (typeof ALLOWED_GRAVITIES)[number];
+
 export type ResizeFilter = 'box' | 'hamming' | 'lanczos2' | 'lanczos3' | 'mks2013';
 
 export interface ResizeRequest {
@@ -37,6 +51,10 @@ export interface ResizeRequest {
   quality?: number;
   /** Scaling mode. Default 'cover'. */
   fit?: FitMode;
+  /** Crop gravity anchor for fit=cover. Default 'ce'. */
+  gravity?: Gravity | string;
+  /** Device pixel ratio multiplier (> 0). Default 1. */
+  dpr?: number;
   /** Allow upscaling beyond source dimensions. Default false. */
   enlarge?: boolean;
   /** Resampling filter. Default 'lanczos3'. */

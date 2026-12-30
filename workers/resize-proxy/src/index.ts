@@ -371,11 +371,15 @@ app.post('/resize', async (c) => {
   const h = q('h') || q('height');
   const quality = q('q') || q('quality');
   const fit = q('fit');
+  const g = q('g') || q('gravity');
+  const dpr = q('dpr');
   const enlarge = q('enlarge');
   if (w) phpUrl.searchParams.set('w', w);
   if (h) phpUrl.searchParams.set('h', h);
   if (quality) phpUrl.searchParams.set('q', quality);
   if (fit) phpUrl.searchParams.set('fit', fit);
+  if (g) phpUrl.searchParams.set('g', g);
+  if (dpr) phpUrl.searchParams.set('dpr', dpr);
   if (enlarge) phpUrl.searchParams.set('enlarge', enlarge);
   phpUrl.searchParams.set('lossless', '0');
 
