@@ -101,13 +101,11 @@ pnpm exec wrangler secret put SIGN_SECRET --env production
 # 2. 图片缩放认证密钥（与 resize-worker 或 PHP 服务一致）
 pnpm exec wrangler secret put RESIZE_API_KEY --env production
 
-# 3. Google Drive 提供商认证（若启用 Google Drive 存储）
-pnpm exec wrangler secret put GOOGLE_DRIVE_CLIENT_ID --env production
-pnpm exec wrangler secret put GOOGLE_DRIVE_CLIENT_SECRET --env production
-pnpm exec wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --env production
+# 3. Cloudflare Access JWT 校验配置（用于 /admin 浏览器登录）
+pnpm exec wrangler secret put CF_ACCESS_TEAM_DOMAIN --env production
+pnpm exec wrangler secret put CF_ACCESS_AUD --env production
 
-# 4. 管理面板与告警监控
-pnpm exec wrangler secret put ADMIN_TOTP_SECRET --env production
+# 4. 缓存清理与告警监控
 pnpm exec wrangler secret put CF_API_TOKEN --env production
 pnpm exec wrangler secret put TELEGRAM_BOT_TOKEN --env production
 pnpm exec wrangler secret put TELEGRAM_CHAT_ID --env production

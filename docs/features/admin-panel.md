@@ -25,15 +25,15 @@ https://{你的域名}/admin
 1. 登录 [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com/)
 2. 进入 **Access → Applications**，点击 **Add an application**
 3. 选择 **Self-hosted**，应用域名填入 Worker 域名，路径设为 `/admin`
-4. 在 **Policies** 中定义允许访问的管理员邮箱或身份提供商
-5. 在 `wrangler.toml` 中设置 `ADMIN_EMAILS` 白名单作为应用层双重校验
+4. 在 **Policies** 中定义允许访问的管理员邮箱或身份提供商，并记下 Access Team Domain 与 Application Audience (AUD) Tag
+5. 在 `wrangler.toml` 或 Secrets 中配置 `ADMIN_EMAILS` 白名单以及成对的 `CF_ACCESS_TEAM_DOMAIN` 和 `CF_ACCESS_AUD`
 
 **验证流程：**
 
 1. 用户访问 `/admin`
-2. Cloudflare Access 验证身份并在请求头中附加 `Cf-Access-Authenticated-User-Email`
-3. Worker 中间件校验邮箱是否在 `ADMIN_EMAILS` 白名单中
-4. 验证通过后，自动颁发 HMAC 签名的 `admin_session` 安全 Cookie（24 小时有效）
+2. Cloudflare Access 验证身份并通过 `Cf-Access-Jwt-Assertion` 请求头或 `CF_Authorization` Cookie 传递签名 JWT
+3. Worker 中间件使用 `CF_ACCESS_TEAM_DOMAIN` 的 JWKS 与 `CF_ACCESS_AUD` 校验 JWT 签名及有效性，并校验邮箱是否在 `ADMIN_EMAILS` 白名单中
+4. 验证通过后，自动颁发由 `SIGN_SECRET` 签名的 HMAC `admin_session` 安全 Cookie（24 小时有效）
 
 ### 2. API 令牌认证（Bearer Token）
 

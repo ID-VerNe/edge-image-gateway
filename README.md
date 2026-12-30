@@ -65,7 +65,7 @@
 | **访问控制** | 细粒度 API 令牌 | 支持创建指定权限（读/写/删）、路径前缀限制及有效期的 API 访问令牌 |
 | **管理面板** | Web SPA 管理后台 | 内置管理后台，支持文件树浏览、图片上传、批量管理、跨存储迁移、Token 管理与审计日志 |
 | **缓存体系** | 四级缓存联动 | L1 Workers Cache + L2 R2 变体缓存 + L3 Browser Cache + L4 Memory Registry Cache |
-| **可观测性** | 监控与审计 | 结构化 JSON 日志、Analytics Engine、Telegram 告警（KV 节流去重）、GitHub API 配额监控 |
+| **可观测性** | 监控与审计 | 结构化 JSON 日志、Telegram 告警（KV 节流去重）、Sentry 异常追踪、GitHub API 配额监控 |
 
 ---
 
@@ -105,8 +105,8 @@
 │     持久化主存储     │   │      图片缩放集群     │   │     辅助与监控层      │
 │ • Cloudflare D1     │   │ • IMAGE_RESIZE_WORKER │   │ • KV (仅限流/告警节流)│
 │   (唯一权威元数据库)│   │   (Service Binding)   │   │ • Telegram 节流告警   │
-│ • Cloudflare R2     │   │ • RESIZE_PHP_URL      │   │ • Analytics Engine    │
-│   (图片处理变体缓存)│   │   (PHP 流式大图代理)  │   │ • Sentry 异常追踪     │
+│ • Cloudflare R2     │   │ • RESIZE_PHP_URL      │   │ • Sentry 异常追踪     │
+│   (图片处理变体缓存)│   │   (PHP 流式大图代理)  │   │ • 结构化 JSON 日志    │
 └─────────────────────┘   └───────────────────────┘   └───────────────────────┘
 ```
 
@@ -238,9 +238,10 @@ edge-image-gateway/
 | `ADMIN_EMAILS` | 否 | 明文 Vars | 管理员邮箱白名单（逗号分隔，配合 Cloudflare Access JWT 与 `admin_session` Cookie 使用） |
 | `CF_ACCESS_TEAM_DOMAIN` | 否 | 明文 Vars / Secret | Cloudflare Access Team Domain（如 `your-team.cloudflareaccess.com`），与 `CF_ACCESS_AUD` 成对配置用于 `/admin` 登录 |
 | `CF_ACCESS_AUD` | 否 | 明文 Vars / Secret | Cloudflare Access Application Audience (AUD) Tag，与 `CF_ACCESS_TEAM_DOMAIN` 成对配置 |
-| `EMERGENCY_LOCKDOWN`| 否 | 明文 Vars | 紧急熔断开关，设为 `"true"` 拒绝所有写操作 |
+| `EMERGENCY_LOCKDOWN`| 否 | 明文 Vars | 紧急熔断开关，设为 `"true"` 时所有图片读取请求均强制要求携带有效 HMAC 签名（未签名返回 HTTP 403）；跳过 `/admin/*`、`/healthz` 与 `/` |
+| `ENABLE_SIGNATURE` | 否 | 明文 Vars | 全局图片读取签名开关，设为 `"true"` 时非可信来源的图片读取请求必须携带有效 HMAC 签名（HTTP 403）；跳过 `/admin/*`、`/healthz` 与 `/` |
 | `RATE_LIMIT_PER_MIN`| 否 | 明文 Vars | 公共接口每分钟每 IP 最大请求数，默认 `600` |
-| `ALLOWED_REFERERS` | 否 | 明文 Vars | 防盗链 Referer 允许域名列表（逗号分隔） |
+| `ALLOWED_REFERERS` | 否 | 明文 Vars | 防盗链 Referer 允许域名列表（逗号分隔）；留空时禁用 Referer 校验 |
 
 完整配置说明详见 [docs/deployment/configuration.md](docs/deployment/configuration.md)。
 
@@ -277,8 +278,8 @@ Edge Image Gateway 采用深度防御体系：
 | 层级 | 机制 | 说明 |
 |------|------|------|
 | **L1** | IP 速率限制 + 404 封禁 | 令牌桶限流，高频 404 扫描触发 KV 全局封禁 5 分钟 |
-| **L2** | Referer 防盗链 | 白名单域名校验，结合 `Sec-Fetch-Dest: image` 智能放行正常浏览器加载 |
-| **L3** | HMAC 签名 + 紧急熔断 | 敏感路径与写操作强制校验签名，`EMERGENCY_LOCKDOWN` 可一键拒绝所有写入 |
+| **L2** | Referer 防盗链 | 白名单域名校验（`ALLOWED_REFERERS` 留空时禁用），结合 `Sec-Fetch-Dest: image` 智能放行正常浏览器加载 |
+| **L3** | HMAC 签名 + 紧急熔断 | 管控图片读取路由（跳过 `/admin/*`、`/healthz`、`/`）：敏感路径、开启 `ENABLE_SIGNATURE` 或 `EMERGENCY_LOCKDOWN` 时未携带有效签名返回 HTTP 403 |
 | **L4** | 管理面板鉴权 | 支持 D1 Bearer API Token / Cloudflare Access 严格 JWT 校验（`ADMIN_EMAILS` + `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`） / HMAC 签名 `admin_session` Cookie（`SIGN_SECRET >= 16`） |
 | **L5** | 数据脱敏与响应安全 | 纯 JS 剥离 EXIF/元数据，清洗敏感响应头并配置严格的 CSP/nosniff |
 

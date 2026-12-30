@@ -28,14 +28,14 @@
 
 | 端点 | 方法 | 认证要求 | 说明 |
 |------|------|----------|------|
-| `/{path}` | GET | 无（公开） | 获取图片内容，支持实时图片缩放参数（`?w=&h=&q=&fit=`） |
+| `/{path}` | GET | 无（公开） | 获取图片内容，支持实时图片缩放参数（`?w=&h=&q=&fit=&g=&dpr=&enlarge=`） |
 | `/admin/api/upload` | POST | Bearer 令牌 | 上传图片（`multipart/form-data`，参数：`file`, `targetDir`, `dedupe`） |
 | `/admin/api/files/{path}` | DELETE | Bearer 令牌 | 删除指定文件（目录删除需带 `?type=dir&confirm=true`） |
 | `/admin/api/files/{path}/move` | POST | Bearer 令牌 | 移动文件到目标目录（`{"targetDir": "..."}`） |
 | `/admin/api/files/mutate` | POST | Bearer 令牌 | 重命名文件（`{"action":"rename", "path":"...", "newPath":"..."}`） |
 | `/admin/api/files/sign` | POST | Bearer 令牌 | 生成带有效期的签名访问链接（`{"path":"...", "expires":86400}`） |
 | `/admin/api/files` | GET | Bearer 令牌 | 列出指定目录下的文件（支持 `prefix` 参数） |
-| `/healthz` | GET | 无 | 健康检查接口与 GitHub API 速率指标 |
+| `/healthz` | GET | 无 | 健康检查与配置自检接口 |
 
 ---
 
@@ -87,9 +87,12 @@
 1. **文件大小限制**：单文件最大 **25MB**。
 2. **支持格式**：`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `bmp`, `ico`, `tiff`。
 3. **SHA-256 哈希去重**：上传时自动计算内容哈希。若重复上传相同图片，接口自动返回已有文件链接并将响应中的 `deduplicated` 字段设为 `true`。
-4. **图片缩放与优化**：
-   - 宽度：`?w=800`
-   - 高度：`?h=600`
-   - 质量：`?q=85`（1-100）
-   - 裁剪缩放模式：`?fit=cover`（支持 `scale-down` / `contain` / `cover` / `crop` / `pad`）
+4. **图片缩放与优化**（自动保留 JPEG EXIF 方向，静态 WebP 无变更直通）：
+   - 宽度：`?w=800`（`16`–`4096`）
+   - 高度：`?h=600`（`16`–`4096`）
+   - 质量：`?q=80`（`1`–`100`，默认 `80`）
+   - 裁剪缩放模式：`?fit=cover`（仅支持 `cover` / `contain` / `inside` / `fill`，默认 `cover`）
+   - 方向锚点：`?g=no` 或 `?gravity=no`（支持 9 点方向 `ce` / `no` / `so` / `ea` / `we` / `noea` / `nowe` / `soea` / `sowe`，仅在 `fit=cover` 时生效）
+   - 高分屏缩放：`?dpr=2`（`1`–`4`，由网关折算进 `w`/`h`）
+   - 允许放大：`?enlarge=1`（`1` / `true`，默认禁止超过原图尺寸放大）
 5. **签名算法**：HMAC-SHA256，签名消息格式为 `{path}|{exp}`，输出 Base64URL 编码（无填充）。
