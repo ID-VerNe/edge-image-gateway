@@ -2,8 +2,9 @@
  * image-resize-worker Hono app factory.
  *
  * Separating the HTTP pipeline from the WASM decoder/encoder bindings lets
- * unit tests exercise auth, validation, and header preflight directly with
- * injected spies without loading WASM modules.
+ * unit tests exercise auth, validation, header preflight, EXIF auto-orient,
+ * static WebP passthrough, and zero-copy crop dispatch directly with injected
+ * spies without loading WASM modules.
  */
 import { Hono } from 'hono';
 import type { Env, ResizeRequest, InputFormat, FitMode, ResizeFilter, DecodedImage } from './types';
@@ -11,11 +12,14 @@ import {
   detectFormat,
   toBytes,
   computeTarget,
+  validateTargetParams,
   cropRgba,
   assertInputWithinBounds,
   readJpegDimensions,
+  readJpegOrientation,
+  applyExifOrientation,
   readPngDimensions,
-  readWebpDimensions,
+  readWebpHeader,
   timingSafeEqual,
   ResizeValidationError,
 } from './utils';
@@ -35,7 +39,9 @@ export interface ResizeAppDeps {
     unsharpRadius?: number;
     unsharpThreshold?: number;
     opaque?: boolean;
-  }) => Uint8Array;
+    srcStrideBytes?: number;
+    srcByteOffset?: number;
+  }) => Uint8Array | Promise<Uint8Array>;
   encodeWebpImage: (
     image: DecodedImage,
     opts?: { quality?: number; lossless?: boolean },
@@ -96,91 +102,195 @@ export function createResizeApp(deps: ResizeAppDeps) {
 
     const bytes = toBytes(req.image as any);
 
-    // 1. Format detection. Must not throw outside the try/catch: an uncaught
-    // ResizeValidationError escapes Hono and surfaces as a bare 500 instead of
-    // the intended 415, which hides "unsupported input" from callers.
-    const detected = req.format || detectFormat(bytes);
+    // 1. Format detection (HTTP 415).
+    const magicFormat = detectFormat(bytes);
+    const detected = req.format || magicFormat;
     if (!detected) {
       return jsonError(c, 'unsupported input format', 415);
     }
     const fmt: InputFormat = detected;
 
-    // 2. Decode (async — WASM decoders)
-    let decoded: DecodedImage;
+    const fit: FitMode = (req.fit as FitMode) || 'cover';
+    const filter: ResizeFilter = (req.filter as ResizeFilter) || 'lanczos3';
+    const targetOpts = {
+      enlarge: req.enlarge === true,
+      allowQualityOnly: req.quality !== undefined || req.lossless === true,
+    };
+
+    // 2. Pre-decode header bounds (HTTP 413) & parameter/target validation (HTTP 422),
+    //    preserving strict precedence: 415 (format) -> 413 (bounds) -> 422 (params/target).
+    let jpegOrientation = 1;
+    let preSrcW: number | null = null;
+    let preSrcH: number | null = null;
+    let webpAnimated = false;
+    let preTarget: ReturnType<typeof computeTarget> | null = null;
+
     try {
       if (fmt === 'jpeg') {
         const dims = readJpegDimensions(bytes);
-        if (dims) assertInputWithinBounds(dims.width, dims.height);
-        decoded = await deps.decodeJpegImage(bytes);
+        if (dims) {
+          assertInputWithinBounds(dims.width, dims.height);
+          jpegOrientation = readJpegOrientation(bytes);
+          if (jpegOrientation >= 5 && jpegOrientation <= 8) {
+            preSrcW = dims.height;
+            preSrcH = dims.width;
+          } else {
+            preSrcW = dims.width;
+            preSrcH = dims.height;
+          }
+        } else {
+          jpegOrientation = readJpegOrientation(bytes);
+        }
       } else if (fmt === 'png') {
         const dims = readPngDimensions(bytes);
-        if (dims) assertInputWithinBounds(dims.width, dims.height);
-        decoded = await deps.decodePngImage(bytes);
+        if (dims) {
+          assertInputWithinBounds(dims.width, dims.height);
+          preSrcW = dims.width;
+          preSrcH = dims.height;
+        }
       } else if (fmt === 'webp') {
         // Pre-flight: libwebp allocates the full RGBA frame while decoding, and
         // its output is copied out of the wasm heap, so peak ≈ 2× RGBA. Reject
         // oversized input from the header before decoding, otherwise a 24MP+
         // WebP OOMs the isolate mid-decode instead of returning a clean 413.
-        const dims = readWebpDimensions(bytes);
-        if (!dims) throw new ResizeValidationError('invalid webp header', 415);
-        assertInputWithinBounds(dims.width, dims.height, MAX_WEBP_INPUT_PIXELS);
-        decoded = await deps.decodeWebpImage(bytes);
+        const header = readWebpHeader(bytes);
+        if (!header) throw new ResizeValidationError('invalid webp header', 415);
+        assertInputWithinBounds(header.width, header.height, MAX_WEBP_INPUT_PIXELS);
+        preSrcW = header.width;
+        preSrcH = header.height;
+        webpAnimated = header.animated;
       } else {
         throw new ResizeValidationError('unsupported input format', 415);
       }
 
+      if (preSrcW !== null && preSrcH !== null) {
+        preTarget = computeTarget(preSrcW, preSrcH, req.width, req.height, fit, targetOpts);
+      } else {
+        validateTargetParams(req.width, req.height, fit, targetOpts);
+      }
+    } catch (e: any) {
+      const status = e instanceof ResizeValidationError ? e.status : 422;
+      return jsonError(c, e?.message || 'invalid request', status);
+    }
+
+    // 3. Static no-op WebP passthrough before WASM decode.
+    //    Only triggers on verified RIFF/WEBP bytes that are non-animated, unchanged in
+    //    dimensions and full-frame crop, and without explicit quality/lossless override.
+    if (
+      fmt === 'webp' &&
+      magicFormat === 'webp' &&
+      !webpAnimated &&
+      preTarget !== null &&
+      preSrcW !== null &&
+      preSrcH !== null &&
+      preTarget.w === preSrcW &&
+      preTarget.h === preSrcH &&
+      preTarget.crop.x === 0 &&
+      preTarget.crop.y === 0 &&
+      preTarget.crop.w === preSrcW &&
+      preTarget.crop.h === preSrcH &&
+      req.quality === undefined &&
+      req.lossless !== true
+    ) {
+      const targetPx = preTarget.w * preTarget.h;
+      const unsharpAmount = targetPx <= UNSHARP_MAX_PX ? req.unsharpAmount : undefined;
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/webp',
+          'Cache-Control': 'no-store',
+          'X-Resize-Filter': filter,
+          'X-Resize-Source': `${preSrcW}x${preSrcH}`,
+          'X-Resize-Target': `${preTarget.w}x${preTarget.h}`,
+          ...(unsharpAmount === undefined && req.unsharpAmount != null
+            ? { 'X-Unsharp-Skipped': '1' }
+            : {}),
+        },
+      });
+    }
+
+    // 4. Decode (async — WASM decoders)
+    let decoded: DecodedImage;
+    try {
+      if (fmt === 'jpeg') {
+        decoded = await deps.decodeJpegImage(bytes);
+      } else if (fmt === 'png') {
+        decoded = await deps.decodePngImage(bytes);
+      } else {
+        decoded = await deps.decodeWebpImage(bytes);
+      }
+
       // Post-decode safety net: verify actual decoded dimensions in case the
       // header was malformed/missing or disagreed with the pixel stream.
-      assertInputWithinBounds(decoded.width, decoded.height);
+      assertInputWithinBounds(
+        decoded.width,
+        decoded.height,
+        fmt === 'webp' ? MAX_WEBP_INPUT_PIXELS : undefined,
+      );
     } catch (e: any) {
       const status = e instanceof ResizeValidationError ? e.status : 422;
       return jsonError(c, e?.message || 'decode failed', status);
     }
 
-    // 3. Compute target dims & crop
-    const fit: FitMode = (req.fit as FitMode) || 'cover';
-    let target: ReturnType<typeof computeTarget>;
-    try {
-      target = computeTarget(decoded.width, decoded.height, req.width, req.height, fit, {
-        enlarge: req.enlarge === true,
-        allowQualityOnly: req.quality !== undefined || req.lossless === true,
-      });
-    } catch (e: any) {
-      const status = e instanceof ResizeValidationError ? e.status : 422;
-      return jsonError(c, e?.message || 'invalid target', status);
+    // Apply JPEG EXIF orientation in-place before cropping and resizing so
+    // aspect ratio, fit=cover cropping, and X-Resize-Source reflect upright dims.
+    if (fmt === 'jpeg' && jpegOrientation > 1) {
+      decoded = applyExifOrientation(decoded, jpegOrientation);
     }
 
-    // Crop RGBA region before resize so peak memory stays within the 128MB limit.
-    const cropped = cropRgba(decoded.data, decoded.width, decoded.height, target.crop);
+    const sourceW = decoded.width;
+    const sourceH = decoded.height;
 
-    // No-op if cropped frame is already at target size — still re-encode to WebP.
-    const filter: ResizeFilter = (req.filter as ResizeFilter) || 'lanczos3';
+    // 5. Recompute target if header dims were absent or differed from decoded upright dims.
+    let target: ReturnType<typeof computeTarget>;
+    if (preTarget !== null && sourceW === preSrcW && sourceH === preSrcH) {
+      target = preTarget;
+    } else {
+      try {
+        target = computeTarget(sourceW, sourceH, req.width, req.height, fit, targetOpts);
+      } catch (e: any) {
+        const status = e instanceof ResizeValidationError ? e.status : 422;
+        return jsonError(c, e?.message || 'invalid target', status);
+      }
+    }
+
     const targetPx = target.w * target.h;
-
     // Unsharp policy: ≤8MP target allows, >8MP silently ignored.
     const unsharpAmount = targetPx <= UNSHARP_MAX_PX ? req.unsharpAmount : undefined;
 
-    const resized =
-      target.w === cropped.width && target.h === cropped.height
-        ? cropped
-        : {
-            data: deps.resize({
-              src: cropped.data,
-              width: cropped.width,
-              height: cropped.height,
-              toWidth: target.w,
-              toHeight: target.h,
-              filter,
-              unsharpAmount,
-              unsharpRadius: req.unsharpRadius,
-              unsharpThreshold: req.unsharpThreshold,
-              opaque: fmt === 'jpeg',
-            }),
-            width: target.w,
-            height: target.h,
-          };
+    const needsResize = target.w !== target.crop.w || target.h !== target.crop.h;
+    let resized: DecodedImage;
+    if (needsResize) {
+      // Stride-aware zero-copy cropped resize: pass decoded.data with crop offset/stride
+      // directly to deps.resize without allocating an intermediate cropped RGBA copy.
+      const srcStrideBytes = sourceW * 4;
+      const srcByteOffset = (target.crop.y * sourceW + target.crop.x) * 4;
+      const resizedData = await deps.resize({
+        src: decoded.data,
+        width: target.crop.w,
+        height: target.crop.h,
+        toWidth: target.w,
+        toHeight: target.h,
+        filter,
+        unsharpAmount,
+        unsharpRadius: req.unsharpRadius,
+        unsharpThreshold: req.unsharpThreshold,
+        opaque: fmt === 'jpeg',
+        srcStrideBytes,
+        srcByteOffset,
+      });
+      resized = {
+        data: resizedData,
+        width: target.w,
+        height: target.h,
+      };
+    } else {
+      // No-resize path (quality-only or crop-only): pack horizontal crops for WebP encoder,
+      // zero-copy subarray for full-frame and vertical-only crops.
+      resized = cropRgba(decoded.data, sourceW, sourceH, target.crop);
+    }
 
-    // 4. Encode (async — WASM WebP encoder)
+    // 6. Encode (async — WASM WebP encoder)
     let webpBytes: Uint8Array;
     try {
       webpBytes = await deps.encodeWebpImage(resized, {
@@ -197,7 +307,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
         'Content-Type': 'image/webp',
         'Cache-Control': 'no-store',
         'X-Resize-Filter': filter,
-        'X-Resize-Source': `${decoded.width}x${decoded.height}`,
+        'X-Resize-Source': `${sourceW}x${sourceH}`,
         'X-Resize-Target': `${target.w}x${target.h}`,
         ...(unsharpAmount === undefined && req.unsharpAmount != null
           ? { 'X-Unsharp-Skipped': '1' }

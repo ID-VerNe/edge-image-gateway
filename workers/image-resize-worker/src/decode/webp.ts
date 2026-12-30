@@ -10,13 +10,7 @@
  */
 import { decodeWebp } from '../wasm';
 import type { DecodedImage } from '../types';
-import { ResizeValidationError } from '../utils';
 
-export async function decodeWebpImage(bytes: Uint8Array): Promise<DecodedImage> {
-  try {
-    return await decodeWebp(bytes);
-  } catch (e: any) {
-    if (e instanceof ResizeValidationError) throw e;
-    throw new ResizeValidationError(`webp decode failed: ${e?.message || String(e)}`, 422);
-  }
+export function decodeWebpImage(bytes: Uint8Array): Promise<DecodedImage> {
+  return decodeWebp(bytes);
 }

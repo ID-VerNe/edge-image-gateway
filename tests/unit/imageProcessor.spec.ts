@@ -137,3 +137,151 @@ describe('stripMetadata PNG unsigned chunk length and bounds checks', () => {
     expect(elapsedMs).toBeLessThan(1000);
   });
 });
+
+function buildJpegApp1ExifWithPrivacyData(
+  orientation: number,
+  endian: 'II' | 'MM' = 'MM',
+): Uint8Array {
+  const le = endian === 'II';
+  // Build an EXIF APP1 containing Make ("SecretCam\0"), Orientation, and GPSInfo pointer
+  const makeStr = new TextEncoder().encode('SecretCam\0');
+  // TIFF header (8) + IFD0 count (2) + 3 entries (36) + nextIFD (4) + Make string (10) = 60 bytes
+  const tiffLen = 60;
+  const payloadLen = 6 + tiffLen; // "Exif\0\0" + TIFF
+  const segLen = payloadLen + 2;
+  const seg = new Uint8Array(2 + segLen);
+  const dv = new DataView(seg.buffer);
+
+  seg[0] = 0xff;
+  seg[1] = 0xe1; // APP1
+  dv.setUint16(2, segLen, false);
+  seg.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 4);
+
+  const tiff = 10;
+  seg[tiff] = le ? 0x49 : 0x4d;
+  seg[tiff + 1] = le ? 0x49 : 0x4d;
+  dv.setUint16(tiff + 2, 0x002a, le);
+  dv.setUint32(tiff + 4, 8, le); // IFD0 offset
+  dv.setUint16(tiff + 8, 3, le); // 3 entries
+
+  // Entry 0: Make (0x010F), ASCII (2), count 10, offset 50
+  dv.setUint16(tiff + 10, 0x010f, le);
+  dv.setUint16(tiff + 12, 2, le);
+  dv.setUint32(tiff + 14, makeStr.length, le);
+  dv.setUint32(tiff + 18, 50, le);
+
+  // Entry 1: Orientation (0x0112), SHORT (3), count 1, value = orientation
+  dv.setUint16(tiff + 22, 0x0112, le);
+  dv.setUint16(tiff + 24, 3, le);
+  dv.setUint32(tiff + 26, 1, le);
+  dv.setUint16(tiff + 30, orientation, le);
+
+  // Entry 2: GPSInfoIFDPointer (0x8825), LONG (4), count 1, value = 50
+  dv.setUint16(tiff + 34, 0x8825, le);
+  dv.setUint16(tiff + 36, 4, le);
+  dv.setUint32(tiff + 38, 1, le);
+  dv.setUint32(tiff + 42, 50, le);
+
+  dv.setUint32(tiff + 46, 0, le); // next IFD = 0
+  seg.set(makeStr, tiff + 50);
+  return seg;
+}
+
+function buildJpegWithSegments(
+  segments: Uint8Array[],
+  scanData = new Uint8Array([0x11, 0x22, 0x33]),
+): Uint8Array {
+  const soi = new Uint8Array([0xff, 0xd8]);
+  const sos = new Uint8Array([0xff, 0xda, 0x00, 0x04, 0x00, 0x00]);
+  const eoi = new Uint8Array([0xff, 0xd9]);
+  return concatBytes(soi, ...segments, sos, scanData, eoi);
+}
+
+function listJpegAppMarkers(buf: ArrayBuffer): Array<{ marker: number; payload: Uint8Array }> {
+  const data = new Uint8Array(buf);
+  const found: Array<{ marker: number; payload: Uint8Array }> = [];
+  let i = 2;
+  while (i < data.length) {
+    if (data[i] !== 0xff) break;
+    while (i < data.length && data[i] === 0xff) i++;
+    if (i >= data.length) break;
+    const marker = data[i++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (i + 2 > data.length) break;
+    const segLen = (data[i] << 8) | data[i + 1];
+    if (segLen < 2 || i + segLen > data.length) break;
+    if (marker >= 0xe0 && marker <= 0xef) {
+      found.push({ marker, payload: data.subarray(i + 2, i + segLen) });
+    }
+    i += segLen;
+  }
+  return found;
+}
+
+describe('stripMetadata JPEG EXIF orientation preservation', () => {
+  it('strips GPS, camera make, XMP, and IPTC while preserving ONLY minimal APP1 Orientation for 2–8 (II & MM)', async () => {
+    const xmpPayload = new TextEncoder().encode(
+      'http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>SecretXMP</x:xmpmeta>',
+    );
+    const xmpSeg = new Uint8Array(4 + xmpPayload.length);
+    xmpSeg[0] = 0xff;
+    xmpSeg[1] = 0xe1;
+    new DataView(xmpSeg.buffer).setUint16(2, xmpPayload.length + 2, false);
+    xmpSeg.set(xmpPayload, 4);
+
+    const iptcPayload = new TextEncoder().encode('Photoshop 3.0\0SecretIPTC');
+    const iptcSeg = new Uint8Array(4 + iptcPayload.length);
+    iptcSeg[0] = 0xff;
+    iptcSeg[1] = 0xed; // APP13 IPTC
+    new DataView(iptcSeg.buffer).setUint16(2, iptcPayload.length + 2, false);
+    iptcSeg.set(iptcPayload, 4);
+
+    const scanData = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+
+    for (const endian of ['II', 'MM'] as const) {
+      for (let orientation = 2; orientation <= 8; orientation++) {
+        const exifSeg = buildJpegApp1ExifWithPrivacyData(orientation, endian);
+        const jpeg = buildJpegWithSegments([exifSeg, xmpSeg, iptcSeg], scanData);
+        const stripped = await stripMetadata(toArrayBuffer(jpeg), 'image/jpeg');
+        const strippedText = new TextDecoder('latin1').decode(new Uint8Array(stripped));
+
+        // Privacy metadata completely removed
+        expect(strippedText).not.toContain('SecretCam');
+        expect(strippedText).not.toContain('SecretXMP');
+        expect(strippedText).not.toContain('SecretIPTC');
+
+        // Exactly one minimal 34-byte APP1 segment (32-byte payload) containing ONLY Orientation
+        const apps = listJpegAppMarkers(stripped);
+        expect(apps).toHaveLength(1);
+        expect(apps[0].marker).toBe(0xe1);
+        expect(apps[0].payload.length).toBe(32);
+        // Orientation byte at offset 26 in payload (6 Exif\0\0 + 8 TIFF + 2 count + 8 tag/type/count + 2 value)
+        expect(apps[0].payload[25]).toBe(orientation);
+
+        // Scan data preserved verbatim without re-encoding
+        const outBytes = new Uint8Array(stripped);
+        expect(Array.from(outBytes.subarray(outBytes.length - 6, outBytes.length - 2))).toEqual(
+          Array.from(scanData),
+        );
+      }
+    }
+  });
+
+  it('omits all APP1 segments for orientation 1, missing EXIF, and malformed APP1 without throwing', async () => {
+    const orient1 = buildJpegWithSegments([buildJpegApp1ExifWithPrivacyData(1, 'II')]);
+    const stripped1 = await stripMetadata(toArrayBuffer(orient1), 'image/jpeg');
+    expect(listJpegAppMarkers(stripped1)).toEqual([]);
+
+    const noExif = buildJpegWithSegments([]);
+    const strippedNone = await stripMetadata(toArrayBuffer(noExif), 'image/jpeg');
+    expect(listJpegAppMarkers(strippedNone)).toEqual([]);
+
+    const malformedApp1 = new Uint8Array([
+      0xff, 0xe1, 0x00, 0x10, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x58, 0x58, 0x99, 0x99, 0xff,
+      0xff, 0xff, 0xff,
+    ]);
+    const malformedJpeg = buildJpegWithSegments([malformedApp1]);
+    const strippedMalformed = await stripMetadata(toArrayBuffer(malformedJpeg), 'image/jpeg');
+    expect(listJpegAppMarkers(strippedMalformed)).toEqual([]);
+  });
+});

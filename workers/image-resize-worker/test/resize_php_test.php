@@ -290,6 +290,115 @@ try {
         $r['status'] === 413,
         sprintf('10MB oversized PNG returns HTTP 413 cleanly (got %d in %.2fms)', $r['status'], $r['elapsedMs'])
     );
+
+    // 4l. EXIF Orientation 1–8 auto-orient + swapped dimensions (both II and MM endianness)
+    // Build a 40x20 upright reference with 4 distinct solid color quadrants:
+    //   top-left = red (255,0,0), top-right = green (0,255,0),
+    //   bottom-left = blue (0,0,255), bottom-right = yellow (255,255,0).
+    // For each orientation o=1..8, transform the reference by the INVERSE of o so that
+    // applying EXIF orientation o restores the exact upright 40x20 image!
+    $makeExifApp1 = static function (int $orientation, bool $littleEndian): string {
+        $u16 = $littleEndian ? 'v' : 'n';
+        $u32 = $littleEndian ? 'V' : 'N';
+        $tiff = ($littleEndian ? 'II' : 'MM')
+            . pack($u16, 0x002A)
+            . pack($u32, 8)
+            . pack($u16, 1)
+            . pack($u16, 0x0112)
+            . pack($u16, 3)
+            . pack($u32, 1)
+            . pack($u16, $orientation) . "\x00\x00"
+            . pack($u32, 0);
+        $payload = "Exif\x00\x00" . $tiff;
+        return "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload;
+    };
+
+    $makeOrientedJpeg = static function (int $orientation, bool $littleEndian) use ($makeExifApp1): string {
+        $im = imagecreatetruecolor(40, 20);
+        $red = imagecolorallocate($im, 255, 0, 0);
+        $green = imagecolorallocate($im, 0, 255, 0);
+        $blue = imagecolorallocate($im, 0, 0, 255);
+        $yellow = imagecolorallocate($im, 255, 255, 0);
+        imagefilledrectangle($im, 0, 0, 19, 9, $red);
+        imagefilledrectangle($im, 20, 0, 39, 9, $green);
+        imagefilledrectangle($im, 0, 10, 19, 19, $blue);
+        imagefilledrectangle($im, 20, 10, 39, 19, $yellow);
+
+        // Apply inverse of EXIF orientation so raw pixels are stored rotated/flipped:
+        switch ($orientation) {
+            case 2:
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                break;
+            case 3:
+                imageflip($im, IMG_FLIP_BOTH);
+                break;
+            case 4:
+                imageflip($im, IMG_FLIP_VERTICAL);
+                break;
+            case 5:
+                // Self-inverse: flipH then rotate 90 CCW
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($im, 90, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 6:
+                // Inverse of 90 CW is 90 CCW (imagerotate 90)
+                $rot = imagerotate($im, 90, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 7:
+                // Self-inverse: flipH then rotate 270 CCW
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($im, 270, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 8:
+                // Inverse of 90 CCW is 90 CW (imagerotate 270)
+                $rot = imagerotate($im, 270, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+        }
+
+        ob_start();
+        imagejpeg($im, null, 100);
+        $rawJpeg = ob_get_clean();
+        imagedestroy($im);
+
+        // Inject APP1 EXIF right after SOI (FF D8)
+        return substr($rawJpeg, 0, 2) . $makeExifApp1($orientation, $littleEndian) . substr($rawJpeg, 2);
+    };
+
+    for ($o = 1; $o <= 8; $o++) {
+        $le = ($o % 2 === 0);
+        $jpeg = $makeOrientedJpeg($o, $le);
+        $r = httpPost($port, '/resize.php?w=40&lossless=1', $jpeg, [
+            'Content-Type' => 'application/octet-stream',
+            'X-Api-Key' => $testKey,
+        ]);
+        $decoded = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+        $ok = false;
+        if ($decoded !== false) {
+            $dw = imagesx($decoded);
+            $dh = imagesy($decoded);
+            $tl = imagecolorsforindex($decoded, imagecolorat($decoded, 5, 5));
+            $tr = imagecolorsforindex($decoded, imagecolorat($decoded, 34, 5));
+            $bl = imagecolorsforindex($decoded, imagecolorat($decoded, 5, 14));
+            $br = imagecolorsforindex($decoded, imagecolorat($decoded, 34, 14));
+            imagedestroy($decoded);
+
+            $ok = ($dw === 40 && $dh === 20)
+                && ($tl['red'] > 200 && $tl['green'] < 60 && $tl['blue'] < 60)
+                && ($tr['green'] > 200 && $tr['red'] < 60 && $tr['blue'] < 60)
+                && ($bl['blue'] > 200 && $bl['red'] < 60 && $bl['green'] < 60)
+                && ($br['red'] > 200 && $br['green'] > 200 && $br['blue'] < 60);
+        }
+        $endianLabel = $le ? 'II' : 'MM';
+        assertTrue($ok, "EXIF orientation {$o} ({$endianLabel}) produces upright 40x20 WebP with matching quadrants");
+    }
 } finally {
     stopPhpServer($proc, $pipes);
 }

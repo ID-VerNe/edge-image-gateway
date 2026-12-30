@@ -4,14 +4,24 @@ This Worker composes code from several open-source projects.
 
 ## pica (nodeca/pica) — MIT
 Copyright (c) Vitaly Puzrin.
-Extracted pure-JS resize algorithm from `src/mm_resize/` and
-`src/mm_unsharp_mask/`:
-  - src/resize/convolve.ts
+Extracted resize algorithm from `src/mm_resize/` and `src/mm_unsharp_mask/`:
+  - src/resize/convolve.ts (extended with stride-aware cropped input)
+  - src/resize/core.ts (extended with bounded strip-tiled scheduling)
   - src/resize/filter_gen.ts
   - src/resize/filter_info.ts
   - src/resize/index.ts (orchestrator, adapted)
   - src/resize/unsharp.ts
-WASM paths, multimath dispatch, and tiling machinery were dropped.
+
+## convolve_simd.wasm — MIT (Edge Image Gateway Contributors)
+Self-contained WebAssembly SIMD128 convolution module (`src/resize/convolve_simd.wasm`)
+implementing the same fixed-point packed `Int16Array` separable convolution passes as
+`src/resize/convolve.ts` for bounded strip-tiled execution inside Cloudflare Workers.
+- Source & reproducible build script: `scripts/build-convolve-wasm.mjs` (zero external
+  toolchain dependencies; requires only Node.js)
+- Reproducible build command:
+  ```bash
+  cd workers/image-resize-worker && pnpm build:wasm
+  ```
 
 ## @jsquash/jpeg — Apache-2.0
 Copyright 2020 Google Inc.
@@ -25,7 +35,8 @@ rust-png — MIT / Apache-2.0.
 
 ## @jsquash/webp — Apache-2.0
 Copyright 2020 Google Inc.
-Used for WebP encode via libwebp WASM (codec/enc/webp_enc_simd.wasm).
+Used for WebP decode and encode via libwebp WASM (codec/dec/webp_dec.wasm,
+codec/enc/webp_enc_simd.wasm, codec/enc/webp_enc.wasm).
 libwebp — BSD-3-Clause.
 
 ## glur (dirkarnez/glur) — MIT

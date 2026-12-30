@@ -1,27 +1,24 @@
 /**
- * Resize orchestrator — single-pass (no tiling) variant.
+ * Resize orchestrator — strip-tiled WASM SIMD128 with pure-JS fallback.
  *
- * Adapted from pica (nodeca/pica) `src/mm_resize/resize.ts`. Pica's
- * production path tiles the image for parallelism + WASM; here we keep
- * the pure-JS convolve path only and operate on the full frame at once.
- *
- * Memory note: a single-pass resize allocates one intermediate Uint16Array
- * of `destW * srcH * 4`. For a 4000x3000 → 400x300 resize that's
- * ~19MB, well within the 128MB Worker limit. The tiling machinery from
- * pica is dropped to keep the extracted code self-contained.
+ * Adapted from pica (nodeca/pica) `src/mm_resize/resize.ts`.
+ * Drives convolution in bounded horizontal-vertical strips using the
+ * statically bundled `convolve_simd.wasm` SIMD128 kernel (fixed 4 MiB
+ * initial WASM linear memory), falling back cleanly to strip-tiled pure JS
+ * (`resizeCore`) if SIMD instantiation fails.
  *
  * Unsharp mask: applied only when `unsharpAmount` is set. The caller
- * (index.ts) suppresses unsharp for targets >8MP to avoid the extra
+ * (app.ts) suppresses unsharp for targets >8MP to avoid the extra
  * 16-bit buffer OOM. This function still honours the flag if passed.
  *
  * License: MIT.
  */
-import { resizeCore } from './core';
 import type { ResizeOptions } from './core';
+import { resizeWasmSimd } from './wasm';
 import { unsharp } from './unsharp';
 
 export type { ResizeOptions };
 
-export function resize(options: ResizeOptions): Uint8Array {
-  return resizeCore(options, unsharp);
+export async function resize(options: ResizeOptions): Promise<Uint8Array> {
+  return resizeWasmSimd(options, unsharp);
 }
