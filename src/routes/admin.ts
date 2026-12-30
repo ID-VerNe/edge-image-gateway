@@ -3,11 +3,15 @@ import { AppEnvironment } from '../types/env';
 import { adminAuthGuard } from '../middleware/adminAuth';
 
 // Import UI Components
-import { CSS } from './admin/styles';
 import { PARTIALS } from './admin/partials';
-import { SCRIPTS } from './admin/scripts';
+import {
+  ADMIN_CSS_FILENAME,
+  ADMIN_JS_FILENAME,
+  ADMIN_STATIC_ASSETS,
+} from './admin/assets.generated';
 
 import { escapeHtml } from '../utils/escape';
+import { sha256 } from '../utils/hash';
 
 // Import Sub-Routers
 import repoApi from './admin/api/repos';
@@ -18,7 +22,24 @@ import auditApi from './admin/api/audit';
 
 const adminApp = new Hono<AppEnvironment>();
 
-// Apply auth middleware to all admin routes
+// Public immutable static assets (CSS/JS only; zero user data, secrets, or env values)
+adminApp.get('/assets/:filename', (c) => {
+  const filename = c.req.param('filename');
+  const asset = Object.prototype.hasOwnProperty.call(ADMIN_STATIC_ASSETS, filename)
+    ? ADMIN_STATIC_ASSETS[filename]
+    : undefined;
+  if (!asset) {
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Cache-Control', 'no-store');
+    return c.text('Not Found', 404);
+  }
+  c.header('Content-Type', asset.contentType);
+  c.header('Cache-Control', 'public, max-age=31536000, immutable');
+  c.header('X-Content-Type-Options', 'nosniff');
+  return c.body(asset.content, 200);
+});
+
+// Apply auth middleware to all protected admin routes (HTML shell + /api/*)
 adminApp.use('/*', adminAuthGuard);
 
 // Force no-cache for all API routes
@@ -81,48 +102,66 @@ adminApp.post('/api/cache/purge', async (c) => {
 // 防止值中包含 </script> 提前闭合标签导致页面破坏/XSS
 const jsonForScript = (v: unknown): string => JSON.stringify(v ?? '').replace(/</g, '\\u003c');
 
-adminApp.get('/', (c) => {
+const matchesIfNoneMatch = (ifNoneMatch: string | undefined, etag: string): boolean => {
+  if (!ifNoneMatch) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === '*') return true;
+  const normalizedTarget = etag.replace(/^W\//, '');
+  return trimmed.split(',').some((candidate) => {
+    const token = candidate.trim().replace(/^W\//, '');
+    return token === normalizedTarget;
+  });
+};
+
+adminApp.get('/', async (c) => {
   const user = c.get('user') as any;
   const userEmail = user?.email || 'Admin';
   const appTitle = c.env.APP_TITLE || 'Edge Image Gateway';
 
-  return c.html(`
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-      <meta charset="utf-8">
-      <title>${escapeHtml(appTitle)} - Admin</title>
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <link rel="icon" type="image/png" href="/favicon.png">
-      <link rel="shortcut icon" href="/favicon.ico">
-      <link rel="preconnect" href="https://fonts.googleapis.com">
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-      <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-      <style>${CSS}</style>
-    </head>
-    <body>
-      ${PARTIALS.header(userEmail, appTitle)}
+  const rawHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(appTitle)} - Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"></noscript>
+<link rel="stylesheet" href="/admin/assets/${ADMIN_CSS_FILENAME}">
+</head>
+<body>
+${PARTIALS.header(userEmail, appTitle)}
+<div class="app-container">
+${PARTIALS.sidebar(appTitle)}
+<main id="admin-main" tabindex="-1">
+${PARTIALS.mainFiles}
+${PARTIALS.mainRepos}
+${PARTIALS.mainTokens}
+${PARTIALS.mainAudit}
+</main>
+</div>
+${PARTIALS.modals}
+<script>window.DEFAULT_GITHUB_USER=${jsonForScript(c.env.GITHUB_USER)};window.DEFAULT_GITHUB_REPO=${jsonForScript(c.env.GITHUB_REPO)};</script>
+<script src="/admin/assets/${ADMIN_JS_FILENAME}"></script>
+</body>
+</html>`;
 
-      <div class="app-container">
-        ${PARTIALS.sidebar(appTitle)}
-        <main id="admin-main" tabindex="-1">
-          ${PARTIALS.mainFiles}
-          ${PARTIALS.mainRepos}
-          ${PARTIALS.mainTokens}
-          ${PARTIALS.mainAudit}
-        </main>
-      </div>
+  const html = rawHtml.replace(/\n[ \t]+/g, '\n').trim();
+  const digest = await sha256(new TextEncoder().encode(html).buffer as ArrayBuffer);
+  const etag = `"${digest.slice(0, 16)}"`;
 
-      ${PARTIALS.modals}
+  c.header('Cache-Control', 'private, no-cache');
+  c.header('Vary', 'Cookie');
+  c.header('ETag', etag);
 
-      <script>
-        window.DEFAULT_GITHUB_USER = ${jsonForScript(c.env.GITHUB_USER)};
-        window.DEFAULT_GITHUB_REPO = ${jsonForScript(c.env.GITHUB_REPO)};
-        ${SCRIPTS}
-      </script>
-    </body>
-    </html>
-  `);
+  if (matchesIfNoneMatch(c.req.header('If-None-Match'), etag)) {
+    return c.body(null, 304);
+  }
+
+  return c.html(html);
 });
 
 export default adminApp;

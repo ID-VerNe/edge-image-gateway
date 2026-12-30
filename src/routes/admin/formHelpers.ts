@@ -45,6 +45,7 @@ export interface TextareaFieldOptions {
 }
 
 export interface FieldsetGroupOptions {
+  id?: string;
   legend: string;
   content: string;
   className?: string;
@@ -138,9 +139,10 @@ export function renderTextareaField(opts: TextareaFieldOptions): string {
 }
 
 export function renderFieldsetGroup(opts: FieldsetGroupOptions): string {
+  const idAttr = opts.id ? ` id="${escapeHtml(opts.id)}"` : '';
   const extraClass = opts.className ? ` ${escapeHtml(opts.className)}` : '';
   return `
-    <fieldset class="form-fieldset${extraClass}">
+    <fieldset${idAttr} class="form-fieldset${extraClass}">
       <legend class="form-legend">${escapeHtml(opts.legend)}</legend>
       ${opts.content}
     </fieldset>

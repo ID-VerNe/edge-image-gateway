@@ -1140,6 +1140,27 @@ export const CSS = `
     gap: 0.75rem;
     min-width: 0;
   }
+  .lightbox-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+  .lightbox-download-btn {
+    background: #1E293B;
+    border: 1px solid var(--lightbox-border);
+    color: #F8FAFC;
+    text-decoration: none;
+    height: 36px;
+    padding: 0 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+  .lightbox-download-btn:hover { background: #334155; }
   .lightbox-counter {
     font-size: 0.75rem;
     font-weight: 600;
@@ -1171,9 +1192,35 @@ export const CSS = `
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1.5rem 3.75rem;
+    padding: 1.5rem 3.75rem 3.25rem 3.75rem;
     min-height: 0;
     position: relative;
+  }
+  .lightbox-meta {
+    position: absolute;
+    left: 50%;
+    bottom: 0.75rem;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.88);
+    border: 1px solid #334155;
+    color: #E2E8F0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    max-width: calc(100% - 2rem);
+    white-space: nowrap;
+    z-index: 4;
+  }
+  .lightbox-meta:empty { display: none; }
+  .lightbox-meta-item[hidden] { display: none; }
+  .lightbox-meta-item + .lightbox-meta-item:not([hidden])::before {
+    content: '•';
+    margin-right: 0.5rem;
+    color: #64748B;
   }
   .lightbox-nav-btn {
     position: absolute;
@@ -1245,6 +1292,44 @@ export const CSS = `
     color: var(--primary-on-fill);
   }
   .lightbox-sidebar .btn-primary:hover { background: var(--primary-h); }
+  .lightbox-resize-fieldset {
+    margin-bottom: 1.25rem;
+    padding: 0.75rem;
+  }
+  .resize-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-bottom: 0.75rem;
+  }
+  .resize-preset-btn.is-active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-on-fill);
+  }
+  .resize-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  .resize-field { margin-bottom: 0; }
+  .resize-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+  .lightbox-checkbox-label {
+    color: #E2E8F0;
+    font-size: 0.8125rem;
+  }
+  .btn-toggle-optimize[aria-pressed="true"],
+  .btn-toggle-optimize.is-active {
+    background: var(--active-bg);
+    border-color: var(--primary);
+    color: var(--primary-text);
+  }
 
   .copy-group { margin-bottom: 1.25rem; }
   .copy-group label {
@@ -1410,8 +1495,10 @@ export const CSS = `
       flex: 0 0 auto;
       min-height: 220px;
       max-height: 45dvh;
-      padding: 1rem 3rem;
+      padding: 1rem 3rem 3rem 3rem;
     }
+    .lightbox-download-btn span { display: none; }
+    .lightbox-download-btn { padding: 0 0.5rem; }
     .lightbox-sidebar {
       width: 100%;
       border-left: none;

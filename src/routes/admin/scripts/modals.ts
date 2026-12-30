@@ -220,8 +220,16 @@ export const MODALS = `
       }
       const loading = document.getElementById('lightbox-loading');
       const error = document.getElementById('lightbox-error');
+      const dimsEl = document.getElementById('lightbox-meta-dims');
       if (loading) loading.hidden = true;
       if (error) error.hidden = true;
+      if (dimsEl) {
+        dimsEl.textContent = '';
+        dimsEl.hidden = true;
+      }
+      if (typeof resetLightboxResizeControls === 'function') {
+        resetLightboxResizeControls();
+      }
     }
     if (dialog.id === 'addTokenModal') {
       const tokenVal = document.getElementById('tokenValue');

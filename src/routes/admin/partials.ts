@@ -98,6 +98,9 @@ export const PARTIALS = {
               ${renderIcon('grid', 16)}
               Grid View
             </button>
+            <button type="button" class="btn btn-toggle-optimize" id="toggle-optimize-btn" aria-pressed="false" title="Compress raster images to WebP (max 8MP) before upload" onclick="toggleUploadOptimize()">
+              Optimize (WebP)
+            </button>
             <button type="button" class="btn btn-primary" onclick="fi.click()">
               ${renderIcon('plus', 16)}
               Add file
@@ -248,15 +251,21 @@ export const PARTIALS = {
           <div id="lightbox-filename" class="truncate" style="font-weight:600; font-size: 1.125rem;">image.jpg</div>
           <span id="lightbox-counter" class="lightbox-counter" aria-live="polite"></span>
         </div>
-        ${renderIconButton({
-          id: 'btn-close-lightbox',
-          className: 'lightbox-close-btn',
-          ariaLabel: 'Close lightbox',
-          title: 'Close',
-          icon: 'close',
-          iconSize: 22,
-          onclick: 'closeLightbox()',
-        })}
+        <div class="lightbox-header-actions">
+          <a id="lightbox-download" class="btn btn-mini lightbox-download-btn" href="" download="" aria-label="Download original image" title="Download original image">
+            ${renderIcon('download', 16)}
+            <span>Download</span>
+          </a>
+          ${renderIconButton({
+            id: 'btn-close-lightbox',
+            className: 'lightbox-close-btn',
+            ariaLabel: 'Close lightbox',
+            title: 'Close',
+            icon: 'close',
+            iconSize: 22,
+            onclick: 'closeLightbox()',
+          })}
+        </div>
       </div>
       <div class="lightbox-body">
         <div class="lightbox-content">
@@ -284,9 +293,60 @@ export const PARTIALS = {
             iconSize: 24,
             onclick: 'navigateLightbox(1)',
           })}
+          <div id="lightbox-meta" class="lightbox-meta" aria-live="polite">
+            <span id="lightbox-meta-dims" class="lightbox-meta-item" hidden></span>
+            <span id="lightbox-meta-size" class="lightbox-meta-item" hidden></span>
+            <span id="lightbox-meta-format" class="lightbox-meta-item" hidden></span>
+          </div>
         </div>
         <div class="lightbox-sidebar">
           <div class="exif-hint"><span aria-hidden="true">✨</span> <b>Privacy Guard</b>: Metadata stripped automatically.</div>
+
+          ${renderFieldsetGroup({
+            id: 'lightbox-resize-builder',
+            legend: 'Resize Query Builder',
+            className: 'lightbox-resize-fieldset',
+            content: `
+              <div class="resize-presets" role="group" aria-label="Quick width presets">
+                <button type="button" class="btn btn-mini resize-preset-btn is-active" data-resize-preset="" aria-pressed="true">Original</button>
+                <button type="button" class="btn btn-mini resize-preset-btn" data-resize-preset="320" aria-pressed="false">320w</button>
+                <button type="button" class="btn btn-mini resize-preset-btn" data-resize-preset="640" aria-pressed="false">640w</button>
+                <button type="button" class="btn btn-mini resize-preset-btn" data-resize-preset="1280" aria-pressed="false">1280w</button>
+                <button type="button" class="btn btn-mini resize-preset-btn" data-resize-preset="1920" aria-pressed="false">1920w</button>
+              </div>
+              <div class="resize-grid">
+                <div class="copy-group resize-field">
+                  <label for="resize-w">Width (w)</label>
+                  <input type="number" id="resize-w" min="16" max="4096" step="1" inputmode="numeric" placeholder="Auto">
+                </div>
+                <div class="copy-group resize-field">
+                  <label for="resize-h">Height (h)</label>
+                  <input type="number" id="resize-h" min="16" max="4096" step="1" inputmode="numeric" placeholder="Auto">
+                </div>
+                <div class="copy-group resize-field">
+                  <label for="resize-q">Quality (q)</label>
+                  <input type="number" id="resize-q" min="1" max="100" step="1" inputmode="numeric" placeholder="Auto">
+                </div>
+                <div class="copy-group resize-field">
+                  <label for="resize-fit">Fit</label>
+                  <select id="resize-fit">
+                    <option value="">Default</option>
+                    <option value="cover">cover</option>
+                    <option value="contain">contain</option>
+                    <option value="inside">inside</option>
+                    <option value="fill">fill</option>
+                  </select>
+                </div>
+              </div>
+              <div class="resize-footer">
+                <label class="checkbox-label lightbox-checkbox-label" for="resize-enlarge">
+                  <input type="checkbox" id="resize-enlarge">
+                  Enlarge
+                </label>
+                <button type="button" class="btn btn-mini" id="btn-resize-reset">Reset</button>
+              </div>
+            `,
+          })}
 
           ${renderCopyField({ id: 'copy-markdown', label: 'Markdown' })}
           ${renderCopyField({ id: 'copy-raw', label: 'Direct Link' })}
@@ -531,6 +591,6 @@ export const PARTIALS = {
       </div>
     </dialog>
 
-    <input type="file" id="fileInput" style="display: none" multiple />
+    <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.gif,.webp,.avif,.svg,.bmp,.ico,.tiff" style="display: none" multiple />
   `,
 };

@@ -20,7 +20,8 @@ export type AdminIconName =
   | 'menu'
   | 'trash'
   | 'chevron-left'
-  | 'chevron-right';
+  | 'chevron-right'
+  | 'download';
 
 const ICON_PATHS: Record<AdminIconName, string> = {
   home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline>',
@@ -52,6 +53,8 @@ const ICON_PATHS: Record<AdminIconName, string> = {
     '<path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>',
   'chevron-left': '<polyline points="15 18 9 12 15 6"></polyline>',
   'chevron-right': '<polyline points="9 18 15 12 9 6"></polyline>',
+  download:
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
 };
 
 /**

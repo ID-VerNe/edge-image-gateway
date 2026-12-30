@@ -10,6 +10,8 @@ export const RENDER = `
     const container = document.getElementById('file-container');
     if (!container) return;
     const filteredFiles = (files || []).filter(f => f.name !== '.keep');
+    filteredFiles.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
+    visibleFiles = filteredFiles;
     const searchInput = document.getElementById('file-search');
     const activeQuery = searchInput ? searchInput.value.trim() : '';
 
@@ -33,8 +35,6 @@ export const RENDER = `
       if (typeof syncSelectAllCheckbox === 'function') syncSelectAllCheckbox();
       return;
     }
-
-    filteredFiles.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
 
     if (viewMode === 'list') {
       let rows = '';

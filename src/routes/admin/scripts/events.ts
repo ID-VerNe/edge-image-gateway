@@ -163,6 +163,180 @@ export const EVENTS = `
     });
   }
 
+  const resizeBuilderEl = document.getElementById('lightbox-resize-builder');
+  if (resizeBuilderEl) {
+    resizeBuilderEl.addEventListener('click', e => {
+      const presetBtn = closestActionTarget(e.target, '[data-resize-preset]');
+      if (presetBtn) {
+        if (typeof applyLightboxWidthPreset === 'function') {
+          applyLightboxWidthPreset(presetBtn.dataset.resizePreset || '');
+        }
+        return;
+      }
+      const resetBtn = closestActionTarget(e.target, '#btn-resize-reset');
+      if (resetBtn && typeof resetLightboxResizeControls === 'function') {
+        resetLightboxResizeControls();
+      }
+    });
+    const onResizeInput = () => {
+      if (typeof updateLightboxCopyFields === 'function') updateLightboxCopyFields();
+    };
+    resizeBuilderEl.addEventListener('input', onResizeInput);
+    resizeBuilderEl.addEventListener('change', onResizeInput);
+  }
+
+  const MAX_UPLOAD_SIZE = 25 * 1024 * 1024;
+  const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'tiff'
+  ]);
+  const COMPRESSIBLE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'bmp', 'webp']);
+  const MAX_WEBP_PIXELS = 8000000;
+  const MAX_WEBP_SIDE = 8000;
+  const WEBP_QUALITY = 0.85;
+
+  function updateUploadOptimizeButton() {
+    const btn = document.getElementById('toggle-optimize-btn');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(Boolean(uploadOptimize)));
+    btn.classList.toggle('is-active', Boolean(uploadOptimize));
+  }
+
+  function toggleUploadOptimize() {
+    uploadOptimize = !uploadOptimize;
+    try {
+      localStorage.setItem('gateway_upload_optimize', String(uploadOptimize));
+    } catch (e) {}
+    updateUploadOptimizeButton();
+    announceStatus(
+      uploadOptimize ? 'WebP upload optimization enabled' : 'WebP upload optimization disabled',
+      { politeness: 'polite', dedupeKey: 'upload-optimize' }
+    );
+  }
+
+  function getFileExtension(filename) {
+    const clean = String(filename || '').trim();
+    const dot = clean.lastIndexOf('.');
+    if (dot <= 0 || dot === clean.length - 1) return '';
+    return clean.slice(dot + 1).toLowerCase();
+  }
+
+  function replaceExtensionWithWebp(filename) {
+    const clean = String(filename || 'image').trim() || 'image';
+    const dot = clean.lastIndexOf('.');
+    if (dot <= 0) return clean + '.webp';
+    return clean.slice(0, dot) + '.webp';
+  }
+
+  function computeTargetDimensions(width, height, maxPixels = MAX_WEBP_PIXELS, maxSide = MAX_WEBP_SIDE) {
+    const w = Number(width);
+    const h = Number(height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return { width: 0, height: 0, resized: false };
+    }
+    let scale = 1;
+    if (w > maxSide) scale = Math.min(scale, maxSide / w);
+    if (h > maxSide) scale = Math.min(scale, maxSide / h);
+    if (w * h > maxPixels) scale = Math.min(scale, Math.sqrt(maxPixels / (w * h)));
+    if (scale >= 1) {
+      return { width: Math.round(w), height: Math.round(h), resized: false };
+    }
+    const targetW = Math.max(1, Math.floor(w * scale));
+    const targetH = Math.max(1, Math.floor(h * scale));
+    return { width: targetW, height: targetH, resized: true };
+  }
+
+  function validateUploadFile(file, optimizeEnabled) {
+    const name = (file && file.name) || 'file';
+    const ext = getFileExtension(name);
+    if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+      return {
+        ok: false,
+        reason: 'Unsupported file type' + (ext ? ' (.' + ext + ')' : '')
+      };
+    }
+    const size = Number(file && file.size);
+    if (Number.isFinite(size) && size > MAX_UPLOAD_SIZE) {
+      const canTryCompress = Boolean(optimizeEnabled) && COMPRESSIBLE_EXTENSIONS.has(ext);
+      if (!canTryCompress) {
+        return {
+          ok: false,
+          reason: 'Exceeds 25MB limit (' + formatBytes(size) + ')'
+        };
+      }
+    }
+    return { ok: true, ext };
+  }
+
+  async function encodeCanvasToWebpBlob(bitmap, targetW, targetH, quality) {
+    if (typeof OffscreenCanvas === 'function') {
+      const canvas = new OffscreenCanvas(targetW, targetH);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      if (typeof canvas.convertToBlob === 'function') {
+        return await canvas.convertToBlob({ type: 'image/webp', quality });
+      }
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      return await new Promise((resolve) => {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob((blob) => resolve(blob), 'image/webp', quality);
+        } else {
+          resolve(null);
+        }
+      });
+    }
+    return null;
+  }
+
+  async function optimizeImageFile(file) {
+    if (!uploadOptimize || !file) {
+      return { file, savedBytes: 0, compressed: false };
+    }
+    const ext = getFileExtension(file.name);
+    if (!COMPRESSIBLE_EXTENSIONS.has(ext)) {
+      return { file, savedBytes: 0, compressed: false };
+    }
+    if (typeof createImageBitmap !== 'function') {
+      return { file, savedBytes: 0, compressed: false };
+    }
+
+    let bitmap = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const dims = computeTargetDimensions(bitmap.width, bitmap.height);
+      if (!dims.width || !dims.height) {
+        return { file, savedBytes: 0, compressed: false };
+      }
+      const blob = await encodeCanvasToWebpBlob(bitmap, dims.width, dims.height, WEBP_QUALITY);
+      if (!blob || blob.type !== 'image/webp' || blob.size <= 0 || blob.size >= file.size) {
+        return { file, savedBytes: 0, compressed: false };
+      }
+      const newName = replaceExtensionWithWebp(file.name);
+      const optimizedFile = new File([blob], newName, {
+        type: 'image/webp',
+        lastModified: file.lastModified || Date.now()
+      });
+      return {
+        file: optimizedFile,
+        savedBytes: file.size - optimizedFile.size,
+        compressed: true
+      };
+    } catch (e) {
+      return { file, savedBytes: 0, compressed: false };
+    } finally {
+      if (bitmap && typeof bitmap.close === 'function') {
+        try { bitmap.close(); } catch (e) {}
+      }
+    }
+  }
+
   document.addEventListener('paste', async e => {
     if (!canAcceptFileUpload()) return;
     const clipboardData = e.clipboardData || (e.originalEvent && e.originalEvent.clipboardData);
@@ -170,7 +344,8 @@ export const EVENTS = `
     const files = [];
     for (const item of items) {
       if (item.kind === 'file') {
-        files.push(item.getAsFile());
+        const f = item.getAsFile();
+        if (f) files.push(f);
       }
     }
     if (files.length > 0) {
@@ -179,18 +354,56 @@ export const EVENTS = `
   });
 
   async function handleUpload(files) {
-    if (!files.length) return;
+    const inputFiles = Array.from(files || []).filter(Boolean);
+    if (!inputFiles.length) return;
 
-    showLoader('Uploading...');
-    showProgress(true);
     const failedUploads = [];
+    const validFiles = [];
+    for (const f of inputFiles) {
+      const check = validateUploadFile(f, uploadOptimize);
+      if (!check.ok) {
+        failedUploads.push(f.name + ' (' + check.reason + ')');
+      } else {
+        validFiles.push(f);
+      }
+    }
 
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      updateProgress((i / files.length) * 100, \`Uploading \${i + 1}/\${files.length}: \${f.name}\`);
+    if (validFiles.length === 0) {
+      if (fi) fi.value = '';
+      const noun = failedUploads.length === 1 ? 'file rejected' : 'files rejected';
+      showToast(\`Upload blocked: \${failedUploads.length} \${noun}: \${failedUploads.join(', ')}\`, 'error');
+      return;
+    }
+
+    showLoader(uploadOptimize ? 'Optimizing images (WebP)...' : 'Uploading...');
+    showProgress(true);
+    let uploadedCount = 0;
+    let totalSavedBytes = 0;
+    const loaderStatusEl = document.getElementById('loader-status');
+
+    for (let i = 0; i < validFiles.length; i++) {
+      const origFile = validFiles[i];
+      let uploadFile = origFile;
+      let savedBytes = 0;
+
+      if (uploadOptimize && COMPRESSIBLE_EXTENSIONS.has(getFileExtension(origFile.name))) {
+        if (loaderStatusEl) loaderStatusEl.textContent = \`Optimizing \${i + 1}/\${validFiles.length}: \${origFile.name}...\`;
+        updateProgress((i / validFiles.length) * 100, \`Optimizing \${i + 1}/\${validFiles.length}: \${origFile.name}\`);
+        const opt = await optimizeImageFile(origFile);
+        uploadFile = opt.file;
+        savedBytes = opt.savedBytes;
+      }
+
+      if (uploadFile.size > MAX_UPLOAD_SIZE) {
+        failedUploads.push(uploadFile.name + ' (Exceeds 25MB limit after optimization: ' + formatBytes(uploadFile.size) + ')');
+        continue;
+      }
+
+      if (loaderStatusEl) loaderStatusEl.textContent = 'Uploading...';
+      updateProgress((i / validFiles.length) * 100, \`Uploading \${i + 1}/\${validFiles.length}: \${uploadFile.name}\`);
 
       const fd = new FormData();
-      fd.append('file', f);
+      fd.append('file', uploadFile);
       fd.append('targetDir', currentPath);
 
       try {
@@ -200,8 +413,8 @@ export const EVENTS = `
           xhr.upload.onprogress = (e) => {
             if (e.lengthComputable) {
               const filePercent = (e.loaded / e.total) * 100;
-              const overallPercent = ((i + (e.loaded / e.total)) / files.length) * 100;
-              updateProgress(overallPercent, \`Uploading \${i + 1}/\${files.length}: \${f.name} (\${Math.round(filePercent)}%)\`);
+              const overallPercent = ((i + (e.loaded / e.total)) / validFiles.length) * 100;
+              updateProgress(overallPercent, \`Uploading \${i + 1}/\${validFiles.length}: \${uploadFile.name} (\${Math.round(filePercent)}%)\`);
             }
           };
           xhr.onload = () => {
@@ -216,25 +429,31 @@ export const EVENTS = `
           xhr.onerror = () => reject(new Error('Network error'));
           xhr.send(fd);
         });
+        uploadedCount++;
+        totalSavedBytes += savedBytes;
       } catch (e) {
-        console.error('Upload failed for', f.name, e);
-        failedUploads.push(f.name + ' (' + e.message + ')');
+        console.error('Upload failed for', uploadFile.name, e);
+        failedUploads.push(uploadFile.name + ' (' + e.message + ')');
       }
     }
 
-    fi.value = '';
+    if (fi) fi.value = '';
     showProgress(false);
     hideLoader();
 
+    const savedSuffix = totalSavedBytes > 0 ? \` (saved \${formatBytes(totalSavedBytes)} via WebP)\` : '';
     if (failedUploads.length > 0) {
       const noun = failedUploads.length === 1 ? 'failure' : 'failures';
-      showToast(\`Upload finished with \${failedUploads.length}/\${files.length} \${noun}: \${failedUploads.join(', ')}\`, 'error');
+      const uploadedPart = uploadedCount > 0 ? \`Uploaded \${uploadedCount} \${uploadedCount === 1 ? 'file' : 'files'}\${savedSuffix}; \` : '';
+      showToast(\`\${uploadedPart}\${failedUploads.length}/\${inputFiles.length} \${noun}: \${failedUploads.join(', ')}\`, 'error');
     } else {
-      showToast(\`Uploaded \${files.length} \${files.length === 1 ? 'file' : 'files'}\`, 'success');
+      showToast(\`Uploaded \${uploadedCount} \${uploadedCount === 1 ? 'file' : 'files'}\${savedSuffix}\`, 'success');
     }
 
-    loadFiles(currentPath);
-    if (typeof loadStats === 'function') loadStats();
+    if (uploadedCount > 0) {
+      loadFiles(currentPath);
+      if (typeof loadStats === 'function') loadStats();
+    }
   }
 
   // Drag and drop support
