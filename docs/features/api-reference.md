@@ -33,10 +33,12 @@ GET /{path}
 | `w` | number | 原图宽度 | 目标宽度（像素），允许范围 `16`–`4096`（越界自动收敛，非数字丢弃） |
 | `h` | number | 原图高度 | 目标高度（像素），允许范围 `16`–`4096`（越界自动收敛，非数字丢弃） |
 | `q` | number | `80` | WebP 输出质量（`1`–`100`，越界自动收敛）。支持仅传 `q`（如 `?q=80`）进行无缩放 WebP 重编码 |
-| `fit` | string | `cover` | 缩放模式：`cover`（同时指定 `w` 和 `h` 时居中裁剪填充目标宽高）/ `contain` / `inside` / `fill`。仅在指定 `w` 或 `h` 时生效，无尺寸时会被自动丢弃 |
-| `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再居中裁剪）；无尺寸时会被自动丢弃 |
+| `fit` | string | `cover` | 缩放模式，仅支持 `cover`（同时指定 `w` 和 `h` 时裁剪填充目标宽高）、`contain`、`inside`、`fill`。仅在指定 `w` 或 `h` 时生效，无尺寸或不支持的值会被自动丢弃 |
+| `g` / `gravity` | string | `ce` | 9 点方向裁剪锚点（`ce` / `no` / `so` / `ea` / `we` / `noea` / `nowe` / `soea` / `sowe`），网关归一化为 `g`（默认 `ce` 省略）。仅在指定尺寸且 `fit=cover` 时生效 |
+| `dpr` | number | `1` | 设备像素比缩放倍数（允许范围 `1`–`4`，越界自动收敛），网关在 `[16, 4096]` 收敛前将其乘入 `w`/`h`。无尺寸时自动丢弃 |
+| `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再裁剪）；无尺寸时会被自动丢弃 |
 
-> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，统一输出 WebP 格式，并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
+> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，统一输出 WebP 格式，并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。两套后端均会在裁剪与缩放前自动应用 JPEG EXIF 方向（Orientation 1–8）；对于静态 WebP 无变更请求支持解码前直通（passthrough）。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
 
 **诊断响应头**
 
@@ -72,195 +74,31 @@ curl "https://image.example.com/images/photo.jpg?w=400&h=400&fit=cover&q=90"
 # 仅重编码 WebP 质量（不改变尺寸）
 curl "https://image.example.com/images/photo.jpg?q=80"
 
+# 顶部锚点裁剪 + 2x DPR 高清缩略图
+curl "https://image.example.com/images/photo.jpg?w=400&h=400&fit=cover&g=no&dpr=2&q=80"
+
 # 允许放大超出原图尺寸
 curl "https://image.example.com/images/photo.jpg?w=1200&h=800&fit=cover&enlarge=1"
 ```
 
 ---
 
-## 分享链接
-
-### 生成临时分享重定向链接
-
-```
-GET /share/{path}
-```
-
-生成一个带 HMAC 签名和过期时间的临时分享重定向链接。
-
-**查询参数**
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `expires` | number | 当前时间 + 7 天 | 过期 Unix 时间戳（秒） |
-| `filename` | string | 原始文件名 | 下载时的文件名（触发下载） |
-
-**响应**
-
-```
-HTTP/1.1 302 Found
-Location: /images/photo.jpg?__share_sig=abc...&__share_exp=1717200000
-```
-
-**示例**
-
-```bash
-# 生成 24 小时后过期的分享链接
-curl -v "https://image.example.com/share/images/photo.jpg?expires=$(( $(date +%s) + 86400 ))"
-```
-
----
-
 ## 管理 API
 
-管理 API 端点需要管理员认证，所有端点以 `/admin` 为前缀。
+管理 API 端点需要管理员认证，所有端点以 `/admin` 为前缀（公开静态资源 `/admin/assets/:filename` 除外）。
 
 ### 认证方式
 
 管理面板与 API 支持以下认证方式：
 
-1. **Cloudflare Access (Zero Trust)** — 自动识别 `Cf-Access-Authenticated-User-Email` 请求头与 HMAC 会话 Cookie。
+1. **Cloudflare Access (Zero Trust) JWT** — 通过 `Cf-Access-Jwt-Assertion` 请求头或 `CF_Authorization` Cookie 传递签名 JWT，Worker 使用 `CF_ACCESS_TEAM_DOMAIN` 与 `CF_ACCESS_AUD` 校验签名及 `ADMIN_EMAILS` 白名单，通过后签发 HMAC 签名 `admin_session` Cookie。
 2. **API 令牌（Bearer Token）** — 通过请求头 `Authorization: Bearer <token>` 认证。令牌存储在 D1 `auth_tokens` 表中，支持按权限（`read` / `write` / `delete`）、有效期限及路径前缀（`pathPrefix`）进行细粒度权限控制。
-
----
-
-### 存储提供商管理（Storage Providers）
-
-提供统一的多存储后端管理 API，支持 GitHub、Google Drive（OAuth 2.0）、S3 / Cloudflare R2 及 Memory 等存储提供商。
-
-```
-GET    /admin/api/providers                  # 列出所有存储提供商及当前写目标
-POST   /admin/api/providers                  # 创建新存储提供商
-PUT    /admin/api/providers/:id              # 更新存储提供商配置与容量
-DELETE /admin/api/providers/:id              # 删除存储提供商（需无关联文件）
-POST   /admin/api/providers/:id/route/write  # 切换当前活跃写入存储提供商
-```
-
-#### 1. 列出存储提供商
-
-```http
-GET /admin/api/providers
-Authorization: Bearer <token>
-```
-
-**响应：**
-
-```json
-{
-  "providers": [
-    {
-      "id": "github-main",
-      "type": "github",
-      "name": "GitHub Primary",
-      "status": "active",
-      "capacityLimitBytes": 5368709120,
-      "usedBytes": 1048576,
-      "fileCount": 42,
-      "settings": {
-        "owner": "my-org",
-        "repo": "my-images",
-        "branch": "main",
-        "tokenSecretName": "GITHUB_TOKEN"
-      }
-    },
-    {
-      "id": "github-backup",
-      "type": "github",
-      "name": "GitHub Backup Storage",
-      "status": "active",
-      "capacityLimitBytes": 16106127360,
-      "usedBytes": 5242880,
-      "fileCount": 10,
-      "settings": {
-        "owner": "my-org",
-        "repo": "image-storage-02",
-        "branch": "main",
-        "tokenSecretName": "GITHUB_TOKEN"
-      }
-    }
-  ],
-  "currentWriteId": "github-main"
-}
-```
-
-#### 2. 创建存储提供商
-
-```http
-POST /admin/api/providers
-Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "id": "github-backup",
-  "type": "github",
-  "name": "GitHub Backup Storage",
-  "status": "active",
-  "capacityLimitBytes": 16106127360,
-  "settings": {
-    "owner": "my-org",
-    "repo": "image-storage-02",
-    "branch": "main",
-    "tokenSecretName": "GITHUB_TOKEN"
-  }
-}
-```
-
-**支持的 Provider 类型与配置字段：**
-
-| 类型 (`type`) | 说明 | `settings` 常见配置项 |
-|---------------|------|-----------------------|
-| `github` | GitHub 仓库后端 | `owner`, `repo`, `branch`, `tokenSecretName` |
-
-#### 3. 更新存储提供商
-
-```http
-PUT /admin/api/providers/:id
-Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "name": "GitHub Primary (Expanded)",
-  "capacityLimitBytes": 10737418240,
-  "status": "active",
-  "settings": {
-    "owner": "my-org",
-    "repo": "my-images",
-    "branch": "main",
-    "tokenSecretName": "GITHUB_TOKEN"
-  }
-}
-```
-
-#### 4. 删除存储提供商
-
-```http
-DELETE /admin/api/providers/:id
-Authorization: Bearer <token>
-```
-
-> **注意**：如果该提供商下在 `path_providers` 表中仍有关联文件，接口将返回 `409 Conflict` 错误，需先迁移或删除文件后方可注销。
-
-#### 5. 切换活跃写提供商
-
-```http
-POST /admin/api/providers/:id/route/write
-Authorization: Bearer <token>
-```
-
-**响应：**
-
-```json
-{
-  "success": true,
-  "currentWriteId": "gdrive-backup"
-}
-```
 
 ---
 
 ### 仓库管理（GitHub Repositories）
 
-针对 GitHub 存储后端的专用管理端点（与存储提供商机制保持兼容）：
+针对 GitHub 存储后端的管理端点：
 
 ```
 GET    /admin/api/repos                  # 列出所有 GitHub 仓库及写目标
@@ -448,24 +286,6 @@ Content-Type: application/json
 
 ---
 
-### 数据回填（Backfill）端点说明
-
-```http
-POST /admin/api/backfill/start
-```
-
-> **说明（已停用 / Deprecated）**：
-> Edge Image Gateway 已全面切换为 Cloudflare D1 作为主存储数据库（包括路径映射、提供商元数据、API 令牌及审计日志），已彻底移除对 KV 的元数据存储依赖。
-> 因此 `/admin/api/backfill/start` 端点已停用，调用时将返回 HTTP 400 状态码：
-> ```json
-> {
->   "success": false,
->   "error": "KV backfill is no longer available. All data is D1-only."
-> }
-> ```
-
----
-
 ### 系统统计与监控
 
 ```http
@@ -477,17 +297,13 @@ Authorization: Bearer <token>
 
 ```json
 {
-  "totalRepos": 3,
-  "totalFiles": 1250,
+  "repoCount": 3,
   "totalSizeBytes": 2147483648,
-  "totalSizeFormatted": "2.00 GB",
+  "totalFiles": 1250,
   "repos": [
     {
       "id": "github-main",
-      "fileCount": 500,
-      "sizeBytes": 1073741824,
-      "sizeFormatted": "1.00 GB",
-      "capacityPercent": 20.0
+      "usagePercent": 20
     }
   ]
 }
@@ -495,10 +311,90 @@ Authorization: Bearer <token>
 
 ---
 
-### 审计日志（Audit Logs）
+### API 令牌管理（Tokens）
+
+仅允许通过 Cloudflare Access JWT / `admin_session` 登录的管理员调用（使用 Bearer API Token 调用将返回 `403 Forbidden`），且依赖 D1 绑定。
+
+```
+GET    /admin/api/stats/tokens       # 列出所有 API 令牌（返回脱敏预览与 SHA-256 不透明 ID）
+POST   /admin/api/stats/tokens       # 创建新的 API 令牌（明文 token 仅在创建响应中返回一次）
+DELETE /admin/api/stats/tokens/:id   # 撤销 API 令牌（支持 64 位 hex 不透明 ID 或完整 gt_* 令牌）
+```
+
+#### 1. 列出 API 令牌
 
 ```http
-GET /admin/api/audit?limit=50
+GET /admin/api/stats/tokens
+```
+
+**响应：**
+
+```json
+[
+  {
+    "id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "preview": "gt_a1b2c****",
+    "name": "PicGo-MacBook",
+    "permissions": ["read", "write"],
+    "pathPrefix": "/blog/",
+    "createdAt": "2026-08-28T08:00:00.000Z",
+    "expiresAt": "2026-09-27T08:00:00.000Z",
+    "lastUsedAt": "2026-08-28T09:00:00.000Z"
+  }
+]
+```
+
+#### 2. 创建 API 令牌
+
+```http
+POST /admin/api/stats/tokens
+Content-Type: application/json
+
+{
+  "name": "PicGo-MacBook",
+  "scopes": ["read", "write"],
+  "pathPrefix": "/blog/",
+  "expiresInDays": 30
+}
+```
+
+**响应：**
+
+```json
+{
+  "success": true,
+  "id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "preview": "gt_a1b2c****",
+  "token": "gt_a1b2c3d4...",
+  "name": "PicGo-MacBook",
+  "permissions": ["read", "write"],
+  "pathPrefix": "/blog/",
+  "expiresAt": "2026-09-27T08:00:00.000Z"
+}
+```
+
+#### 3. 撤销 API 令牌
+
+```http
+DELETE /admin/api/stats/tokens/:id
+```
+
+**响应：**
+
+```json
+{
+  "success": true
+}
+```
+
+---
+
+### 审计日志（Audit Logs）
+
+返回最近 50 条审计日志（按时间倒序），详情 JSON 字段已展平至每条记录中：
+
+```http
+GET /admin/api/audit
 Authorization: Bearer <token>
 ```
 
@@ -506,14 +402,15 @@ Authorization: Bearer <token>
 
 ```json
 {
-  "entries": [
+  "logs": [
     {
-      "id": 1,
       "ts": "2026-08-28T08:00:00.000Z",
+      "user": "admin@example.com",
       "action": "UPLOAD_FILE",
-      "user_email": "admin@example.com",
       "ip": "203.0.113.1",
-      "details": "{\"path\":\"blog/photo.jpg\",\"size\":102400,\"repoId\":\"github-main\"}"
+      "path": "blog/photo.jpg",
+      "size": 102400,
+      "repoId": "github-main"
     }
   ]
 }
@@ -538,31 +435,19 @@ Authorization: Bearer <token>
 GET /healthz
 ```
 
-无需认证，返回系统健康状态与 GitHub API 速率限制指标。
+无需认证，返回环境变量与绑定配置自检结果（不泄露配置值）。配置合法时返回 `200 OK`，存在配置错误时返回 `503 Service Unavailable` 并附带 `issues` 列表。
 
-**响应：**
+**正常响应（200 OK）：**
 
 ```json
 {
   "ok": true,
-  "version": "1.0.0",
   "status": "ok",
-  "env_configured": true,
-  "config": "valid",
-  "githubRate": [
-    {
-      "repo": "github-main",
-      "limit": 5000,
-      "remaining": 4980,
-      "reset": 1717200000
-    }
-  ],
-  "features": {
-    "signature": true,
-    "referer_protection": true
-  }
+  "version": "1.0.0"
 }
 ```
+
+> 若存在非致命配置提示（如未配置 `ADMIN_EMAILS`、未配置 Cloudflare Access 或缺少 `DB` 绑定），响应中会附带可选的 `warnings` 字符串数组；当配置错误时返回 HTTP `503`，包含 `"ok": false`、`"status": "config_error"` 与 `"issues": [...]`。
 
 ---
 
@@ -571,15 +456,14 @@ GET /healthz
 | HTTP 状态码 | 含义 | 常见原因 |
 |-------------|------|----------|
 | `200` | 成功 | 请求处理成功 |
-| `302` | 重定向 | 分享链接生成重定向 |
 | `304` | 未修改 | 客户端浏览器缓存有效 |
 | `400` | 请求错误 | 参数缺失、魔数校验失败或路径非法 |
-| `401` | 未授权 | 缺少认证信息或 Session 过期 |
-| `403` | 禁止访问 | 签名无效、超出 Token `pathPrefix` 范围或防盗链拦截 |
-| `404` | 不存在 | 文件或路径不存在 |
-| `409` | 资源冲突 | 删除提供商时仍有文件映射，或 ID 已存在 |
+| `401` | 未授权 | 缺少认证信息、API 令牌无效或 Session 过期 |
+| `403` | 禁止访问 | 签名无效、`EMERGENCY_LOCKDOWN` / `ENABLE_SIGNATURE` 拦截未签名图片读取、超出 Token `pathPrefix` 范围或防盗链拦截 |
+| `404` | 不存在 | 文件、仓库、任务或令牌不存在 |
+| `409` | 资源冲突 | 上游存储写入冲突 |
 | `413` | 请求体过大 | 上传文件超过 25MB |
 | `429` | 请求过多 | 触发速率限制 |
-| `500` | 服务器错误 | 存储提供商后端或内部执行异常 |
+| `500` | 服务器错误 | 存储后端或内部执行异常 |
 | `502` | 网关错误 | 源站或图片缩放服务无响应 |
-| `503` | 服务不可用 | 所有写存储提供商均不可用 |
+| `503` | 服务不可用 | `/healthz` 配置自检失败或 D1 绑定不可用 |

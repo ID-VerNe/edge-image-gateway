@@ -132,7 +132,7 @@ edge-image-gateway/
 [refererGuard] ────── 验证防盗链白名单（带有效分享签名自动跳过）
    │
    ▼
-[signatureGuard] ──── 校验写操作 HMAC-SHA256 签名与紧急熔断 (EMERGENCY_LOCKDOWN)
+[signatureGuard] ──── 校验图片读取 HMAC-SHA256 签名与紧急熔断 (EMERGENCY_LOCKDOWN，跳过 /admin/*、/healthz、/)
    │
    ├─► /admin/* ──► [adminAuthGuard] ──► 管理面板 HTML / API
    │
@@ -176,14 +176,17 @@ edge-image-gateway/
 
 ```typescript
 export interface Bindings {
+  // 仅用于跨 Isolate IP 限流封禁与 Telegram 告警节流（可选）
+  REPO_REGISTRY?: KVNamespace;
+
   // D1 关系型数据库（核心元数据与系统配置单一真实源）
   DB: D1Database;
 
   // R2 存储桶（图片缩放变体缓存）
   CACHE_BUCKET: R2Bucket;
 
-  // 纯 JS 图片缩放 Worker 服务绑定
-  IMAGE_RESIZE_WORKER: Fetcher;
+  // 纯 JS 图片缩放 Worker 服务绑定（可选）
+  IMAGE_RESIZE_WORKER?: Fetcher;
 
   // 外部 PHP 缩放服务端 URL（处理高清大图）
   RESIZE_PHP_URL?: string;
@@ -210,25 +213,15 @@ export interface Bindings {
   EMERGENCY_LOCKDOWN: string;
   ADMIN_EMAILS: string;
 
-  // 可选监控与统计
-  ANALYTICS_ENGINE?: AnalyticsEngineDataset;
-
-  // 核心 Secrets
+  // 核心 Secrets 与可选集成
   SIGN_SECRET: string;
-  ADMIN_TOTP_SECRET?: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   CF_ZONE_ID?: string;
   CF_API_TOKEN?: string;
   SENTRY_DSN?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
-
-  // Google Drive 存储提供商凭证
-  GOOGLE_DRIVE_CLIENT_ID?: string;
-  GOOGLE_DRIVE_CLIENT_SECRET?: string;
-  GOOGLE_DRIVE_REFRESH_TOKEN?: string;
-
-  // DEPRECATED：仅用于向后兼容与 404 全局封禁/节流
-  REPO_REGISTRY?: KVNamespace;
 }
 
 export type AppEnvironment = {

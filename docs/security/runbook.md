@@ -4,16 +4,15 @@
 
 ---
 
-## 场景 1: 疑似受到攻击 / 恶意写入，需要紧急止血
+## 场景 1: 疑似受到公开图片盗刷 / 异常抓取，需要紧急止血
 
-- **症状**: 写入请求激增、审计日志出现异常、收到 Telegram 告警。
+- **症状**: 公开图片读取流量激增、出现异常爬虫访问或收到告警。
 - **处置**: 开启紧急熔断 (`EMERGENCY_LOCKDOWN`)。
-  - **即时生效操作**：
-    1. 在管理面板「系统设置」中一键开启「紧急熔断」。
-    2. 或在 `wrangler.toml` 中配置 `EMERGENCY_LOCKDOWN = "true"` 并执行 `pnpm exec wrangler deploy --env production`。
-  - **效果**: 立即拦截所有写操作（Upload, Delete, Migrate），返回 `503 Service Unavailable`；读操作与图片访问完全不受影响。
-- **恢复**: 威胁排除后，将熔断开关设回 `"false"`。
-- **验证**: 发送测试请求确认读写恢复正常；检查 `/healthz` 的 `lockdown` 状态。
+  - **操作**：
+    在 `wrangler.toml` 中配置 `EMERGENCY_LOCKDOWN = "true"` 并执行 `pnpm exec wrangler deploy --env production`。
+  - **效果**: 强制所有图片读取请求（包括原本可绕过签名的 `ALLOWED_REFERERS` 可信来源）均必须携带有效 HMAC 签名，否则返回 `403 Forbidden`。`/admin/*`、`/healthz` 与 `/` 路径不受 `EMERGENCY_LOCKDOWN` 拦截（若需阻断异常写流量，请在管理面板撤销泄露的 API 令牌）。
+- **恢复**: 威胁排除后，将 `EMERGENCY_LOCKDOWN` 设回 `"false"` 并重新部署。
+- **验证**: 发送未签名图片读取测试请求确认恢复正常响应。
 
 ---
 
@@ -36,29 +35,10 @@
 
 ---
 
-## 场景 3: Google Drive 存储提供商故障 / OAuth 凭证过期
-
-- **症状**: Google Drive 后端存储的图片返回 502/403，日志记录 `Google OAuth token refresh failed: invalid_grant`。
-- **原因分析**:
-  1. Google Cloud Console 中 OAuth Consent Screen 处于 **Testing** 状态（Refresh Token 7 天自动失效）；
-  2. Refresh Token 超过 6 个月未曾使用；
-  3. Google 账号修改密码或撤销了应用授权。
-- **处置步骤**:
-  1. 将 Google Cloud Console 中的 OAuth Consent Screen 发布为 **In Production**（避免 7 天过期限制）。
-  2. 使用 Google OAuth Playground 重新获取长效 Refresh Token。
-  3. 更新生产环境 Secret：
-     ```bash
-     pnpm exec wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --env production
-     ```
-  4. 检查 `GOOGLE_DRIVE_CLIENT_ID` 与 `GOOGLE_DRIVE_CLIENT_SECRET` 是否匹配。
-- **验证**: 访问 Google Drive 存储的图片，确认返回 200 且数据正常。
-
----
-
-## 场景 4: 存储提供商数据迁移与容量配额管理
+## 场景 3: 存储仓库数据迁移与容量配额管理
 
 - **架构背景**：
-  系统支持 GitHub、Google Drive、S3 等多后端存储，状态定义于 D1 数据库 `providers` / `repos` 表（`active`, `readonly`, `draining`, `archived`），迁移任务追踪于 `migration_tasks` 表。
+  系统以多 GitHub 仓库作为存储后端，状态定义于 D1 数据库 `repos` 表（`active`, `readonly`, `full`, `draining`, `inactive`, `archived`），迁移任务追踪于 `migration_tasks` 表。
 - **容量超限预警处置**：
   1. **标记只读**：当某存储提供商使用量接近上限时，进入管理面板将其状态调整为 `readonly`（或 `draining`），阻止新文件写入。
   2. **切换写入后端**：在管理面板「路由规则」或通过 API 将新写操作引导至具备空闲容量的后端提供商。
@@ -96,7 +76,7 @@
      ```bash
      pnpm exec wrangler secret put GITHUB_TOKEN --env production
      ```
-- **验证**: 发起一次上传与读取测试，检查 `/healthz` 响应确认 `config: "valid"` 且 GitHub Rate 恢复。
+- **验证**: 发起一次上传与读取测试，检查 `/healthz` 响应确认返回 HTTP 200 且 `ok: true`、`status: "ok"`。
 
 ---
 

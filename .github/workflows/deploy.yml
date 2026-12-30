@@ -54,10 +54,12 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      # 文档链接必须能在 GitHub 上解析：拦住 file:///c:/... 之类的本机绝对路径，
-      # 以及指向被 .gitignore 排除文件的相对链接（本地存在、仓库里没有）
+      # 文档链接与契约检查：拦住死链、本机绝对路径以及文档与线上代码契约漂移
       - name: Docs links
-        run: pnpm check:docs
+        run: node scripts/check-docs-links.mjs
+
+      - name: Docs contracts
+        run: pnpm check:docs-contracts
 
       - name: Bundle dry-run
         run: pnpm check:bundle

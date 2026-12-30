@@ -51,7 +51,6 @@ graph TD
         TG["Telegram 节流告警 (alertThrottled)"]
         Sentry["Sentry 异常追踪"]
         CF_Access["Cloudflare Access Zero Trust"]
-        AE["Analytics Engine 指标"]
     end
 
     CF_Workers --> External
@@ -71,16 +70,17 @@ graph TD
    - **404 惩罚机制**：当同一 IP 触发过多 404 时，自动在 KV 中写入 `ban::{ip}` 进行 5 分钟全局封禁。
 
 2. **Referer Guard（防盗链）**（[`src/middleware/referer.ts`](../../src/middleware/referer.ts)）
-   - 校验请求的 `Referer` / `Origin` 是否匹配 `ALLOWED_REFERERS` 白名单。
-   - 智能结合 `Sec-Fetch-Dest: image` 放行浏览器直接打开的正常请求，阻断自动化爬虫盗链。
-   - 携带有效 HMAC 签名的请求或临时分享链接自动放行。
+   - 校验请求的 `Referer` / `Origin` 是否匹配 `ALLOWED_REFERERS` 白名单；当 `ALLOWED_REFERERS` 为空时禁用防盗链校验并直接放行。
+   - 结合 `Sec-Fetch-Dest: image` 放行浏览器直接加载的正常图片请求，阻断无 Referer 的自动化爬虫。
+   - `/healthz`、`/`、`/admin/*`、严格签名路径及同时携带 `sig` 与 `exp` 的请求自动跳过。
 
-3. **Signature Guard（签名校验与紧急熔断）**（[`src/middleware/signature.ts`](../../src/middleware/signature.ts)）
-   - **紧急熔断**：当 `EMERGENCY_LOCKDOWN=true` 开启时，拒绝所有未携带合法签名的写请求与敏感请求。
-   - **分级路径防御**：针对 `/private/`、`/draft/`、`/raw/` 等敏感前缀强制校验 `sig=HMAC-SHA256(path|exp)`。
+3. **Signature Guard（图片读取签名校验与紧急熔断）**（[`src/middleware/signature.ts`](../../src/middleware/signature.ts)）
+   - **作用范围**：仅管控图片读取路由，显式跳过 `/healthz`、`/` 与 `/admin/*`（管理端接口与写操作由 `adminAuthGuard` 保护）。
+   - **紧急熔断与全局签名**：`EMERGENCY_LOCKDOWN=true` 强制所有图片读取请求（含可信 Referer 来源）携带有效 HMAC 签名，否则返回 HTTP 403；`ENABLE_SIGNATURE=true` 强制非可信来源的图片读取携带有效签名（HTTP 403）。
+   - **分级路径防御**：针对 `/private/`、`/draft/`、`/raw/` 等敏感前缀始终强制校验 `sig=HMAC-SHA256(path|exp)`。
 
 4. **Admin Auth（管理面板鉴权）**（[`src/middleware/adminAuth.ts`](../../src/middleware/adminAuth.ts)）
-   - 针对 `/admin` 路径支持 Bearer API Token（由 D1 `auth_tokens` 校验）、Cloudflare Access (`Cf-Access-Authenticated-User-Email`) 及 Session Cookie。
+   - 针对 `/admin` 路径（静态资源 `/admin/assets/:filename` 除外）支持 Bearer API Token（由 D1 `auth_tokens` 校验）、Cloudflare Access JWT（通过 `Cf-Access-Jwt-Assertion` 请求头或 `CF_Authorization` Cookie，结合 `CF_ACCESS_TEAM_DOMAIN`、`CF_ACCESS_AUD` 与 `ADMIN_EMAILS` 严格验证）及 HMAC 签名 `admin_session` Cookie。
 
 ---
 
@@ -261,7 +261,11 @@ KV **不再存储任何业务元数据**，仅在以下场景作为瞬态计数�
 | `GITHUB_REPO` | Vars | 是 | 默认 GitHub 仓库名 |
 | `GITHUB_TOKEN` | Secret | 是 | 默认 GitHub Personal Access Token |
 | `ADMIN_EMAILS` | Vars | 否 | 管理员邮箱白名单 (Cloudflare Access) |
-| `EMERGENCY_LOCKDOWN` | Vars | 否 | 紧急熔断开关 (`true`/`false`) |
+| `CF_ACCESS_TEAM_DOMAIN` | Vars / Secret | 否 | Cloudflare Access Team Domain（与 `CF_ACCESS_AUD` 成对配置） |
+| `CF_ACCESS_AUD` | Vars / Secret | 否 | Cloudflare Access Application Audience (AUD) Tag |
+| `ALLOWED_REFERERS` | Vars | 否 | 防盗链允许域名白名单（留空时禁用 Referer 校验） |
+| `ENABLE_SIGNATURE` | Vars | 否 | 全局图片读取签名开关（`true`/`false`，跳过 `/admin/*`、`/healthz`、`/`，未签名返回 403） |
+| `EMERGENCY_LOCKDOWN` | Vars | 否 | 紧急熔断开关（`true`/`false`，强制所有图片读取签名并返回 403，跳过 `/admin/*`、`/healthz`、`/`） |
 | `RATE_LIMIT_PER_MIN` | Vars | 否 | 公共接口每分钟限流（默认 600） |
 | `CACHE_TTL_SECONDS` | Vars | 否 | 缓存 TTL（默认 604800，即 7 天） |
 | `TELEGRAM_BOT_TOKEN` | Secret | 否 | Telegram 告警机器人 Token |

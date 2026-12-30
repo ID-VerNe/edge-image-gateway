@@ -21,14 +21,14 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
                             │
                ┌────────────▼────────────────┐
                │  L3: 签名认证与紧急熔断      │
-               │  - HMAC-SHA256 防重放验证   │
-               │  - 熔断开关 → 拦截写操作     │
+               │  - HMAC-SHA256 图片读取签名 │
+               │  - 熔断开关 → 拦截未签名读取 │
                └────────────┬────────────────┘
                             │
                ┌────────────▼────────────┐
-               │  L4: 管理端多因素认证    │
-               │  - Cloudflare Access    │
-               │  - 或 TOTP 双因素认证   │
+               │  L4: 管理端认证体系      │
+               │  - Cloudflare Access JWT│
+               │  - D1 Bearer Token      │
                └────────────┬────────────┘
                             │
                ┌────────────▼────────────┐
@@ -68,45 +68,45 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 在 [src/middleware/referer.ts](../../src/middleware/referer.ts) 中实现：
 
-- **白名单机制**：通过 `ALLOWED_REFERERS` 配置允许引用的来源域名（支持通配符如 `https://*.example.com`）。
-- **直接访问控制**：配置为空字符串时，仅允许无 Referer 的直接请求（如 App 或命令行）；默认允许空 Referer。
-- **安全跳过机制**：带有合法未过期 `__share_sig` 分享签名的请求，自动豁免 Referer 检查，便于在受限外部平台分享受控图片。
+- **白名单机制**：通过 `ALLOWED_REFERERS` 配置允许引用的来源域名（多个域名以逗号分隔，支持通配符如 `*.example.com`）。
+- **留空即禁用**：当 `ALLOWED_REFERERS` 为空字符串时，**禁用 Referer 校验**，所有请求直接放行。配置非空白名单后，无 `Referer`/`Origin` 的请求仅在 `Sec-Fetch-Dest: image` 时放行，以拦截无 Referer 的自动化爬虫。
+- **安全跳过机制**：`/healthz`、`/`、`/admin/*`、严格签名路径（`/private/`、`/draft/`、`/raw/`）以及同时携带 `sig` 与 `exp` 参数的签名请求自动跳过 Referer 校验。
 
 ---
 
 ## 3. 请求签名认证与紧急熔断
 
-在 [src/middleware/signature.ts](../../src/middleware/signature.ts) 中实现：
+在 [src/middleware/signature.ts](../../src/middleware/signature.ts) 中实现。`signatureGuard` **仅作用于图片读取路由**，会显式跳过 `/healthz`、`/` 与 `/admin/*`（管理端接口与写操作由 `adminAuthGuard` 独立保护）。
 
 ### 紧急熔断机制 (Emergency Lockdown)
 
-- **一键止血**：当检测到攻击、Token 泄露或异常写流量时，通过管理面板或将 `EMERGENCY_LOCKDOWN` 设为 `true` 开启熔断。
-- **拦截范围**：立即拒绝所有 `POST`、`PUT`、`DELETE`、`PATCH` 写操作与后台迁移任务（返回 `503 Service Unavailable`），读请求不受影响。
+- **一键止血**：当检测到公开图片盗刷或异常抓取时，将 `EMERGENCY_LOCKDOWN` 设为 `"true"` 并部署开启熔断。
+- **拦截范围**：强制**所有图片读取请求**（包括原本可绕过签名的 `ALLOWED_REFERERS` 可信浏览器来源）都必须携带有效的 `sig` 与 `exp` 参数，未携带或签名无效时返回 `403 Forbidden`。`/admin/*` 管理端写操作不受 `EMERGENCY_LOCKDOWN` 拦截。
 
 ### HMAC-SHA256 签名机制
 
-所有敏感写操作（上传、删除）与分享链接支持基于密钥 `SIGN_SECRET` 的 HMAC-SHA256 签名校验：
+基于密钥 `SIGN_SECRET` 对图片读取路径计算 HMAC-SHA256 签名（消息格式 `${path}|${exp}`，通过查询参数 `?sig=...&exp=...` 传入）：
 
-- **时间戳防重放**：强制检查 `X-Timestamp` 或 `expires` 参数，只允许 5 分钟时间窗口内的请求。
-- **恒定时间比较**：签名比对使用恒定时间比对算法（Constant-time comparison），防止时序攻击（Timing Attack）。
+- **全局开关（`ENABLE_SIGNATURE`）**：设为 `"true"` 时，非可信来源的图片读取请求必须携带有效 `sig` 与 `exp`，否则返回 `403 Forbidden`（仍跳过 `/admin/*`、`/healthz` 与 `/`）。对于非敏感路径，来自 `ALLOWED_REFERERS` 白名单且 `Sec-Fetch-Dest: image`（或无该头）的未签名请求可绕过。
+- **分级敏感路径**：`/private/`、`/draft/`、`/raw/` 前缀路径始终强制要求有效签名，即使来自可信 Referer 也不得绕过。
+- **过期校验与恒定时间比较**：校验 `exp` Unix 时间戳未过期，并使用恒定时间比对算法（`timingSafeEqual`）防止时序攻击（Timing Attack）；只要请求携带了 `sig` 参数，无论 `ENABLE_SIGNATURE` 是否开启都会严格校验 `exp` 与签名有效性。
 
 ---
 
 ## 4. 管理员认证体系
 
-在 [src/middleware/adminAuth.ts](../../src/middleware/adminAuth.ts) 中支持两套认证方案：
+在 [src/middleware/adminAuth.ts](../../src/middleware/adminAuth.ts) 中对 `/admin`（除静态资源 `/admin/assets/:filename` 外）实施认证，支持两套互补方案：
 
-### 方案 A：Cloudflare Access (Zero Trust)（推荐）
+### 方案 A：Cloudflare Access (Zero Trust) JWT + HMAC Session Cookie（浏览器登录推荐）
 
-- 生产环境建议通过 Cloudflare Zero Trust 保护 `/admin` 路径。
-- Worker 校验 Cloudflare 注入的 `Cf-Access-Authenticated-User-Email` 头，并严格匹配 `ADMIN_EMAILS` 白名单。
-- 校验 JWT 签名与有效性，确保请求未经伪造。
+- 生产环境通过 Cloudflare Zero Trust 保护 `/admin` 路径，并在 Worker 中配置 `ADMIN_EMAILS`、成对的 `CF_ACCESS_TEAM_DOMAIN` 与 `CF_ACCESS_AUD` 以及 `SIGN_SECRET`（至少 16 字符）。
+- Worker 从 `Cf-Access-Jwt-Assertion` 请求头或 `CF_Authorization` Cookie 中读取 Cloudflare Access JWT，使用 `CF_ACCESS_TEAM_DOMAIN` 的 JWKS 公钥校验签名、`iss`、`aud`（匹配 `CF_ACCESS_AUD`）与有效期，再校验邮箱是否在 `ADMIN_EMAILS` 白名单中。
+- 校验通过后自动签发 `HttpOnly`、`Secure`、`SameSite=Strict` 的 HMAC 签名 `admin_session` Cookie（路径限定为 `/admin`，有效期 24 小时），用于后续浏览器会话复用。
 
-### 方案 B：内置 TOTP 双因素认证
+### 方案 B：D1 Bearer API Token（程序化与第三方工具接入）
 
-- 针对未部署 Zero Trust 的场景，基于 RFC 6238 标准提供 6 位动态验证码校验。
-- 密钥由 `ADMIN_TOTP_SECRET` Secret 保管，支持 Google Authenticator、1Password 等工具扫码绑定。
-- 实施失败延迟策略防爆破。
+- 面向 PicGo、Typora、CI 脚本与 AI Agent，通过请求头 `Authorization: Bearer <token>` 认证。
+- 令牌存储在 D1 `auth_tokens` 表中，支持 `read` / `write` / `delete` 权限范围、`expiresAt` 过期时间与 `pathPrefix` 目录前缀隔离（带 `pathPrefix` 的令牌自动禁止访问 `/repos/`、`/audit`、`/stats/`、`/cache/` 等系统端点）。
 
 ---
 
@@ -171,11 +171,8 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 | 密钥名称 | 用途 | 泄漏影响 | 轮换周期建议 |
 |---|---|---|---|
 | `GITHUB_TOKEN` | GitHub API 读写凭证 | 存储仓库可能被读取或修改 | 90 天 |
-| `SIGN_SECRET` | HMAC 签名密钥 | 上传签名被伪造，分享链接可被未授权生成 | 180 天 |
+| `SIGN_SECRET` | HMAC 签名密钥 | 图片访问签名与 `admin_session` Cookie 可被伪造 | 180 天 |
 | `RESIZE_API_KEY` | 图片缩放服务通信密钥 | 缩放服务端被未授权调用 | 180 天 |
-| `GOOGLE_DRIVE_CLIENT_SECRET` | Google Drive OAuth 密钥 | Google Drive 文件被未授权访问 | 180 天 |
-| `GOOGLE_DRIVE_REFRESH_TOKEN` | Google Drive 长期刷新令牌 | Google Drive 授权被劫持 | 90 天 |
-| `ADMIN_TOTP_SECRET` | 管理面板 TOTP 种子密钥 | 管理端双因素认证被绕过 | 每年或管理员变更时 |
 | `CF_API_TOKEN` | Cloudflare API (Purge Cache) | 攻击者可频繁清空边缘缓存 | 180 天 |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot 凭证 | 告警信息可能被窃听或伪造 | 180 天 |
 
@@ -192,12 +189,12 @@ Edge Image Gateway 采用纵深防御（Defense in Depth）多层安全防护体
 
 ## 9. 架构决策记录 (ADR)
 
-### ADR-001: 采用 HMAC-SHA256 替代 JWT
-- **决策**：使用 HMAC-SHA256 对 URL 参数与写请求计算数字签名。
-- **理由**：算法简单、执行速度极快、占用边缘 CPU 极低，且签名参数可直接通过 query 携带，完美兼容图片临时分享。
+### ADR-001: 图片访问签名采用 HMAC-SHA256
+- **决策**：使用 HMAC-SHA256 对图片读取路径与过期时间戳（`${path}|${exp}`）计算数字签名，管理端浏览器会话则结合 Cloudflare Access JWT 与 HMAC 签名 Cookie。
+- **理由**：算法简单、执行速度极快、占用边缘 CPU 极低，且签名参数（`sig`/`exp`）可直接通过 query 携带，完美兼容图片临时分享与私有路径保护。
 
-### ADR-002: D1 作为唯一主数据源，KV 弃用元数据存储
-- **决策**：D1 数据库作为核心元数据（仓库、提供商、路径映射、审计日志）的单一真实源，`REPO_REGISTRY` KV 绑定弃用。
+### ADR-002: D1 作为唯一主数据源，KV 严格限定为辅助用途
+- **决策**：D1 数据库作为核心元数据（仓库、提供商、路径映射、Token、审计日志）的单一真实源，`REPO_REGISTRY` KV 绑定仅用于跨 Isolate IP 封禁与告警节流。
 - **理由**：D1 提供标准 SQL 与强一致性事务，彻底消除 KV 最终一致性带来的元数据不一致问题。
 
 ### ADR-003: 404 IP 自动封禁与双桶限流

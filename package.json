@@ -15,7 +15,8 @@
     "format": "biome format --write .",
     "check": "biome ci .",
     "check:eol": "node scripts/check-eol.mjs",
-    "check:docs": "node scripts/check-docs-links.mjs",
+    "check:docs": "node scripts/check-docs-links.mjs && node scripts/check-docs-contracts.mjs",
+    "check:docs-contracts": "node scripts/check-docs-contracts.mjs",
     "check:bundle": "wrangler deploy --env production --config wrangler.ci.toml --dry-run",
     "prepare": "node -e \"import('node:fs').then(async ({ existsSync }) => { if (!process.env.CI && existsSync('.git')) { const { execFileSync } = await import('node:child_process'); try { execFileSync('lefthook', ['install'], { stdio: 'inherit', shell: true }); } catch { console.warn('Skipping lefthook install (check git core.hooksPath or run pnpm exec lefthook install manually).'); } } })\""
   },
