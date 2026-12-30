@@ -12,6 +12,7 @@
  * directly.
  *
  * - mozjpeg (JPEG decode): emscripten module factory, uses `initEmscriptenModule`
+ * - libwebp (WebP decode): emscripten module factory, uses `initEmscriptenModule`
  * - squoosh_png (PNG decode): wasm-bindgen module, uses `initSync()` + exports
  *
  * Replaces jpeg-js (peak ~400MB at 24MP → OOM 503/1102) with mozjpeg WASM,
@@ -20,71 +21,39 @@
  *
  * WebP encode is handled separately in encode/webp.ts (same pattern).
  *
- * Licenses: mozjpeg BSD-3, rust-png MIT/Apache-2.0.
+ * Licenses: mozjpeg BSD-3, libwebp BSD-3, rust-png MIT/Apache-2.0.
  */
 import type { DecodedImage } from './types';
 import { ResizeValidationError } from './utils';
+import {
+  createLazyLoader,
+  initEmscriptenModule,
+  runWasmDecode,
+  type WasmImageData,
+} from './wasm-helpers';
 
-interface WasmImageData {
-  width: number;
-  height: number;
-  data: Uint8Array | Uint8ClampedArray;
-}
+export { createLazyLoader, initEmscriptenModule };
 
 // --- JPEG decoder (mozjpeg — emscripten module factory) ---
 
 import mozjpegDecFactory from '@jsquash/jpeg/codec/dec/mozjpeg_dec.js';
 import JPEG_DEC_WASM from '@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm';
 
-let jpegModulePromise: Promise<any> | null = null;
-
-function initEmscriptenModule(
-  moduleFactory: (opts: Record<string, unknown>) => unknown,
-  wasmModule: WebAssembly.Module,
-): Promise<unknown> {
-  const instantiateWasm = (
-    imports: WebAssembly.Imports,
-    callback: (instance: WebAssembly.Instance) => void,
-  ): WebAssembly.Exports => {
-    const instance = new WebAssembly.Instance(wasmModule, imports);
-    callback(instance);
-    return instance.exports;
-  };
-  return Promise.resolve(moduleFactory({ noInitialRun: true, instantiateWasm }));
+interface JpegDecModule {
+  decode: (bytes: Uint8Array, preserveOrientation: boolean) => WasmImageData | null | undefined;
 }
 
-async function ensureJpegDecInit(): Promise<void> {
-  if (!jpegModulePromise) {
-    jpegModulePromise = initEmscriptenModule(
-      mozjpegDecFactory as (opts: Record<string, unknown>) => unknown,
-      JPEG_DEC_WASM as unknown as WebAssembly.Module,
-    );
-  }
-  await jpegModulePromise;
-}
+const ensureJpegDecInit = createLazyLoader(() =>
+  initEmscriptenModule<JpegDecModule>(
+    mozjpegDecFactory as unknown as (opts: Record<string, unknown>) => Promise<JpegDecModule>,
+    JPEG_DEC_WASM as unknown as WebAssembly.Module,
+  ),
+);
 
 export async function decodeJpeg(bytes: Uint8Array): Promise<DecodedImage> {
-  await ensureJpegDecInit();
-  const mod = await jpegModulePromise;
+  const mod = await ensureJpegDecInit();
   if (!mod) throw new ResizeValidationError('jpeg decoder not initialised', 500);
-
-  let img: WasmImageData | null | undefined;
-  try {
-    img = mod.decode(bytes, false);
-  } catch (e: any) {
-    throw new ResizeValidationError(`jpeg decode failed: ${e?.message || String(e)}`, 422);
-  }
-
-  if (!img || !img.width || !img.height || !img.data) {
-    throw new ResizeValidationError('jpeg decode returned empty image', 422);
-  }
-
-  // Uint8ClampedArray → Uint8Array view over the same buffer (zero-copy).
-  return {
-    data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength),
-    width: img.width,
-    height: img.height,
-  };
+  return runWasmDecode('jpeg', () => mod.decode(bytes, false));
 }
 
 // --- WebP decoder (libwebp — emscripten module factory) ---
@@ -93,49 +62,26 @@ export async function decodeJpeg(bytes: Uint8Array): Promise<DecodedImage> {
 // of the wasm heap (verified: returned buffer !== HEAPU8.buffer), so peak
 // memory is heap + copy ≈ 2× the RGBA frame. That is why the caller caps WebP
 // input well below the JPEG/PNG 24MP ceiling (see MAX_WEBP_INPUT_PIXELS in
-// index.ts).
+// app.ts).
 
 import webpDecFactory from '@jsquash/webp/codec/dec/webp_dec.js';
 import WEBP_DEC_WASM from '@jsquash/webp/codec/dec/webp_dec.wasm';
 
-let webpModulePromise: Promise<any> | null = null;
-
-async function ensureWebpDecInit(): Promise<void> {
-  if (!webpModulePromise) {
-    webpModulePromise = initEmscriptenModule(
-      webpDecFactory as (opts: Record<string, unknown>) => unknown,
-      WEBP_DEC_WASM as unknown as WebAssembly.Module,
-    ).catch((e: any) => {
-      // Don't cache a rejected promise: one transient init failure would
-      // otherwise poison every later request in this isolate.
-      webpModulePromise = null;
-      throw e;
-    });
-  }
-  await webpModulePromise;
+interface WebpDecModule {
+  decode: (bytes: Uint8Array) => WasmImageData | null | undefined;
 }
 
+const ensureWebpDecInit = createLazyLoader(() =>
+  initEmscriptenModule<WebpDecModule>(
+    webpDecFactory as unknown as (opts: Record<string, unknown>) => Promise<WebpDecModule>,
+    WEBP_DEC_WASM as unknown as WebAssembly.Module,
+  ),
+);
+
 export async function decodeWebp(bytes: Uint8Array): Promise<DecodedImage> {
-  await ensureWebpDecInit();
-  const mod = await webpModulePromise;
+  const mod = await ensureWebpDecInit();
   if (!mod) throw new ResizeValidationError('webp decoder not initialised', 500);
-
-  let img: WasmImageData | null | undefined;
-  try {
-    img = mod.decode(bytes);
-  } catch (e: any) {
-    throw new ResizeValidationError(`webp decode failed: ${e?.message || String(e)}`, 422);
-  }
-
-  if (!img || !img.width || !img.height || !img.data) {
-    throw new ResizeValidationError('webp decode returned empty image', 422);
-  }
-
-  return {
-    data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength),
-    width: img.width,
-    height: img.height,
-  };
+  return runWasmDecode('webp', () => mod.decode(bytes));
 }
 
 // --- PNG decoder (squoosh_png — wasm-bindgen module) ---
@@ -150,7 +96,7 @@ import PNG_DEC_WASM from '@jsquash/png/codec/pkg/squoosh_png_bg.wasm';
 
 let pngInited = false;
 
-async function ensurePngDecInit(): Promise<void> {
+function ensurePngDecInit(): void {
   if (!pngInited) {
     pngInitSync(PNG_DEC_WASM as unknown as WebAssembly.Module);
     pngInited = true;
@@ -158,22 +104,6 @@ async function ensurePngDecInit(): Promise<void> {
 }
 
 export async function decodePng(bytes: Uint8Array): Promise<DecodedImage> {
-  await ensurePngDecInit();
-
-  let img: WasmImageData | null | undefined;
-  try {
-    img = pngDecode(bytes) as WasmImageData;
-  } catch (e: any) {
-    throw new ResizeValidationError(`png decode failed: ${e?.message || String(e)}`, 422);
-  }
-
-  if (!img || !img.width || !img.height || !img.data) {
-    throw new ResizeValidationError('png decode returned empty image', 422);
-  }
-
-  return {
-    data: new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength),
-    width: img.width,
-    height: img.height,
-  };
+  ensurePngDecInit();
+  return runWasmDecode('png', () => pngDecode(bytes) as WasmImageData);
 }

@@ -3,6 +3,8 @@
  *
  * Extracted from pica (nodeca/pica) `src/mm_resize/convolve.ts`.
  * Two-pass separable convolution (horizontal then vertical, transposed).
+ * Horizontal passes accept optional `srcStrideBytes` and `srcByteOffset`
+ * so cropped windows can be convolved directly without allocating a copy.
  * License: MIT.
  */
 
@@ -27,12 +29,14 @@ export function convolveHorRgb(
   srcH: number,
   destW: number,
   filters: Int16Array,
+  srcStrideBytes: number = srcW * 4,
+  srcByteOffset = 0,
 ): void {
   let r: number, g: number, b: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0,
-    destOffset = 0;
+  let srcOffset = srcByteOffset | 0;
+  let destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -57,7 +61,7 @@ export function convolveHorRgb(
       destOffset = (destOffset + srcH * 3) | 0;
     }
     destOffset = ((srcY + 1) * 3) | 0;
-    srcOffset = ((srcY + 1) * srcW * 4) | 0;
+    srcOffset = (srcOffset + srcStrideBytes) | 0;
   }
 }
 
@@ -122,12 +126,14 @@ export function convolveHor(
   srcH: number,
   destW: number,
   filters: Int16Array,
+  srcStrideBytes: number = srcW * 4,
+  srcByteOffset = 0,
 ): void {
   let r: number, g: number, b: number, a: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0,
-    destOffset = 0;
+  let srcOffset = srcByteOffset | 0;
+  let destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -154,7 +160,7 @@ export function convolveHor(
       destOffset = (destOffset + srcH * 4) | 0;
     }
     destOffset = ((srcY + 1) * 4) | 0;
-    srcOffset = ((srcY + 1) * srcW * 4) | 0;
+    srcOffset = (srcOffset + srcStrideBytes) | 0;
   }
 }
 
@@ -214,12 +220,14 @@ export function convolveHorWithPre(
   srcH: number,
   destW: number,
   filters: Int16Array,
+  srcStrideBytes: number = srcW * 4,
+  srcByteOffset = 0,
 ): void {
-  let r: number, g: number, b: number, a: number, alpha: number;
+  let r: number, g: number, b: number, a: number, alpha: number, fa: number;
   let filterPtr: number, filterShift: number, filterSize: number;
   let srcPtr: number, srcY: number, destX: number, filterVal: number;
-  let srcOffset = 0,
-    destOffset = 0;
+  let srcOffset = srcByteOffset | 0;
+  let destOffset = 0;
 
   for (srcY = 0; srcY < srcH; srcY++) {
     filterPtr = 0;
@@ -232,10 +240,13 @@ export function convolveHorWithPre(
       for (; filterSize > 0; filterSize--) {
         filterVal = filters[filterPtr++];
         alpha = src[srcPtr + 3];
-        a = (a + filterVal * alpha) | 0;
-        b = (b + filterVal * src[srcPtr + 2] * alpha) | 0;
-        g = (g + filterVal * src[srcPtr + 1] * alpha) | 0;
-        r = (r + filterVal * src[srcPtr] * alpha) | 0;
+        if (alpha !== 0) {
+          fa = (filterVal * alpha) | 0;
+          a = (a + fa) | 0;
+          b = (b + fa * src[srcPtr + 2]) | 0;
+          g = (g + fa * src[srcPtr + 1]) | 0;
+          r = (r + fa * src[srcPtr]) | 0;
+        }
         srcPtr = (srcPtr + 4) | 0;
       }
 
@@ -251,7 +262,7 @@ export function convolveHorWithPre(
       destOffset = (destOffset + srcH * 4) | 0;
     }
     destOffset = ((srcY + 1) * 4) | 0;
-    srcOffset = ((srcY + 1) * srcW * 4) | 0;
+    srcOffset = (srcOffset + srcStrideBytes) | 0;
   }
 }
 

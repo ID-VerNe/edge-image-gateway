@@ -1,16 +1,15 @@
 /**
- * Utilities: magic-byte detection + dimension/fit math.
+ * Utilities: magic-byte detection, header/EXIF parsing, orientation transforms,
+ * and dimension/fit math.
  *
  * Memory budget (workerd, 128MB): the hard cap is driven by decode-time
  * RGBA footprint = width × height × 4 bytes. 24MP → 96MB, which plus
- * the input buffer and resize intermediates sits ~120MB — already
- * uncomfortably close to the limit. Going higher (40MP+ = 160MB+)
- * will OOM at decode, so the cap is physics-bounded, not arbitrary.
+ * the input buffer and bounded strip-tiled resize intermediates stays under
+ * the 128MiB limit.
  */
 import type { InputFormat, FitMode, DecodedImage } from './types';
 
 // 24MP total — fits 4K×6K camera output. Peak RGBA = 96MB.
-// DO NOT raise total above ~26MP without tiling or a WASM decoder.
 export const MAX_INPUT_PIXELS = 24_000_000;
 // Allow long-edge up to 8000 (covers 4000×6000 and 6000×4000).
 export const MAX_DIM = 8000;
@@ -149,34 +148,277 @@ export function readJpegDimensions(bytes: Uint8Array): { width: number; height: 
 }
 
 /**
- * Read WebP canvas dimensions from the container header without decoding.
+ * Parse EXIF Orientation (1–8) from a JPEG APP1 segment payload.
+ * Supports both little-endian ("II") and big-endian ("MM") TIFF headers.
+ * Returns null if the APP1 payload is not valid EXIF or has no Orientation tag.
+ */
+function parseExifOrientationFromApp1(
+  bytes: Uint8Array,
+  payloadStart: number,
+  payloadLen: number,
+): number | null {
+  if (payloadLen < 14) return null;
+  if (
+    bytes[payloadStart] !== 0x45 ||
+    bytes[payloadStart + 1] !== 0x78 ||
+    bytes[payloadStart + 2] !== 0x69 ||
+    bytes[payloadStart + 3] !== 0x66 ||
+    bytes[payloadStart + 4] !== 0x00 ||
+    bytes[payloadStart + 5] !== 0x00
+  ) {
+    return null;
+  }
+
+  const tiffStart = payloadStart + 6;
+  const payloadEnd = payloadStart + payloadLen;
+
+  let littleEndian: boolean;
+  if (bytes[tiffStart] === 0x49 && bytes[tiffStart + 1] === 0x49) {
+    littleEndian = true;
+  } else if (bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d) {
+    littleEndian = false;
+  } else {
+    return null;
+  }
+
+  const readU16 = (pos: number): number =>
+    littleEndian ? bytes[pos] | (bytes[pos + 1] << 8) : (bytes[pos] << 8) | bytes[pos + 1];
+  const readU32 = (pos: number): number =>
+    littleEndian
+      ? (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24)) >>> 0
+      : ((bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]) >>>
+        0;
+
+  if (readU16(tiffStart + 2) !== 0x002a) return null;
+
+  const ifd0Offset = readU32(tiffStart + 4);
+  if (ifd0Offset < 8 || tiffStart + ifd0Offset + 2 > payloadEnd) return null;
+
+  const ifd0Pos = tiffStart + ifd0Offset;
+  const entryCount = readU16(ifd0Pos);
+
+  for (let e = 0; e < entryCount; e++) {
+    const entryPos = ifd0Pos + 2 + e * 12;
+    if (entryPos + 12 > payloadEnd) break;
+    if (readU16(entryPos) === 0x0112) {
+      const type = readU16(entryPos + 2);
+      const count = readU32(entryPos + 4);
+      if (type !== 3 || count !== 1) return null;
+      const value = readU16(entryPos + 8);
+      return value >= 1 && value <= 8 ? value : null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Read JPEG EXIF Orientation (1–8) from APP1 segments before SOS/EOI.
+ * Returns 1 (normal) if missing, malformed, or not a JPEG.
+ */
+export function readJpegOrientation(bytes: Uint8Array): number {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
+
+  let offset = 2;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) return 1;
+    while (offset < bytes.length && bytes[offset] === 0xff) {
+      offset++;
+    }
+    if (offset >= bytes.length) return 1;
+
+    const marker = bytes[offset++];
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (marker === 0x00 || marker === 0xd9 || marker === 0xda) return 1;
+
+    if (offset + 2 > bytes.length) return 1;
+    const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+    if (segLen < 2 || offset + segLen > bytes.length) return 1;
+
+    if (marker === 0xe1) {
+      const orientation = parseExifOrientationFromApp1(bytes, offset + 2, segLen - 2);
+      if (orientation !== null) return orientation;
+    }
+
+    offset += segLen;
+  }
+
+  return 1;
+}
+
+function flipHorizontalInPlace(px: Uint32Array, width: number, height: number): void {
+  const halfW = width >> 1;
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * width;
+    for (let x = 0; x < halfW; x++) {
+      const a = rowStart + x;
+      const b = rowStart + (width - 1 - x);
+      const tmp = px[a];
+      px[a] = px[b];
+      px[b] = tmp;
+    }
+  }
+}
+
+function flipVerticalInPlace(px: Uint32Array, width: number, height: number): void {
+  const halfH = height >> 1;
+  for (let y = 0; y < halfH; y++) {
+    const topStart = y * width;
+    const botStart = (height - 1 - y) * width;
+    for (let x = 0; x < width; x++) {
+      const tmp = px[topStart + x];
+      px[topStart + x] = px[botStart + x];
+      px[botStart + x] = tmp;
+    }
+  }
+}
+
+function rotate180InPlace(px: Uint32Array, count: number): void {
+  const half = count >> 1;
+  for (let i = 0; i < half; i++) {
+    const j = count - 1 - i;
+    const tmp = px[i];
+    px[i] = px[j];
+    px[j] = tmp;
+  }
+}
+
+/**
+ * In-place matrix transpose of an RGBA frame stored in a Uint32Array (`W x H` -> `H x W`).
+ * Uses 0 extra memory for square frames and a compact visited bitset (`ceil(W*H/8)` bytes,
+ * i.e. 3MB at 24MP) for rectangular frames so 24MP rotations stay well under 128MiB.
+ */
+function transposeInPlace(px: Uint32Array, width: number, height: number): void {
+  if (width === height) {
+    for (let y = 0; y < height; y++) {
+      for (let x = y + 1; x < width; x++) {
+        const a = y * width + x;
+        const b = x * width + y;
+        const tmp = px[a];
+        px[a] = px[b];
+        px[b] = tmp;
+      }
+    }
+    return;
+  }
+
+  const n = width * height;
+  if (n <= 2) return;
+
+  const visited = new Uint8Array((n + 7) >> 3);
+  for (let start = 1; start < n - 1; start++) {
+    if ((visited[start >> 3] & (1 << (start & 7))) !== 0) continue;
+
+    let cur = start;
+    let val = px[start];
+    visited[start >> 3] |= 1 << (start & 7);
+
+    let nxt = (cur % width) * height + ((cur / width) | 0);
+    while (nxt !== start) {
+      const tmp = px[nxt];
+      px[nxt] = val;
+      val = tmp;
+      visited[nxt >> 3] |= 1 << (nxt & 7);
+      cur = nxt;
+      nxt = (cur % width) * height + ((cur / width) | 0);
+    }
+    px[start] = val;
+  }
+}
+
+/**
+ * Apply EXIF Orientation (1–8) to a decoded RGBA image, returning upright pixels
+ * and upright dimensions (swapping width/height for orientations 5–8).
+ *
+ * Performs transforms in-place on `img.data` for orientations 2–8 to avoid
+ * allocating a second 96MB RGBA buffer at 24MP. Orientation 1 is a zero-copy no-op.
+ */
+export function applyExifOrientation(img: DecodedImage, orientation: number): DecodedImage {
+  if (orientation <= 1 || orientation > 8) {
+    return img;
+  }
+
+  const { width, height } = img;
+  const pixelCount = width * height;
+  if (pixelCount === 0) return img;
+
+  // Ensure 4-byte aligned Uint32Array view; copy only if caller passed an unaligned view.
+  const alignedData = img.data.byteOffset % 4 === 0 ? img.data : new Uint8Array(img.data);
+  const px = new Uint32Array(alignedData.buffer, alignedData.byteOffset, pixelCount);
+
+  switch (orientation) {
+    case 2:
+      flipHorizontalInPlace(px, width, height);
+      return { data: alignedData, width, height };
+    case 3:
+      rotate180InPlace(px, pixelCount);
+      return { data: alignedData, width, height };
+    case 4:
+      flipVerticalInPlace(px, width, height);
+      return { data: alignedData, width, height };
+    case 5:
+      // Transpose: (x, y) -> (y, x)
+      transposeInPlace(px, width, height);
+      return { data: alignedData, width: height, height: width };
+    case 6:
+      // Rotate 90° CW: (x, y) -> (H - 1 - y, x) = transpose then flipH
+      transposeInPlace(px, width, height);
+      flipHorizontalInPlace(px, height, width);
+      return { data: alignedData, width: height, height: width };
+    case 7:
+      // Transverse: (x, y) -> (H - 1 - y, W - 1 - x) = transpose then rotate180
+      transposeInPlace(px, width, height);
+      rotate180InPlace(px, pixelCount);
+      return { data: alignedData, width: height, height: width };
+    case 8:
+      // Rotate 270° CW (90° CCW): (x, y) -> (y, W - 1 - x) = transpose then flipV
+      transposeInPlace(px, width, height);
+      flipVerticalInPlace(px, height, width);
+      return { data: alignedData, width: height, height: width };
+    default:
+      return img;
+  }
+}
+
+export interface WebpHeaderInfo {
+  width: number;
+  height: number;
+  animated: boolean;
+}
+
+/**
+ * Read WebP canvas dimensions and animation flag from the container header without decoding.
  *
  * Needed because the libwebp decoder allocates the full RGBA frame before we
  * can call assertInputWithinBounds — a 54MP WebP (6000×9000) costs 206MB and
  * OOMs the 128MB isolate *during* decode. Parsing the header first lets us
- * reject oversized input with 413 before any allocation.
+ * reject oversized input with 413 before any allocation and safely passthrough
+ * static no-op WebP requests without bypassing animated WebP first-frame decode.
  *
- * Handles VP8X (extended/animated canvas), VP8 (lossy), VP8L (lossless).
+ * Handles VP8X (extended/animated canvas; bit 1 `0x02` at byte 20 indicates animation),
+ * VP8 (lossy), and VP8L (lossless).
  * Returns null if the header is malformed or the chunk type is unknown.
  */
-export function readWebpDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+export function readWebpHeader(bytes: Uint8Array): WebpHeaderInfo | null {
   if (bytes.length < 30) return null;
   const fourcc = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
 
   if (fourcc === 'VP8X') {
+    // byte 20 bit 1 (0x02) = Animation flag
+    const animated = (bytes[20] & 0x02) !== 0;
     // bytes 24..26 = canvasWidth-1 (24-bit LE), 27..29 = canvasHeight-1
     const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
     const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-    return { width: w, height: h };
+    return { width: w, height: h, animated };
   }
 
   if (fourcc === 'VP8 ') {
     // frame tag (3B) at 20..22, start code 9D 01 2A at 23..25
     if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
-    return {
-      width: (bytes[26] | (bytes[27] << 8)) & 0x3fff,
-      height: (bytes[28] | (bytes[29] << 8)) & 0x3fff,
-    };
+    const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+    const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+    if (width === 0 || height === 0) return null;
+    return { width, height, animated: false };
   }
 
   if (fourcc === 'VP8L') {
@@ -185,10 +427,20 @@ export function readWebpDimensions(bytes: Uint8Array): { width: number; height: 
     return {
       width: (bits & 0x3fff) + 1,
       height: ((bits >>> 14) & 0x3fff) + 1,
+      animated: false,
     };
   }
 
   return null;
+}
+
+/**
+ * Read WebP canvas dimensions from the container header without decoding.
+ * Preserves `{ width, height }` return shape for callers that do not need `animated`.
+ */
+export function readWebpDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  const header = readWebpHeader(bytes);
+  return header ? { width: header.width, height: header.height } : null;
 }
 
 export class ResizeValidationError extends Error {
@@ -218,6 +470,47 @@ export interface ComputeTargetOptions {
   enlarge?: boolean;
   /** Allow omitting both width and height (e.g. quality-only or lossless re-encode). Default false. */
   allowQualityOnly?: boolean;
+}
+
+/**
+ * Validate source-independent transform parameters before decoding so invalid
+ * requests fail with HTTP 422 even when header dimensions are unavailable.
+ */
+export function validateTargetParams(
+  targetW: number | undefined,
+  targetH: number | undefined,
+  fit: FitMode,
+  options?: ComputeTargetOptions,
+): void {
+  const enlarge = options?.enlarge === true;
+  const allowQualityOnly = options?.allowQualityOnly === true;
+  const hasW = targetW !== undefined;
+  const hasH = targetH !== undefined;
+
+  if (!hasW && !hasH) {
+    if (!allowQualityOnly) {
+      throw new ResizeValidationError('width or height required', 422);
+    }
+    return;
+  }
+
+  if (
+    (hasW && (!Number.isFinite(targetW) || targetW <= 0)) ||
+    (hasH && (!Number.isFinite(targetH) || targetH <= 0))
+  ) {
+    throw new ResizeValidationError('target dimensions must be >= 1', 422);
+  }
+
+  if (fit !== 'cover' && fit !== 'contain' && fit !== 'inside' && fit !== 'fill') {
+    throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
+  }
+
+  if (
+    enlarge &&
+    ((hasW && Math.round(targetW!) > MAX_DIM) || (hasH && Math.round(targetH!) > MAX_DIM))
+  ) {
+    throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
+  }
 }
 
 /**
@@ -350,8 +643,11 @@ export function computeTarget(
 }
 
 /**
- * Extract a rectangular RGBA region from a decoded frame before resizing.
- * Returns the original buffer zero-copy when the crop equals the full frame.
+ * Extract a rectangular RGBA region from a decoded frame.
+ * Returns the original buffer zero-copy when the crop equals the full frame,
+ * returns a zero-copy `subarray` view for contiguous vertical-only crops
+ * (`crop.x === 0 && crop.w === srcW`), and allocates a packed copy only for
+ * horizontal crops.
  */
 export function cropRgba(
   src: Uint8Array,
@@ -362,8 +658,13 @@ export function cropRgba(
   if (crop.x === 0 && crop.y === 0 && crop.w === srcW && crop.h === srcH) {
     return { data: src, width: srcW, height: srcH };
   }
-  const out = new Uint8Array(crop.w * crop.h * 4);
   const srcStride = srcW * 4;
+  if (crop.x === 0 && crop.w === srcW) {
+    const start = crop.y * srcStride;
+    const end = (crop.y + crop.h) * srcStride;
+    return { data: src.subarray(start, end), width: crop.w, height: crop.h };
+  }
+  const out = new Uint8Array(crop.w * crop.h * 4);
   const rowBytes = crop.w * 4;
   const xOffset = crop.x * 4;
   for (let y = 0; y < crop.h; y++) {

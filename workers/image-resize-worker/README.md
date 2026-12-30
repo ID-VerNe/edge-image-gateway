@@ -10,21 +10,22 @@ on the paid Cloudflare Image Resizing feature.
 ## Pipeline
 
 ```
-decode (WASM) → resize (pica Lanczos3 + unsharp, pure JS) → encode (WASM)
+decode (WASM) → EXIF auto-orient → resize (strip-tiled WASM SIMD128 + pure-JS fallback) → encode (WASM)
 ```
 
 | stage | library | license |
 |-------|---------|---------|
 | JPEG decode | `@jsquash/jpeg` (mozjpeg WASM) | Apache-2.0 / BSD-3 |
 | PNG decode | `@jsquash/png` (rust-png WASM) | Apache-2.0 / MIT |
-| Resize | extracted from `pica` `src/mm_resize/` + `mm_unsharp_mask/` | MIT |
-| WebP encode | `@jsquash/webp` (libwebp WASM) | Apache-2.0 / BSD-3 |
+| WebP decode / encode | `@jsquash/webp` (libwebp WASM) | Apache-2.0 / BSD-3 |
+| Resize | strip-tiled `convolve_simd.wasm` + pure-JS `pica` fallback | MIT |
 | Gaussian blur (unsharp dep) | `glur` | MIT |
 
 ## Develop
 
 ```bash
 pnpm install
+pnpm build:wasm         # rebuild src/resize/convolve_simd.wasm (deterministic, Node-only)
 pnpm typecheck          # tsc --noEmit
 pnpm check:bundle       # wrangler deploy --config wrangler.ci.toml --dry-run
 pnpm test:php           # php test/resize_php_test.php (requires PHP 8.3+ with gd)

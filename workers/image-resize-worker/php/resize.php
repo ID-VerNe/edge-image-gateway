@@ -79,6 +79,131 @@ function parseBoolParam($v): bool {
     return false;
 }
 
+/**
+ * Parse JPEG EXIF Orientation tag (0x0112, values 1–8) from APP1 segments in pure PHP
+ * without requiring the PHP `exif` extension. Supports both little-endian ("II") and
+ * big-endian ("MM") TIFF headers and returns 1 on missing/malformed EXIF.
+ */
+function readJpegOrientation(string $bytes): int {
+    $len = strlen($bytes);
+    if ($len < 4 || ord($bytes[0]) !== 0xFF || ord($bytes[1]) !== 0xD8) {
+        return 1;
+    }
+
+    $offset = 2;
+    while ($offset < $len) {
+        if (ord($bytes[$offset]) !== 0xFF) return 1;
+        while ($offset < $len && ord($bytes[$offset]) === 0xFF) {
+            $offset++;
+        }
+        if ($offset >= $len) return 1;
+
+        $marker = ord($bytes[$offset++]);
+        if ($marker === 0x01 || ($marker >= 0xD0 && $marker <= 0xD8)) {
+            continue;
+        }
+        if ($marker === 0x00 || $marker === 0xD9 || $marker === 0xDA) {
+            return 1;
+        }
+
+        if ($offset + 2 > $len) return 1;
+        $segLen = (ord($bytes[$offset]) << 8) | ord($bytes[$offset + 1]);
+        if ($segLen < 2 || $offset + $segLen > $len) return 1;
+
+        if ($marker === 0xE1 && $segLen >= 16) {
+            $payloadStart = $offset + 2;
+            $payloadEnd = $offset + $segLen;
+            if (substr($bytes, $payloadStart, 6) === "Exif\x00\x00") {
+                $tiffStart = $payloadStart + 6;
+                $endian = substr($bytes, $tiffStart, 2);
+                if ($endian === 'II' || $endian === 'MM') {
+                    $le = ($endian === 'II');
+                    $u16Fmt = $le ? 'v' : 'n';
+                    $u32Fmt = $le ? 'V' : 'N';
+                    $magic = unpack($u16Fmt, substr($bytes, $tiffStart + 2, 2))[1];
+                    if ($magic === 0x002A) {
+                        $ifd0Offset = unpack($u32Fmt, substr($bytes, $tiffStart + 4, 4))[1];
+                        if ($ifd0Offset >= 8 && $tiffStart + $ifd0Offset + 2 <= $payloadEnd) {
+                            $ifd0Pos = $tiffStart + $ifd0Offset;
+                            $entryCount = unpack($u16Fmt, substr($bytes, $ifd0Pos, 2))[1];
+                            for ($e = 0; $e < $entryCount; $e++) {
+                                $entryPos = $ifd0Pos + 2 + ($e * 12);
+                                if ($entryPos + 12 > $payloadEnd) break;
+                                $tag = unpack($u16Fmt, substr($bytes, $entryPos, 2))[1];
+                                if ($tag === 0x0112) {
+                                    $type = unpack($u16Fmt, substr($bytes, $entryPos + 2, 2))[1];
+                                    $count = unpack($u32Fmt, substr($bytes, $entryPos + 4, 4))[1];
+                                    if ($type === 3 && $count === 1) {
+                                        $val = unpack($u16Fmt, substr($bytes, $entryPos + 8, 2))[1];
+                                        if ($val >= 1 && $val <= 8) {
+                                            return $val;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $offset += $segLen;
+    }
+
+    return 1;
+}
+
+/**
+ * Apply EXIF Orientation (1–8) to a GD image resource so pixels and dimensions
+ * are upright before target calculation, cropping, and WebP encoding.
+ */
+function applyExifOrientation(GdImage $src, int $orientation): GdImage {
+    switch ($orientation) {
+        case 2:
+            imageflip($src, IMG_FLIP_HORIZONTAL);
+            return $src;
+        case 3:
+            imageflip($src, IMG_FLIP_BOTH);
+            return $src;
+        case 4:
+            imageflip($src, IMG_FLIP_VERTICAL);
+            return $src;
+        case 5:
+            imageflip($src, IMG_FLIP_HORIZONTAL);
+            $rotated = imagerotate($src, 90, 0);
+            if ($rotated !== false) {
+                imagedestroy($src);
+                return $rotated;
+            }
+            return $src;
+        case 6:
+            $rotated = imagerotate($src, 270, 0);
+            if ($rotated !== false) {
+                imagedestroy($src);
+                return $rotated;
+            }
+            return $src;
+        case 7:
+            imageflip($src, IMG_FLIP_HORIZONTAL);
+            $rotated = imagerotate($src, 270, 0);
+            if ($rotated !== false) {
+                imagedestroy($src);
+                return $rotated;
+            }
+            return $src;
+        case 8:
+            $rotated = imagerotate($src, 90, 0);
+            if ($rotated !== false) {
+                imagedestroy($src);
+                return $rotated;
+            }
+            return $src;
+        default:
+            return $src;
+    }
+}
+
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
 if ($API_KEY === '') {
@@ -175,8 +300,12 @@ $srcH = 0;
 $hasAlpha = false;
 
 if ($fmt === 'jpeg') {
+    $orientation = readJpegOrientation($imageBytes);
     $src = @imagecreatefromstring($imageBytes);
     if (!$src) jsonError('jpeg decode failed', 422);
+    if ($orientation > 1) {
+        $src = applyExifOrientation($src, $orientation);
+    }
 } elseif ($fmt === 'png') {
     $src = @imagecreatefromstring($imageBytes);
     if (!$src) jsonError('png decode failed', 422);

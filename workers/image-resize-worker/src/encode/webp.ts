@@ -5,19 +5,17 @@
  * to select SIMD vs non-SIMD encoder, which is incompatible with Cloudflare
  * Workers (no dynamic `import()`). This wrapper statically imports the
  * emscripten module factory and the WASM binary, then instantiates via
- * the `initEmscriptenModule` pattern (same as @jsquash/webp/utils.js).
+ * the shared `initEmscriptenModule` + `createLazyLoader` helpers in `wasm.ts`.
  *
  * SIMD is available in workerd. On instantiation failure (e.g. no SIMD
  * support), falls back to the non-SIMD encoder.
  *
  * After instantiation, module.encode(data, width, height, options)
  * returns a Uint8Array (or null on failure).
- *
- * Replaces @stacksjs/ts-webp (which used Bun.spawn for encodeAsync and
- * a minimal embed for sync encode).
  */
 import type { DecodedImage } from '../types';
 import { ResizeValidationError } from '../utils';
+import { createLazyLoader, initEmscriptenModule } from '../wasm';
 
 // Static imports — wrangler ESM .wasm rule exposes each as WebAssembly.Module.
 // Bare package specifiers resolve via node_modules at build time.
@@ -57,28 +55,33 @@ const DEFAULT_OPTIONS = {
   use_sharp_yuv: 0,
 };
 
-let modulePromise: Promise<any> | null = null;
-
-/**
- * Initialise an emscripten module factory with a pre-compiled WASM Module.
- * Mirrors @jsquash/webp/utils.js's initEmscriptenModule but inline so we
- * don't import the broken encode.js tree (which uses wasm-feature-detect).
- */
-function initEmscriptenModule(
-  moduleFactory: (opts: Record<string, unknown>) => Promise<unknown>,
-  wasmModule: WebAssembly.Module,
-): Promise<unknown> {
-  const instantiateWasm = (
-    imports: WebAssembly.Imports,
-    callback: (instance: WebAssembly.Instance) => void,
-  ): WebAssembly.Exports => {
-    const instance = new WebAssembly.Instance(wasmModule, imports);
-    callback(instance);
-    return instance.exports;
-  };
-  // The factory returns Module.ready (a Promise that resolves to the Module).
-  return moduleFactory({ noInitialRun: true, instantiateWasm });
+interface WebpEncModule {
+  encode: (
+    data: Uint8Array,
+    width: number,
+    height: number,
+    options: typeof DEFAULT_OPTIONS,
+  ) => Uint8Array | null;
 }
+
+const loadWebpEnc = createLazyLoader(async (): Promise<WebpEncModule> => {
+  try {
+    return await initEmscriptenModule<WebpEncModule>(
+      webpEncSimdFactory as unknown as (opts: Record<string, unknown>) => Promise<WebpEncModule>,
+      WEBP_ENC_SIMD_WASM as unknown as WebAssembly.Module,
+    );
+  } catch {
+    try {
+      return await initEmscriptenModule<WebpEncModule>(
+        webpEncFactory as unknown as (opts: Record<string, unknown>) => Promise<WebpEncModule>,
+        WEBP_ENC_WASM as unknown as WebAssembly.Module,
+      );
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(`webp encoder init failed: ${message}`);
+    }
+  }
+});
 
 /**
  * Idempotently initialise the WebP encoder WASM module. Safe to call on
@@ -86,26 +89,7 @@ function initEmscriptenModule(
  * the same promise. Tries SIMD first, falls back to non-SIMD.
  */
 export async function ensureWebpEncInit(): Promise<void> {
-  if (!modulePromise) {
-    modulePromise = (async () => {
-      try {
-        return await initEmscriptenModule(
-          webpEncSimdFactory as unknown as (opts: Record<string, unknown>) => Promise<unknown>,
-          WEBP_ENC_SIMD_WASM as unknown as WebAssembly.Module,
-        );
-      } catch {
-        try {
-          return await initEmscriptenModule(
-            webpEncFactory as unknown as (opts: Record<string, unknown>) => Promise<unknown>,
-            WEBP_ENC_WASM as unknown as WebAssembly.Module,
-          );
-        } catch (e: any) {
-          throw new Error(`webp encoder init failed: ${e?.message || String(e)}`);
-        }
-      }
-    })();
-  }
-  await modulePromise;
+  await loadWebpEnc();
 }
 
 export interface WebpEncodeOpts {
@@ -121,9 +105,7 @@ export async function encodeWebpImage(
   img: DecodedImage,
   opts: WebpEncodeOpts = {},
 ): Promise<Uint8Array> {
-  await ensureWebpEncInit();
-
-  const mod = await modulePromise;
+  const mod = await loadWebpEnc();
   if (!mod) throw new Error('webp encoder not initialised');
 
   const options = { ...DEFAULT_OPTIONS };
@@ -139,5 +121,5 @@ export async function encodeWebpImage(
   }
 
   // result is already Uint8Array from emscripten
-  return result as Uint8Array;
+  return result;
 }

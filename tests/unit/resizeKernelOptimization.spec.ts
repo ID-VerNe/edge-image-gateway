@@ -9,6 +9,7 @@ import {
 } from '../../workers/image-resize-worker/src/resize/convolve';
 import type { FilterName } from '../../workers/image-resize-worker/src/resize/filter_info';
 import { createResizeApp } from '../../workers/image-resize-worker/src/app';
+import { cropRgba } from '../../workers/image-resize-worker/src/utils';
 
 function makeRgbaFrame(width: number, height: number, withAlpha: boolean): Uint8Array {
   const buf = new Uint8Array(width * height * 4);
@@ -261,6 +262,46 @@ describe('image-resize-worker 3-channel opaque kernel and filter buffer reuse', 
     expect(sharpened.length).toBe(plain.length);
     for (let i = 3; i < sharpened.length; i += 4) {
       expect(sharpened[i]).toBe(0xff);
+    }
+  });
+
+  it('produces byte-exact parity between stride-aware resizeCore and packed cropRgba + resizeCore across all 5 filters', () => {
+    const fullW = 80;
+    const fullH = 60;
+    const crops = [
+      { x: 10, y: 0, w: 60, h: 60 }, // horizontal crop
+      { x: 0, y: 12, w: 80, h: 36 }, // vertical crop
+      { x: 13, y: 7, w: 47, h: 39 }, // 2D crop
+    ];
+
+    for (const withAlpha of [false, true]) {
+      const fullSrc = makeRgbaFrame(fullW, fullH, withAlpha);
+      for (const crop of crops) {
+        const packed = cropRgba(fullSrc, fullW, fullH, crop);
+        for (const filter of filters) {
+          const expected = resizeCore({
+            src: packed.data,
+            width: packed.width,
+            height: packed.height,
+            toWidth: 25,
+            toHeight: 19,
+            filter,
+            opaque: !withAlpha,
+          });
+          const actual = resizeCore({
+            src: fullSrc,
+            width: crop.w,
+            height: crop.h,
+            toWidth: 25,
+            toHeight: 19,
+            filter,
+            opaque: !withAlpha,
+            srcStrideBytes: fullW * 4,
+            srcByteOffset: (crop.y * fullW + crop.x) * 4,
+          });
+          expect(actual).toEqual(expected);
+        }
+      }
     }
   });
 });

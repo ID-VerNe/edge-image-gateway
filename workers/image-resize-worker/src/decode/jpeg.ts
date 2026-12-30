@@ -12,13 +12,7 @@
  */
 import { decodeJpeg } from '../wasm';
 import type { DecodedImage } from '../types';
-import { ResizeValidationError } from '../utils';
 
-export async function decodeJpegImage(bytes: Uint8Array): Promise<DecodedImage> {
-  try {
-    return await decodeJpeg(bytes);
-  } catch (e: any) {
-    if (e instanceof ResizeValidationError) throw e;
-    throw new ResizeValidationError(`jpeg decode failed: ${e?.message || String(e)}`, 422);
-  }
+export function decodeJpegImage(bytes: Uint8Array): Promise<DecodedImage> {
+  return decodeJpeg(bytes);
 }

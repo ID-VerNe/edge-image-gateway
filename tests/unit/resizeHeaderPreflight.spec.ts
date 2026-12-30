@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   readPngDimensions,
   readJpegDimensions,
+  readWebpHeader,
   timingSafeEqual,
   ResizeValidationError,
 } from '../../workers/image-resize-worker/src/utils';
@@ -373,5 +374,214 @@ describe('image-resize-worker header preflight', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/webp');
     expect(mockDecodeJpeg).toHaveBeenCalledTimes(1);
+  });
+
+  function makeVp8xWebp(width: number, height: number, flags = 0): Uint8Array {
+    const buf = new Uint8Array(30);
+    buf.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    buf.set([0x16, 0x00, 0x00, 0x00], 4);
+    buf.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    buf.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
+    buf.set([0x0a, 0x00, 0x00, 0x00], 16); // chunk size = 10
+    buf[20] = flags;
+    const wMinus1 = width - 1;
+    const hMinus1 = height - 1;
+    buf[24] = wMinus1 & 0xff;
+    buf[25] = (wMinus1 >> 8) & 0xff;
+    buf[26] = (wMinus1 >> 16) & 0xff;
+    buf[27] = hMinus1 & 0xff;
+    buf[28] = (hMinus1 >> 8) & 0xff;
+    buf[29] = (hMinus1 >> 16) & 0xff;
+    return buf;
+  }
+
+  function makeVp8Webp(width: number, height: number): Uint8Array {
+    const buf = new Uint8Array(30);
+    buf.set([0x52, 0x49, 0x46, 0x46], 0);
+    buf.set([0x16, 0x00, 0x00, 0x00], 4);
+    buf.set([0x57, 0x45, 0x42, 0x50], 8);
+    buf.set([0x56, 0x50, 0x38, 0x20], 12); // "VP8 "
+    buf.set([0x0a, 0x00, 0x00, 0x00], 16);
+    buf.set([0x9d, 0x01, 0x2a], 23);
+    buf[26] = width & 0xff;
+    buf[27] = (width >> 8) & 0x3f;
+    buf[28] = height & 0xff;
+    buf[29] = (height >> 8) & 0x3f;
+    return buf;
+  }
+
+  function makeVp8lWebp(width: number, height: number): Uint8Array {
+    const buf = new Uint8Array(30);
+    buf.set([0x52, 0x49, 0x46, 0x46], 0);
+    buf.set([0x16, 0x00, 0x00, 0x00], 4);
+    buf.set([0x57, 0x45, 0x42, 0x50], 8);
+    buf.set([0x56, 0x50, 0x38, 0x4c], 12); // "VP8L"
+    buf.set([0x0a, 0x00, 0x00, 0x00], 16);
+    buf[20] = 0x2f;
+    const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+    buf[21] = bits & 0xff;
+    buf[22] = (bits >>> 8) & 0xff;
+    buf[23] = (bits >>> 16) & 0xff;
+    buf[24] = (bits >>> 24) & 0xff;
+    return buf;
+  }
+
+  it('readWebpHeader detects width, height, and animated flag across VP8, VP8L, static VP8X, and animated VP8X', () => {
+    expect(readWebpHeader(makeVp8Webp(800, 600))).toEqual({
+      width: 800,
+      height: 600,
+      animated: false,
+    });
+    expect(readWebpHeader(makeVp8lWebp(640, 480))).toEqual({
+      width: 640,
+      height: 480,
+      animated: false,
+    });
+    expect(readWebpHeader(makeVp8xWebp(800, 600, 0x10))).toEqual({
+      width: 800,
+      height: 600,
+      animated: false,
+    });
+    expect(readWebpHeader(makeVp8xWebp(800, 600, 0x02))).toEqual({
+      width: 800,
+      height: 600,
+      animated: true,
+    });
+  });
+
+  it('rejects invalid 422 parameters before WASM decode across JPEG, PNG, and WebP (0 decoder calls)', async () => {
+    const payloads = [makeJpegHeader(800, 600), makePngHeader(800, 600), makeVp8Webp(800, 600)];
+    const invalidQueries = ['?lossless=0', '?w=0', '?w=100&fit=bogus', '?w=9000&enlarge=1'];
+
+    for (const payload of payloads) {
+      for (const query of invalidQueries) {
+        const res = await resizeWorkerApp.request(
+          `http://localhost/resize${query}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+            },
+            body: payload,
+          },
+          TEST_ENV,
+        );
+        expect(res.status).toBe(422);
+      }
+    }
+    expect(mockDecodeJpeg).not.toHaveBeenCalled();
+    expect(mockDecodePng).not.toHaveBeenCalled();
+    expect(mockDecodeWebp).not.toHaveBeenCalled();
+  });
+
+  it('preserves 413 precedence over 422 when oversized header also has invalid params', async () => {
+    const res = await resizeWorkerApp.request(
+      'http://localhost/resize?w=0',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: makeJpegHeader(9000, 5000),
+      },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(413);
+    expect(mockDecodeJpeg).not.toHaveBeenCalled();
+  });
+
+  it('passes through no-op static WebP bytes with HTTP 200 and zero decode/resize/encode calls', async () => {
+    const staticWebp = makeVp8Webp(800, 600);
+    for (const query of ['?w=1200', '?w=800&h=600&fit=contain', '?w=800&h=600']) {
+      const res = await resizeWorkerApp.request(
+        `http://localhost/resize${query}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          },
+          body: staticWebp,
+        },
+        TEST_ENV,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('image/webp');
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('X-Resize-Filter')).toBe('lanczos3');
+      expect(res.headers.get('X-Resize-Source')).toBe('800x600');
+      expect(res.headers.get('X-Resize-Target')).toBe('800x600');
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(staticWebp);
+    }
+
+    expect(mockDecodeWebp).not.toHaveBeenCalled();
+    expect(mockResize).not.toHaveBeenCalled();
+    expect(mockEncodeWebp).not.toHaveBeenCalled();
+  });
+
+  it('does NOT passthrough animated WebP or static WebP with explicit q / lossless / crop / resize', async () => {
+    mockDecodeWebp.mockResolvedValue({
+      width: 800,
+      height: 600,
+      data: new Uint8Array(800 * 600 * 4),
+    });
+    mockResize.mockImplementation(
+      (opts: { toWidth: number; toHeight: number }) =>
+        new Uint8Array(opts.toWidth * opts.toHeight * 4),
+    );
+
+    // Animated VP8X WebP must still decode & encode first frame
+    const animWebp = makeVp8xWebp(800, 600, 0x02);
+    const animRes = await resizeWorkerApp.request(
+      'http://localhost/resize?w=1200',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: animWebp,
+      },
+      TEST_ENV,
+    );
+    expect(animRes.status).toBe(200);
+    expect(mockDecodeWebp).toHaveBeenCalledTimes(1);
+    expect(mockEncodeWebp).toHaveBeenCalledTimes(1);
+
+    // Static WebP with explicit ?q=80 or ?lossless=1 or downscale must decode & encode
+    const staticWebp = makeVp8Webp(800, 600);
+    for (const query of ['?w=1200&q=80', '?w=1200&lossless=1', '?w=400']) {
+      vi.clearAllMocks();
+      mockDecodeWebp.mockResolvedValueOnce({
+        width: 800,
+        height: 600,
+        data: new Uint8Array(800 * 600 * 4),
+      });
+      mockEncodeWebp.mockResolvedValueOnce(
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]),
+      );
+      mockResize.mockImplementationOnce(
+        (opts: { toWidth: number; toHeight: number }) =>
+          new Uint8Array(opts.toWidth * opts.toHeight * 4),
+      );
+
+      const res = await resizeWorkerApp.request(
+        `http://localhost/resize${query}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          },
+          body: staticWebp,
+        },
+        TEST_ENV,
+      );
+      expect(res.status).toBe(200);
+      expect(mockDecodeWebp).toHaveBeenCalledTimes(1);
+      expect(mockEncodeWebp).toHaveBeenCalledTimes(1);
+    }
   });
 });

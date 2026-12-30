@@ -188,6 +188,18 @@ describe('cropRgba', () => {
       1, 0, 100, 255, 2, 0, 100, 255, 1, 1, 100, 255, 2, 1, 100, 255,
     ]);
   });
+
+  it('returns a zero-copy subarray view for contiguous vertical-only crops', () => {
+    const src = new Uint8Array(3 * 4 * 4);
+    for (let i = 0; i < src.length; i++) src[i] = i & 0xff;
+
+    const cropped = cropRgba(src, 3, 4, { x: 0, y: 1, w: 3, h: 2 });
+    expect(cropped.width).toBe(3);
+    expect(cropped.height).toBe(2);
+    expect(cropped.data.buffer).toBe(src.buffer);
+    expect(cropped.data.byteOffset).toBe(3 * 4);
+    expect(cropped.data.byteLength).toBe(3 * 2 * 4);
+  });
 });
 
 describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality-only', () => {
@@ -235,13 +247,7 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
     );
   });
 
-  it('rejects requests with none of w, h, q, or lossless with HTTP 422', async () => {
-    mockDecodeJpeg.mockResolvedValueOnce({
-      width: 4,
-      height: 2,
-      data: new Uint8Array(4 * 2 * 4),
-    });
-
+  it('rejects requests with none of w, h, q, or lossless with HTTP 422 before decode', async () => {
     const res = await resizeWorkerApp.request(
       'http://localhost/resize?lossless=0',
       {
@@ -256,16 +262,18 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
     );
 
     expect(res.status).toBe(422);
+    expect(mockDecodeJpeg).not.toHaveBeenCalled();
     expect(mockResize).not.toHaveBeenCalled();
     expect(mockEncodeWebp).not.toHaveBeenCalled();
   });
 
-  it('crops RGBA before calling resize() for dual-dimension fit=cover', async () => {
-    // 12x8 source -> 3x3 cover -> centered 8x8 crop -> resize 8x8 to 3x3
+  it('passes decoded.data with crop stride and offset directly to resize() for dual-dimension fit=cover without copying', async () => {
+    // 12x8 source -> 3x3 cover -> centered 8x8 crop (x=2, y=0) -> resize 8x8 to 3x3
+    const decodedData = new Uint8Array(12 * 8 * 4);
     mockDecodeJpeg.mockResolvedValueOnce({
       width: 12,
       height: 8,
-      data: new Uint8Array(12 * 8 * 4),
+      data: decodedData,
     });
 
     const res = await resizeWorkerApp.request(
@@ -285,19 +293,31 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
     expect(res.headers.get('X-Resize-Target')).toBe('3x3');
     expect(mockResize).toHaveBeenCalledTimes(1);
     const resizeArg = mockResize.mock.calls[0][0];
+    expect(resizeArg.src).toBe(decodedData);
     expect(resizeArg.width).toBe(8);
     expect(resizeArg.height).toBe(8);
-    expect(resizeArg.src.byteLength).toBe(8 * 8 * 4);
+    expect(resizeArg.srcStrideBytes).toBe(12 * 4);
+    expect(resizeArg.srcByteOffset).toBe(2 * 4);
     expect(resizeArg.toWidth).toBe(3);
     expect(resizeArg.toHeight).toBe(3);
   });
 
-  it('skips resize() when small-source fit=cover crop already matches capped target dims', async () => {
-    // 4x2 source requested as 6x6 cover without enlarge -> capped 2x2, crop 2x2 -> no resize()
+  it('skips resize() and packs horizontal crop before encodeWebpImage when crop already matches capped target dims', async () => {
+    // 4x2 source requested as 6x6 cover without enlarge -> capped 2x2, crop (1,0,2,2) -> no resize()
+    const srcData = new Uint8Array(4 * 2 * 4);
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 4; x++) {
+        const i = (y * 4 + x) * 4;
+        srcData[i] = x;
+        srcData[i + 1] = y;
+        srcData[i + 2] = 50;
+        srcData[i + 3] = 255;
+      }
+    }
     mockDecodeJpeg.mockResolvedValueOnce({
       width: 4,
       height: 2,
-      data: new Uint8Array(4 * 2 * 4),
+      data: srcData,
     });
 
     const res = await resizeWorkerApp.request(
@@ -317,8 +337,13 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
     expect(res.headers.get('X-Resize-Target')).toBe('2x2');
     expect(mockResize).not.toHaveBeenCalled();
     expect(mockEncodeWebp).toHaveBeenCalledTimes(1);
-    expect(mockEncodeWebp.mock.calls[0][0].width).toBe(2);
-    expect(mockEncodeWebp.mock.calls[0][0].height).toBe(2);
+    const encodedImg = mockEncodeWebp.mock.calls[0][0];
+    expect(encodedImg.width).toBe(2);
+    expect(encodedImg.height).toBe(2);
+    expect(encodedImg.data.byteLength).toBe(2 * 2 * 4);
+    expect(Array.from(encodedImg.data)).toEqual([
+      1, 0, 50, 255, 2, 0, 50, 255, 1, 1, 50, 255, 2, 1, 50, 255,
+    ]);
   });
 
   it('parses enlarge=1 (and JSON enlarge:true) to allow upscaling', async () => {
