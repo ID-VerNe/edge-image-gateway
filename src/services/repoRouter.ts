@@ -30,6 +30,7 @@ let cachedRepos: Map<string, RepoMeta> = new Map();
 let cachedReadRules: ReadRule[] | null = null;
 let cachedCurrentWrite: string | null = null;
 let lastCacheTime = 0;
+let cacheInitialized = false;
 let inflightRefresh: Promise<void> | null = null;
 let cacheGeneration = 0;
 const CACHE_TTL_MS = 30 * 1000;
@@ -49,7 +50,7 @@ const mapRepoRow = (r: any): RepoMeta => ({
 
 const ensureCache = async (env: Bindings, force: boolean = false) => {
   const now = Date.now();
-  if (!force && now - lastCacheTime < CACHE_TTL_MS && cachedRepos.size > 0) {
+  if (!force && cacheInitialized && now - lastCacheTime < CACHE_TTL_MS) {
     return;
   }
 
@@ -64,6 +65,7 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
       let repos: RepoMeta[] = [];
       let readRules: ReadRule[] | null = null;
       let currentWrite: string | null = null;
+      let loadedFromDb = false;
 
       // D1 is the only source of truth
       if (env.DB) {
@@ -93,12 +95,13 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
 
           const writeRow = batchResults[2]?.results?.[0] as { value?: string } | undefined;
           currentWrite = writeRow?.value ?? null;
+          loadedFromDb = true;
         } catch (e) {
           console.error('D1 cache load failed:', e);
         }
       }
 
-      if (gen === cacheGeneration && repos.length > 0) {
+      if (gen === cacheGeneration && loadedFromDb) {
         cachedRepos.clear();
         for (const repo of repos) {
           cachedRepos.set(repo.id, repo);
@@ -106,6 +109,7 @@ const ensureCache = async (env: Bindings, force: boolean = false) => {
         cachedReadRules = readRules;
         cachedCurrentWrite = currentWrite;
         lastCacheTime = Date.now();
+        cacheInitialized = true;
       }
     } catch (err) {
       console.error('Failed to load repo registry:', err);
@@ -148,6 +152,7 @@ export const invalidateRepoCache = () => {
   cacheGeneration++;
   inflightRefresh = null;
   lastCacheTime = 0;
+  cacheInitialized = false;
   cachedRepos.clear();
   cachedReadRules = null;
   cachedCurrentWrite = null;

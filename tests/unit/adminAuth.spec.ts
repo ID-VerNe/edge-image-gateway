@@ -629,4 +629,196 @@ describe('adminAuthGuard', () => {
     const apiBody: any = await apiRes.json();
     expect(apiBody.error).toContain('Unauthorized');
   });
+
+  it('冷启动并发 5 个请求仅触发 1 次 JWKS fetch（singleflight 去重）', async () => {
+    const key = await createRsaKeyPair('kid-cold-concurrent');
+    let resolveFetch!: (res: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const now = Math.floor(Date.now() / 1000);
+    const jwt = await signJwt(
+      key.privateKey,
+      { alg: 'RS256', kid: key.kid },
+      {
+        iss: `https://${teamDomain}`,
+        aud: [aud],
+        exp: now + 300,
+        email: adminEmail,
+      },
+    );
+
+    const app = createTestApp();
+    const env = {
+      ADMIN_EMAILS: adminEmail,
+      SIGN_SECRET: secret,
+      CF_ACCESS_TEAM_DOMAIN: teamDomain,
+      CF_ACCESS_AUD: aud,
+    };
+
+    const requests = Array.from({ length: 5 }, () =>
+      app.fetch(
+        new Request('http://localhost/admin/api/test', {
+          headers: { 'Cf-Access-Jwt-Assertion': jwt },
+        }),
+        env,
+      ),
+    );
+
+    // Wait a tick for all 5 requests to enter getVerificationKey
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    resolveFetch(
+      new Response(JSON.stringify({ keys: [key.publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const responses = await Promise.all(requests);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    for (const res of responses) {
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it('密钥轮换期间并发 5 个新 kid 请求共享 1 次刷新并全部返回 200，刷新后保留 30 秒冷却', async () => {
+    const key1 = await createRsaKeyPair('kid-rot-1');
+    const key2 = await createRsaKeyPair('kid-rot-2');
+    const keyForged = await createRsaKeyPair('kid-forged');
+
+    let resolveRotationFetch!: (res: Response) => void;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [key1.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveRotationFetch = resolve;
+          }),
+      );
+
+    const now = Math.floor(Date.now() / 1000);
+    const jwt1 = await signJwt(
+      key1.privateKey,
+      { alg: 'RS256', kid: key1.kid },
+      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail },
+    );
+    const jwt2 = await signJwt(
+      key2.privateKey,
+      { alg: 'RS256', kid: key2.kid },
+      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail },
+    );
+    const jwtForged = await signJwt(
+      keyForged.privateKey,
+      { alg: 'RS256', kid: keyForged.kid },
+      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail },
+    );
+
+    const app = createTestApp();
+    const env = {
+      ADMIN_EMAILS: adminEmail,
+      SIGN_SECRET: secret,
+      CF_ACCESS_TEAM_DOMAIN: teamDomain,
+      CF_ACCESS_AUD: aud,
+    };
+
+    // 1. Warm cache with key1
+    const warmRes = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: { 'Cf-Access-Jwt-Assertion': jwt1 },
+      }),
+      env,
+    );
+    expect(warmRes.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Send 5 concurrent requests with rotated key2
+    const rotatedReqs = Array.from({ length: 5 }, () =>
+      app.fetch(
+        new Request('http://localhost/admin/api/test', {
+          headers: { 'Cf-Access-Jwt-Assertion': jwt2 },
+        }),
+        env,
+      ),
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    resolveRotationFetch(
+      new Response(JSON.stringify({ keys: [key2.publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const rotatedResponses = await Promise.all(rotatedReqs);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    for (const res of rotatedResponses) {
+      expect(res.status).toBe(200);
+    }
+
+    // 3. Subsequent unknown kid within 30s cooldown must NOT trigger another fetch
+    const forgedRes = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: { 'Cf-Access-Jwt-Assertion': jwtForged },
+      }),
+      env,
+    );
+    expect(forgedRes.status).toBe(401);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('JWKS 请求携带超时 signal 并在超时中止后优雅回退到有效的 admin_session Cookie', async () => {
+    const key = await createRsaKeyPair('kid-timeout');
+    let capturedSignal: AbortSignal | null | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      capturedSignal = init?.signal;
+      return Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'));
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    const jwt = await signJwt(
+      key.privateKey,
+      { alg: 'RS256', kid: key.kid },
+      { iss: `https://${teamDomain}`, aud: [aud], exp: now + 300, email: adminEmail },
+    );
+    const exp = now + 3600;
+    const sig = await generateHMAC(`session:${adminEmail}|${exp}`, secret);
+
+    const app = createTestApp();
+    const env = {
+      ADMIN_EMAILS: adminEmail,
+      SIGN_SECRET: secret,
+      CF_ACCESS_TEAM_DOMAIN: teamDomain,
+      CF_ACCESS_AUD: aud,
+    };
+
+    const res = await app.fetch(
+      new Request('http://localhost/admin/api/test', {
+        headers: {
+          'Cf-Access-Jwt-Assertion': jwt,
+          Cookie: `admin_session=${adminEmail}.${exp}.${sig}`,
+        },
+      }),
+      env,
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.user.email).toBe(adminEmail);
+  });
 });

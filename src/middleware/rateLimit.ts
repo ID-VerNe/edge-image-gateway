@@ -9,16 +9,15 @@ const localBanMisses = new Map<string, number>();
 
 const NEGATIVE_BAN_TTL_MS = 60 * 1000;
 const NEGATIVE_BAN_MAX_ENTRIES = 1000;
+const LOCAL_BAN_MAX_ENTRIES = 1000;
+const LOCAL_CACHE_MAX_ENTRIES = 1000;
 
-const setNegativeBanMiss = (ip: string, expiresAt: number, now: number) => {
+let currentMinuteBucket = -1;
+
+const setNegativeBanMiss = (ip: string, expiresAt: number) => {
   if (localBanMisses.has(ip)) {
     localBanMisses.delete(ip);
-  } else if (localBanMisses.size >= NEGATIVE_BAN_MAX_ENTRIES) {
-    for (const [key, exp] of localBanMisses.entries()) {
-      if (exp <= now) {
-        localBanMisses.delete(key);
-      }
-    }
+  } else {
     while (localBanMisses.size >= NEGATIVE_BAN_MAX_ENTRIES) {
       const oldestKey = localBanMisses.keys().next().value;
       if (oldestKey === undefined) break;
@@ -28,7 +27,35 @@ const setNegativeBanMiss = (ip: string, expiresAt: number, now: number) => {
   localBanMisses.set(ip, expiresAt);
 };
 
+const setLocalBan = (ip: string, expiresAt: number) => {
+  if (localBans.has(ip)) {
+    localBans.delete(ip);
+  } else {
+    while (localBans.size >= LOCAL_BAN_MAX_ENTRIES) {
+      const oldestKey = localBans.keys().next().value;
+      if (oldestKey === undefined) break;
+      localBans.delete(oldestKey);
+    }
+  }
+  localBans.set(ip, expiresAt);
+};
+
+const setLocalCacheEntry = (key: string, value: { count: number; expires: number }) => {
+  if (localCache.has(key)) {
+    localCache.delete(key);
+  } else {
+    while (localCache.size >= LOCAL_CACHE_MAX_ENTRIES) {
+      const oldestKey = localCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      localCache.delete(oldestKey);
+    }
+  }
+  localCache.set(key, value);
+};
+
 export const getNegativeBanCacheSize = () => localBanMisses.size;
+export const getLocalCacheSize = () => localCache.size;
+export const getLocalBanCacheSize = () => localBans.size;
 
 /**
  * 增强版限流器（内存 + KV 混合）
@@ -57,6 +84,10 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
 
   const now = Date.now();
   const minuteBucket = Math.floor(now / 60000);
+  if (minuteBucket !== currentMinuteBucket) {
+    localCache.clear();
+    currentMinuteBucket = minuteBucket;
+  }
 
   const respondBlocked = (status: 403 | 429, message: string, retryAfter?: number) => {
     const headers = retryAfter ? { 'Retry-After': String(retryAfter) } : undefined;
@@ -89,10 +120,10 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
         const kvBan = await kv.get(`ban::${ip}`, { cacheTtl: 60 });
         if (kvBan) {
           localBanMisses.delete(ip);
-          localBans.set(ip, now + 300000);
+          setLocalBan(ip, now + 300000);
           return respondBlocked(403, 'Forbidden: Temporarily banned.');
         }
-        setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS, now);
+        setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS);
       } catch {
         /* KV 不可用时降级为纯内存限流，不缓存错误 */
       }
@@ -109,18 +140,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     }
     record.count++;
   } else {
-    localCache.set(rlKey, { count: 1, expires: (minuteBucket + 1) * 60000 });
-    // 顺带清理过期记录与超量的封禁缓存，防止内存无限增长
-    if (localCache.size > 1000) {
-      for (const [key, val] of localCache.entries()) {
-        if (val.expires < now) localCache.delete(key);
-      }
-    }
-    if (localBans.size > 1000) {
-      for (const [key, val] of localBans.entries()) {
-        if (val < now) localBans.delete(key);
-      }
-    }
+    setLocalCacheEntry(rlKey, { count: 1, expires: (minuteBucket + 1) * 60000 });
   }
 
   // 3. 执行请求
@@ -135,7 +155,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     const errorCount = errorRecord ? errorRecord.count : 0;
     const newErrorCount = errorCount + 1;
 
-    localCache.set(errorKey, {
+    setLocalCacheEntry(errorKey, {
       count: newErrorCount,
       expires: (minuteBucket + 2) * 60000,
     });
@@ -144,7 +164,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
     if (newErrorCount > 20) {
       logger.error('404_threshold_exceeded', { ip, count: newErrorCount });
       localBanMisses.delete(ip);
-      localBans.set(ip, now + 300000);
+      setLocalBan(ip, now + 300000);
       if (kv) {
         try {
           await kv.put(`ban::${ip}`, String(now), { expirationTtl: 300 });
