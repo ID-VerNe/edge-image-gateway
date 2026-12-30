@@ -279,6 +279,83 @@ app.use('/resize', async (c, next) => {
 
 app.get('/health', (c) => c.text('ok'));
 
+// ─── Resize proxy helpers ─────────────────────────────────────────────────────
+
+function postToPhp(
+  phpUrl: URL,
+  backendBase: string,
+  cookie: string,
+  apiKey: string | undefined,
+  imageBytes: ArrayBuffer,
+  timeoutMs: number,
+): Promise<Response> {
+  const normalizedBase = backendBase.replace(/\/+$/, '');
+  const cookieStr = `__test=${cookie}; CONSENT=YES+`;
+  return fetch(phpUrl.toString(), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'User-Agent': CHROME_UA,
+      Cookie: cookieStr,
+      Referer: `${normalizedBase}/?i=2`,
+      Origin: normalizedBase,
+      ...(apiKey ? { 'X-Api-Key': apiKey } : {}),
+    },
+    body: imageBytes,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+function isWebpMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46
+  );
+}
+
+function webpResponse(body: ArrayBuffer, upstreamHeaders: Headers): Response {
+  const headers: Record<string, string> = {
+    'Content-Type': 'image/webp',
+    'Cache-Control': 'no-store',
+  };
+  const resizeSource = upstreamHeaders.get('X-Resize-Source');
+  if (resizeSource) {
+    headers['X-Resize-Source'] = resizeSource;
+  }
+  const resizeTarget = upstreamHeaders.get('X-Resize-Target');
+  if (resizeTarget) {
+    headers['X-Resize-Target'] = resizeTarget;
+  }
+  return new Response(body, {
+    status: 200,
+    headers,
+  });
+}
+
+function phpErrorResponse(resp: Response, respBody: ArrayBuffer): Response {
+  const text = new TextDecoder().decode(respBody);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const resizeError = resp.headers.get('X-Resize-Error');
+  if (resizeError) {
+    headers['X-Resize-Error'] = resizeError;
+  }
+  return new Response(
+    JSON.stringify({
+      error: `php resize failed: ${resp.status}`,
+      detail: text.slice(0, 500),
+    }),
+    {
+      status: resp.status,
+      headers,
+    },
+  );
+}
+
 // ─── Resize proxy ─────────────────────────────────────────────────────────────
 
 app.post('/resize', async (c) => {
@@ -295,10 +372,12 @@ app.post('/resize', async (c) => {
   const h = q('h') || q('height');
   const quality = q('q') || q('quality');
   const fit = q('fit');
+  const enlarge = q('enlarge');
   if (w) phpUrl.searchParams.set('w', w);
   if (h) phpUrl.searchParams.set('h', h);
   if (quality) phpUrl.searchParams.set('q', quality);
   if (fit) phpUrl.searchParams.set('fit', fit);
+  if (enlarge) phpUrl.searchParams.set('enlarge', enlarge);
   phpUrl.searchParams.set('lossless', '0');
 
   // Read image bytes
@@ -316,46 +395,26 @@ app.post('/resize', async (c) => {
   }
 
   const phpTimeoutMs = parseTimeoutMs(c.env.PHP_RESIZE_TIMEOUT_MS, DEFAULT_PHP_RESIZE_TIMEOUT_MS);
-  const cookieStr = `__test=${cookieEntry.cookie}; CONSENT=YES+`;
 
   try {
-    const phpResp = await fetch(phpUrl.toString(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'User-Agent': CHROME_UA,
-        Cookie: cookieStr,
-        Referer: `${backend.replace(/\/+$/, '')}/?i=2`,
-        Origin: backend.replace(/\/+$/, ''),
-        ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
-      },
-      body: imageBytes,
-      signal: AbortSignal.timeout(phpTimeoutMs),
-    });
+    const phpResp = await postToPhp(
+      phpUrl,
+      backend,
+      cookieEntry.cookie,
+      c.env.RESIZE_API_KEY,
+      imageBytes,
+      phpTimeoutMs,
+    );
 
     const respBody = await phpResp.arrayBuffer();
     const respBytes = new Uint8Array(respBody);
 
     if (!phpResp.ok) {
-      const text = new TextDecoder().decode(respBody);
-      return c.json(
-        {
-          error: `php resize failed: ${phpResp.status}`,
-          detail: text.slice(0, 500),
-        },
-        phpResp.status as any,
-      );
+      return phpErrorResponse(phpResp, respBody);
     }
 
     // Check if the response is valid WebP (starts with RIFF header)
-    const isWebP =
-      respBytes.length >= 12 &&
-      respBytes[0] === 0x52 &&
-      respBytes[1] === 0x49 &&
-      respBytes[2] === 0x46 &&
-      respBytes[3] === 0x46;
-
-    if (!isWebP) {
+    if (!isWebpMagic(respBytes)) {
       const text = new TextDecoder().decode(respBody);
       // If challenge HTML returned, refresh cookie (coalesced by generation) and retry once
       if (text.includes('aes.js') || text.includes('toNumbers')) {
@@ -363,38 +422,24 @@ app.post('/resize', async (c) => {
           const freshEntry = await getCookie(c.env, {
             failedGeneration: cookieEntry.generation,
           });
-          const freshCookieStr = `__test=${freshEntry.cookie}; CONSENT=YES+`;
-          const retryResp = await fetch(phpUrl.toString(), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'User-Agent': CHROME_UA,
-              Cookie: freshCookieStr,
-              Referer: `${backend.replace(/\/+$/, '')}/?i=2`,
-              Origin: backend.replace(/\/+$/, ''),
-              ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
-            },
-            body: imageBytes,
-            signal: AbortSignal.timeout(phpTimeoutMs),
-          });
+          const retryResp = await postToPhp(
+            phpUrl,
+            backend,
+            freshEntry.cookie,
+            c.env.RESIZE_API_KEY,
+            imageBytes,
+            phpTimeoutMs,
+          );
 
           const retryBody = await retryResp.arrayBuffer();
           const retryBytes = new Uint8Array(retryBody);
-          const retryWebP =
-            retryBytes.length >= 12 &&
-            retryBytes[0] === 0x52 &&
-            retryBytes[1] === 0x49 &&
-            retryBytes[2] === 0x46 &&
-            retryBytes[3] === 0x46;
 
-          if (retryWebP) {
-            return new Response(retryBody, {
-              status: 200,
-              headers: {
-                'Content-Type': 'image/webp',
-                'Cache-Control': 'no-store',
-              },
-            });
+          if (!retryResp.ok) {
+            return phpErrorResponse(retryResp, retryBody);
+          }
+
+          if (isWebpMagic(retryBytes)) {
+            return webpResponse(retryBody, retryResp.headers);
           }
 
           const retryText = new TextDecoder().decode(retryBody);
@@ -416,13 +461,7 @@ app.post('/resize', async (c) => {
       );
     }
 
-    return new Response(respBody, {
-      status: 200,
-      headers: {
-        'Content-Type': 'image/webp',
-        'Cache-Control': 'no-store',
-      },
-    });
+    return webpResponse(respBody, phpResp.headers);
   } catch (e: any) {
     return c.json({ error: `php resize error: ${e.message}` }, 502 as any);
   }
