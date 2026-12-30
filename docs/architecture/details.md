@@ -45,27 +45,21 @@
 
 ---
 
-## 2. 可插拔存储架构 (Pluggable Storage Providers)
+## 2. 多仓库存储架构 (GitHub Storage & Routing)
 
-### 2.1 存储接口契约 ([`src/providers/types.ts`](../../src/providers/types.ts))
+### 2.1 核心存储与路由契约 ([`src/services/repoRouter.ts`](../../src/services/repoRouter.ts) & [`src/services/github.ts`](../../src/services/github.ts))
 
-所有后端存储实现统一遵循 `StorageProvider` 与 `ProviderResolver` 接口：
+后端存储统一使用 `GitHubService`（GitHub REST API v3），由 `repoRouter` 按路径映射、前缀规则与容量状态解析目标仓库：
 
 ```typescript
-export interface StorageProvider {
-  readonly id: string;
-  readonly type: 'github';
-  getRaw(path: string): Promise<Response>;
-  putFile(path: string, content: ArrayBuffer, mimeType?: string): Promise<UploadResult>;
-  deleteFile(path: string): Promise<boolean>;
-  fileExists(path: string): Promise<boolean>;
-  getStats(): Promise<ProviderStats>;
+export interface ResolvedRepo {
+  meta: RepoMeta;
+  token: string;
 }
 
-export interface ProviderResolver {
-  resolveForRead(path: string): Promise<StorageProvider>;
-  resolveForWrite(requiredBytes?: number): Promise<StorageProvider>;
-}
+// 读写解析入口：
+// resolveForRead(path: string, env: Bindings): Promise<ResolvedRepo>
+// resolveForWrite(env: Bindings, requiredBytes?: number): Promise<ResolvedRepo>
 ```
 
 ### 2.2 repoRouter 调度中心 ([`src/services/repoRouter.ts`](../../src/services/repoRouter.ts))

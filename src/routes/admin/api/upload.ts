@@ -346,6 +346,8 @@ uploadApi.post('/', async (c) => {
         {
           error:
             'Unsupported file extension. Allowed: ' + Array.from(ALLOWED_EXTENSIONS).join(', '),
+          code: 'UNSUPPORTED_FILE_EXTENSION',
+          retryable: false,
         },
         400,
       );
@@ -358,13 +360,32 @@ uploadApi.post('/', async (c) => {
 
     const detectedMime = detectMimeFromBytes(arrayBuffer);
     if (!detectedMime || detectedMime !== expectedMime) {
-      return c.json({ error: 'File content does not match extension' }, 400);
+      return c.json(
+        {
+          error: 'File content does not match extension',
+          code: 'MIME_CONTENT_MISMATCH',
+          retryable: false,
+        },
+        400,
+      );
     }
 
-    if (clientMime && clientMime !== expectedMime && clientMime !== 'application/octet-stream') {
-      if (ext !== 'jpg' && ext !== 'jpeg') {
-        if (clientMime !== expectedMime) return c.json({ error: 'Unsupported file type' }, 400);
-      }
+    const isAllowedClientMime =
+      !clientMime ||
+      clientMime === expectedMime ||
+      clientMime === 'application/octet-stream' ||
+      (ext === 'ico' && clientMime === 'image/vnd.microsoft.icon') ||
+      ext === 'jpg' ||
+      ext === 'jpeg';
+    if (!isAllowedClientMime) {
+      return c.json(
+        {
+          error: 'Unsupported file type',
+          code: 'UNSUPPORTED_FILE_TYPE',
+          retryable: false,
+        },
+        400,
+      );
     }
 
     // Enforce token pathPrefix authorization BEFORE any D1 lookup or GitHub HEAD probe
@@ -377,7 +398,14 @@ uploadApi.post('/', async (c) => {
 
     const prefixCheck = checkPathPrefix(tokenInfo, targetDir || '/');
     if (!prefixCheck.ok) {
-      return c.json({ error: prefixCheck.error }, 403);
+      return c.json(
+        {
+          error: prefixCheck.error,
+          code: 'PATH_PREFIX_FORBIDDEN',
+          retryable: false,
+        },
+        403,
+      );
     }
 
     arrayBuffer = await stripMetadata(arrayBuffer, expectedMime);
@@ -434,7 +462,14 @@ uploadApi.post('/', async (c) => {
 
     const normalized = normalizePath('/' + path);
     if (!normalized) {
-      return c.json({ error: 'Invalid path or path traversal detected' }, 400);
+      return c.json(
+        {
+          error: 'Invalid path or path traversal detected',
+          code: 'INVALID_PATH',
+          retryable: false,
+        },
+        400,
+      );
     }
 
     const repo = await resolveForWrite(c.env, file.size);

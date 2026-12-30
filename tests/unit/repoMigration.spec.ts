@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { migrateRepo, RepoMigrationJob } from '../../src/services/repoMigration';
+import { migrateRepo, RepoMigrationJob, saveJob } from '../../src/services/repoMigration';
 import { syncCapacity } from '../../src/services/cron';
 import { githubService } from '../../src/services/github';
 import * as repoRouter from '../../src/services/repoRouter';
@@ -452,5 +452,175 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(1 - actualD1Batches / baselineD1Batches).toBeGreaterThanOrEqual(0.8);
     // Baseline serial 251 * 20ms = 5020ms; optimized should be ~2300ms (well under 3500ms)
     expect(elapsed).toBeLessThan(3500);
+  });
+
+  it('fails immediately with 0 deleteFile calls when sourceRepo === targetRepo or physical repos match', async () => {
+    const db = createMockDB();
+    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile');
+    const getTreeSpy = vi.spyOn(githubService, 'getTree');
+
+    // Case 1: identical repo IDs
+    const selfJob = makeJob({ jobId: 'self-job', sourceRepo: 'repo-a', targetRepo: 'repo-a' });
+    await migrateRepo(selfJob, { DB: db } as any);
+    expect(selfJob.status).toBe('failed');
+    expect(selfJob.errors[0].path).toBe('INIT');
+    expect(deleteFileSpy).not.toHaveBeenCalled();
+    expect(getTreeSpy).not.toHaveBeenCalled();
+
+    // Case 2: distinct IDs pointing to the same physical owner/name/branch
+    vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => ({
+      meta: {
+        id,
+        owner: id === 'src' ? 'MyOrg' : 'myorg',
+        name: id === 'src' ? 'Shared-Repo' : 'shared-repo',
+        branch: 'main',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00Z',
+        sizeBytes: 1000,
+        fileCount: 5,
+        capacityLimitBytes: 1024 * 1024,
+        tokenSecretName: 'GITHUB_TOKEN',
+      },
+      token: 'ghp_test',
+    }));
+
+    const aliasJob = makeJob({ jobId: 'alias-job', sourceRepo: 'src', targetRepo: 'dst' });
+    await migrateRepo(aliasJob, { DB: db } as any);
+    expect(aliasJob.status).toBe('failed');
+    expect(aliasJob.errors[0].path).toBe('INIT');
+    expect(deleteFileSpy).not.toHaveBeenCalled();
+    expect(getTreeSpy).not.toHaveBeenCalled();
+  });
+
+  it('processes mixed-case paths in deterministic UTF-16 order across pause and resume without skipping or duplicating', async () => {
+    const db = createMockDB();
+    const allBlobs = [
+      { type: 'blob', path: 'a.jpg', sha: 's1', size: 10 },
+      { type: 'blob', path: 'B.jpg', sha: 's2', size: 10 },
+      { type: 'blob', path: 'b.jpg', sha: 's3', size: 10 },
+      { type: 'blob', path: 'A.jpg', sha: 's4', size: 10 },
+    ];
+    // UTF-16 order: 'A.jpg' (65) < 'B.jpg' (66) < 'a.jpg' (97) < 'b.jpg' (98)
+    const remainingBlobs = [...allBlobs];
+    const copiedOrder: string[] = [];
+
+    vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
+    vi.spyOn(githubService, 'getTree').mockImplementation(async (repo) => ({
+      truncated: false,
+      tree: repo.meta.id === 'src' ? [...remainingBlobs] : [],
+    }));
+    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
+      name: path,
+      path,
+      sha: 'sha',
+      size: 10,
+      url: '',
+      html_url: '',
+      git_url: '',
+      download_url: '',
+      type: 'file',
+      content: 'AQID',
+    }));
+
+    let pausedOnce = false;
+    vi.spyOn(githubService, 'putFile').mockImplementation(async (path) => {
+      if (!pausedOnce && path === 'a.jpg') {
+        pausedOnce = true;
+        return new Response('rate limit', {
+          status: 403,
+          headers: { 'X-RateLimit-Remaining': '0' },
+        });
+      }
+      copiedOrder.push(path);
+      return new Response('{}', { status: 201 });
+    });
+    vi.spyOn(githubService, 'deleteFile').mockImplementation(async (path) => {
+      const idx = remainingBlobs.findIndex((b) => b.path === path);
+      if (idx !== -1) remainingBlobs.splice(idx, 1);
+      return new Response('{}', { status: 200 });
+    });
+
+    const job = makeJob({ jobId: 'utf16-job' });
+    await migrateRepo(job, { DB: db } as any);
+    expect(job.status).toBe('paused');
+    expect(job.cursor).toBe('B.jpg');
+    expect(job.total).toBe(4);
+    expect(job.migrated).toBe(2);
+
+    // Resume from persisted state
+    job.status = 'running';
+    await migrateRepo(job, { DB: db } as any);
+    expect(job.status).toBe('done');
+    expect(job.total).toBe(4);
+    expect(job.migrated).toBe(4);
+    expect(copiedOrder).toEqual(['A.jpg', 'B.jpg', 'a.jpg', 'b.jpg']);
+  });
+
+  it('cron auto-resume preserves prior errors & failed counts and skips archiving source repo when failed > 0', async () => {
+    const priorErrors = [{ path: 'folder/img-014.png', reason: 'Read failed' }];
+    const pausedTask = {
+      id: 'paused-with-err',
+      source_path: 'folder/img-015.png',
+      target_path: '',
+      status: 'paused',
+      source_repo_id: 'src',
+      target_repo_id: 'dst',
+      total_files: 3,
+      migrated_files: 1,
+      failed_files: 1,
+      error: JSON.stringify(priorErrors),
+      start_time: '2026-01-01T00:00:00.000Z',
+    };
+    const db = createMockDB([pausedTask]);
+
+    vi.spyOn(repoRouter, 'listAllRepos').mockResolvedValue([]);
+    vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
+    vi.spyOn(githubService, 'getTree')
+      .mockResolvedValueOnce({
+        truncated: false,
+        tree: [{ type: 'blob', path: 'folder/img-016.png', sha: 's16', size: 10 }],
+      })
+      .mockResolvedValueOnce({ truncated: false, tree: [] });
+    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
+      name: path,
+      path,
+      sha: 's16',
+      size: 10,
+      url: '',
+      html_url: '',
+      git_url: '',
+      download_url: '',
+      type: 'file',
+      content: 'AQID',
+    }));
+    vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
+    vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+
+    const waitUntilPromises: Promise<any>[] = [];
+    await syncCapacity({ DB: db } as any, {
+      waitUntil: (p: Promise<any>) => waitUntilPromises.push(p),
+    });
+    await Promise.all(waitUntilPromises);
+
+    // Must NOT archive source repo because prior failed count was 1
+    const archiveCalls = db.runCalls.filter((c: any) =>
+      c.sql.includes("UPDATE repos SET status = 'archived'"),
+    );
+    expect(archiveCalls).toHaveLength(0);
+
+    // Final upsertTask call preserves prior errors and cumulative counts (total=3, migrated=2, failed=1)
+    const upsertCalls = db.runCalls.filter((c: any) =>
+      c.sql.includes('INSERT INTO migration_tasks'),
+    );
+    const lastUpsert = upsertCalls[upsertCalls.length - 1];
+    expect(lastUpsert.args[7]).toBe(3); // total_files
+    expect(lastUpsert.args[8]).toBe(2); // migrated_files
+    expect(lastUpsert.args[9]).toBe(1); // failed_files
+    expect(lastUpsert.args[10]).toBe(JSON.stringify(priorErrors)); // error preserved
+  });
+
+  it('saveJob throws explicitly when env.DB is missing', async () => {
+    const job = makeJob({ jobId: 'no-db-job' });
+    await expect(saveJob(job, {} as any)).rejects.toThrow(/Database \(D1\) is not configured/);
   });
 });

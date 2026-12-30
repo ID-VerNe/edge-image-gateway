@@ -48,7 +48,10 @@ export const FILE_ACTIONS = `
       loaderText: 'Deleting...',
       errorFallback: 'Delete failed',
       alertPrefix: 'Delete failed: ',
-      onSuccess: () => showToast('Item deleted', 'success')
+      onSuccess: () => {
+        showToast('Item deleted', 'success');
+        if (typeof loadStats === 'function') loadStats();
+      }
     });
     loadFiles(currentPath);
   }
@@ -82,6 +85,7 @@ export const FILE_ACTIONS = `
         } else {
           showToast(\`Deleted \${total} \${total === 1 ? 'item' : 'items'}\`, 'success');
         }
+        if (typeof loadStats === 'function') loadStats();
       }
     });
   }

@@ -107,7 +107,9 @@ export const NAVIGATION = `
               </div>
               <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
                 <button type="button" class="btn btn-mini" data-action="sync-repo" data-repo-id="\${safeRepoId}">Sync</button>
-                \${!isCurrentWrite ? \`<button type="button" class="btn btn-mini" data-action="set-write-repo" data-repo-id="\${safeRepoId}">Set Active</button>\` : ''}
+                \${!isCurrentWrite ? (repo.status === 'active'
+                  ? \`<button type="button" class="btn btn-mini" data-action="set-write-repo" data-repo-id="\${safeRepoId}">Set Active</button>\`
+                  : \`<button type="button" class="btn btn-mini" disabled title="Only active repositories can be set as the write target" aria-label="Set Active (unavailable: only active repositories can be set as the write target)">Set Active</button>\`) : ''}
                 \${!isFallback ? \`
                   <button type="button" class="btn btn-mini" data-action="edit-repo" data-repo-id="\${safeRepoId}">Edit</button>
                   <button type="button" class="btn btn-mini btn-danger" data-action="delete-repo" data-repo-id="\${safeRepoId}">Delete</button>
@@ -287,6 +289,8 @@ export const NAVIGATION = `
         settingsNav.setAttribute('aria-current', 'page');
       }
       if (!options.fromHash) syncUrlHash('view=repos');
+      loadRepos();
+      loadStats();
     } else if (v === 'tokens') {
       const tokensNav = document.getElementById('nav-tokens');
       if (tokensNav) {
