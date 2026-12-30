@@ -11,6 +11,9 @@ import {
   MIN_QUALITY,
   MAX_QUALITY,
   ALLOWED_FITS,
+  ALLOWED_GRAVITIES,
+  MIN_DPR,
+  MAX_DPR,
 } from '../../src/utils/transformParams';
 import { r2Cache } from '../../src/utils/r2Cache';
 
@@ -201,5 +204,157 @@ describe('clamp 后 key / URL / 后端参数一致 (#11)', () => {
     const urlQuery = new URL(variantUrl).searchParams;
     const urlPairs = [...urlQuery.entries()].map(([k, v]) => `${k}=${v}`).sort();
     expect(urlPairs).toEqual(keyQuery);
+  });
+});
+
+describe('9-point directional gravity (g / gravity) & gateway-normalized DPR', () => {
+  it('accepts all 9 imgproxy directional gravity codes under fit=cover and omits default ce', () => {
+    expect(ALLOWED_GRAVITIES).toEqual([
+      'ce',
+      'no',
+      'so',
+      'ea',
+      'we',
+      'noea',
+      'nowe',
+      'soea',
+      'sowe',
+    ]);
+
+    for (const g of ALLOWED_GRAVITIES) {
+      const res = normMeta(`w=300&h=300&fit=cover&g=${g}`);
+      expect(res.adjustments).toEqual([]);
+      if (g === 'ce') {
+        expect(res.params).toEqual({ w: 300, h: 300, fit: 'cover' });
+        expect(toSearchParams(res.params).toString()).toBe('w=300&h=300&fit=cover');
+      } else {
+        expect(res.params).toEqual({ w: 300, h: 300, fit: 'cover', g });
+        expect(toSearchParams(res.params).toString()).toBe(`w=300&h=300&fit=cover&g=${g}`);
+      }
+    }
+  });
+
+  it('normalizes gravity alias and case to canonical g, preferring g over gravity', () => {
+    const alias = normMeta('w=300&h=300&fit=cover&gravity=NOEA');
+    expect(alias.params).toEqual({ w: 300, h: 300, fit: 'cover', g: 'noea' });
+    expect(alias.adjustments).toEqual([]);
+    expect(toSearchParams(alias.params).toString()).toBe('w=300&h=300&fit=cover&g=noea');
+
+    const defaultAlias = normMeta('w=300&h=300&fit=cover&gravity=CE');
+    expect(defaultAlias.params).toEqual({ w: 300, h: 300, fit: 'cover' });
+    expect(defaultAlias.adjustments).toEqual([]);
+
+    const precedence = normMeta('w=300&h=300&fit=cover&g=no&gravity=so');
+    expect(precedence.params).toEqual({ w: 300, h: 300, fit: 'cover', g: 'no' });
+  });
+
+  it('drops unknown gravity codes and drops g when dims are absent or fit is not cover', () => {
+    const unknown = normMeta('w=300&h=300&fit=cover&g=sm');
+    expect(unknown.params).toEqual({ w: 300, h: 300, fit: 'cover' });
+    expect(unknown.adjustments).toEqual(['g:dropped']);
+
+    const noDims = normMeta('g=no');
+    expect(noDims.params).toEqual({});
+    expect(noDims.adjustments).toEqual(['g:dropped(no-dims)']);
+
+    const omittedFit = normMeta('w=300&h=300&g=no');
+    expect(omittedFit.params).toEqual({ w: 300, h: 300 });
+    expect(omittedFit.adjustments).toEqual(['g:dropped(fit)']);
+
+    for (const nonCoverFit of ['contain', 'inside', 'fill'] as const) {
+      const res = normMeta(`w=300&h=300&fit=${nonCoverFit}&g=no`);
+      expect(res.params).toEqual({ w: 300, h: 300, fit: nonCoverFit });
+      expect(res.adjustments).toEqual(['g:dropped(fit)']);
+    }
+  });
+
+  it('scales w and h by dpr before clamping to [16, 4096], clamps dpr to [1, 4], and omits dpr=1', () => {
+    expect(MIN_DPR).toBe(1);
+    expect(MAX_DPR).toBe(4);
+
+    // Basic Retina scaling
+    const retina = normMeta('w=400&h=300&fit=cover&g=no&dpr=2');
+    expect(retina.params).toEqual({ w: 800, h: 600, fit: 'cover', g: 'no' });
+    expect(retina.adjustments).toEqual([]);
+    expect(toSearchParams(retina.params).toString()).toBe('w=800&h=600&fit=cover&g=no');
+
+    // Fractional DPR scaling with rounding
+    const fractional = normMeta('w=333&dpr=1.5');
+    expect(fractional.params).toEqual({ w: 500 });
+    expect(fractional.adjustments).toEqual(['w:rounded=500']);
+
+    // DPR multiplied before clamping (10 * 2 = 20 stays within [16, 4096]; 3000 * 2 = 6000 clamps to 4096)
+    const minBeforeClamp = normMeta('w=10&dpr=2');
+    expect(minBeforeClamp.params).toEqual({ w: 20 });
+    expect(minBeforeClamp.adjustments).toEqual([]);
+
+    const maxAfterScale = normMeta('w=3000&dpr=2');
+    expect(maxAfterScale.params).toEqual({ w: 4096 });
+    expect(maxAfterScale.adjustments).toEqual(['w:clamped=4096']);
+
+    // Clamp dpr to [1, 4]
+    const dprHigh = normMeta('w=400&dpr=6');
+    expect(dprHigh.params).toEqual({ w: 1600 });
+    expect(dprHigh.adjustments).toEqual(['dpr:clamped=4']);
+
+    const dprLow = normMeta('w=400&dpr=0.5');
+    expect(dprLow.params).toEqual({ w: 400 });
+    expect(dprLow.adjustments).toEqual(['dpr:clamped=1']);
+
+    // Default dpr=1 omitted cleanly without adjustments
+    const dprDefault = normMeta('w=400&dpr=1');
+    expect(dprDefault.params).toEqual({ w: 400 });
+    expect(dprDefault.adjustments).toEqual([]);
+
+    // Non-positive or invalid dpr dropped
+    for (const bad of ['0', '-2', 'abc', '']) {
+      const res = normMeta(`w=400&dpr=${bad}`);
+      expect(res.params).toEqual({ w: 400 });
+      expect(res.adjustments).toEqual(['dpr:dropped']);
+    }
+
+    // Orphaned dpr without dimensions dropped
+    const noDims = normMeta('dpr=2');
+    expect(noDims.params).toEqual({});
+    expect(noDims.adjustments).toEqual(['dpr:dropped(no-dims)']);
+
+    const qOnlyDpr = normMeta('q=80&dpr=2');
+    expect(qOnlyDpr.params).toEqual({ q: 80 });
+    expect(qOnlyDpr.adjustments).toEqual(['dpr:dropped(no-dims)']);
+  });
+
+  it('deduplicates ?w=400&dpr=2 with ?w=800 in R2 cache key and variant URL, preserving legacy keys', () => {
+    const reqDpr = new URL('https://img.example.com/a.jpg?w=400&dpr=2');
+    const reqPlain = new URL('https://img.example.com/a.jpg?w=800');
+    const tDpr = normalizeTransformParams(reqDpr.searchParams);
+    const tPlain = normalizeTransformParams(reqPlain.searchParams);
+
+    expect(buildVariantUrl(reqDpr, tDpr)).toBe(buildVariantUrl(reqPlain, tPlain));
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(tDpr))).toBe('v2/a.jpg?w=800');
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(tPlain))).toBe('v2/a.jpg?w=800');
+
+    // Legacy key compatibility: g=ce & dpr=1 produce exact existing R2 key and variant URL
+    const reqLegacy = new URL('https://img.example.com/a.jpg?w=300&h=300&fit=cover');
+    const reqDefaults = new URL('https://img.example.com/a.jpg?w=300&h=300&fit=cover&g=ce&dpr=1');
+    const tLegacy = normalizeTransformParams(reqLegacy.searchParams);
+    const tDefaults = normalizeTransformParams(reqDefaults.searchParams);
+
+    expect(buildVariantUrl(reqDefaults, tDefaults)).toBe(buildVariantUrl(reqLegacy, tLegacy));
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(tDefaults))).toBe(
+      'v2/a.jpg?fit=cover&h=300&w=300',
+    );
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(tLegacy))).toBe(
+      'v2/a.jpg?fit=cover&h=300&w=300',
+    );
+
+    // Non-default gravity enters R2 key and variant URL in alignment
+    const reqGravity = new URL('https://img.example.com/a.jpg?w=400&h=300&fit=cover&g=no&dpr=2');
+    const tGravity = normalizeTransformParams(reqGravity.searchParams);
+    expect(buildVariantUrl(reqGravity, tGravity)).toBe(
+      'https://img.example.com/a.jpg?w=800&h=600&fit=cover&g=no',
+    );
+    expect(r2Cache.generateKey('/a.jpg', toSearchParams(tGravity))).toBe(
+      'v2/a.jpg?fit=cover&g=no&h=600&w=800',
+    );
   });
 });

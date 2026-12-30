@@ -7,7 +7,7 @@ import { escapeHtml } from './escape';
  * Purpose: Store processed images to save GitHub API quota and improve performance.
  */
 // @lat: [[r2Cache]]
-const ALLOWED_TRANSFORM_PARAMS = new Set(['w', 'h', 'q', 'fit', 'enlarge']);
+const ALLOWED_TRANSFORM_PARAMS = new Set(['w', 'h', 'q', 'fit', 'g', 'enlarge']);
 
 // put 失败告警：4h 窗口内同类错误只发一条（KV 跨 isolate 去重）
 const PUT_ALERT_KEY = 'r2_put_failed';

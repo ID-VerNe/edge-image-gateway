@@ -7,7 +7,8 @@
  * the input buffer and bounded strip-tiled resize intermediates stays under
  * the 128MiB limit.
  */
-import type { InputFormat, FitMode, DecodedImage } from './types';
+import { ALLOWED_GRAVITIES } from './types';
+import type { InputFormat, FitMode, DecodedImage, Gravity } from './types';
 
 // 24MP total — fits 4K×6K camera output. Peak RGBA = 96MB.
 export const MAX_INPUT_PIXELS = 24_000_000;
@@ -470,6 +471,41 @@ export interface ComputeTargetOptions {
   enlarge?: boolean;
   /** Allow omitting both width and height (e.g. quality-only or lossless re-encode). Default false. */
   allowQualityOnly?: boolean;
+  /** Crop gravity anchor for fit=cover. Default 'ce'. */
+  gravity?: Gravity | string;
+  /** Device pixel ratio multiplier (> 0). Default 1. */
+  dpr?: number;
+}
+
+function normalizeAndValidateGravity(gravity: Gravity | string | undefined): Gravity {
+  if (gravity === undefined) return 'ce';
+  const normalized = typeof gravity === 'string' ? gravity.trim().toLowerCase() : String(gravity);
+  if (!(ALLOWED_GRAVITIES as readonly string[]).includes(normalized)) {
+    throw new ResizeValidationError(`unsupported gravity: ${gravity}`, 422);
+  }
+  return normalized as Gravity;
+}
+
+function validateDpr(dpr: number | undefined): number {
+  if (dpr === undefined) return 1;
+  if (!Number.isFinite(dpr) || dpr <= 0) {
+    throw new ResizeValidationError('dpr must be > 0', 422);
+  }
+  return dpr;
+}
+
+function computeCropOffsetX(srcW: number, cropW: number, gravity: Gravity): number {
+  const maxX = srcW - cropW;
+  if (gravity === 'we' || gravity === 'nowe' || gravity === 'sowe') return 0;
+  if (gravity === 'ea' || gravity === 'noea' || gravity === 'soea') return maxX;
+  return Math.floor(maxX / 2);
+}
+
+function computeCropOffsetY(srcH: number, cropH: number, gravity: Gravity): number {
+  const maxY = srcH - cropH;
+  if (gravity === 'no' || gravity === 'noea' || gravity === 'nowe') return 0;
+  if (gravity === 'so' || gravity === 'soea' || gravity === 'sowe') return maxY;
+  return Math.floor(maxY / 2);
 }
 
 /**
@@ -484,6 +520,8 @@ export function validateTargetParams(
 ): void {
   const enlarge = options?.enlarge === true;
   const allowQualityOnly = options?.allowQualityOnly === true;
+  normalizeAndValidateGravity(options?.gravity);
+  const dpr = validateDpr(options?.dpr);
   const hasW = targetW !== undefined;
   const hasH = targetH !== undefined;
 
@@ -505,17 +543,20 @@ export function validateTargetParams(
     throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
   }
 
+  const scaledW = hasW ? targetW! * dpr : undefined;
+  const scaledH = hasH ? targetH! * dpr : undefined;
+
   if (
     enlarge &&
-    ((hasW && Math.round(targetW!) > MAX_DIM) || (hasH && Math.round(targetH!) > MAX_DIM))
+    ((hasW && Math.round(scaledW!) > MAX_DIM) || (hasH && Math.round(scaledH!) > MAX_DIM))
   ) {
     throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
   }
 }
 
 /**
- * Compute target dimensions and centered source crop honoring fit mode,
- * aspect ratio, and default no-upscaling.
+ * Compute target dimensions and gravity-anchored source crop honoring fit mode,
+ * DPR scaling, aspect ratio, and default no-upscaling.
  * Returns integer dims >= 1 and crop rectangle within source bounds.
  */
 export function computeTarget(
@@ -528,6 +569,8 @@ export function computeTarget(
 ): TargetSpec {
   const enlarge = options?.enlarge === true;
   const allowQualityOnly = options?.allowQualityOnly === true;
+  const gravity = normalizeAndValidateGravity(options?.gravity);
+  const dpr = validateDpr(options?.dpr);
 
   if (srcW <= 0 || srcH <= 0) {
     throw new ResizeValidationError('invalid source dimensions', 422);
@@ -554,6 +597,9 @@ export function computeTarget(
     throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
   }
 
+  const scaledW = hasW ? targetW! * dpr : undefined;
+  const scaledH = hasH ? targetH! * dpr : undefined;
+
   const aspect = srcW / srcH;
   let w = 0;
   let h = 0;
@@ -562,27 +608,27 @@ export function computeTarget(
   if (!hasW || !hasH) {
     // Single-dimension request: aspect-preserving scaling without cropping.
     if (hasW) {
-      const scale = targetW! / srcW;
+      const scale = scaledW! / srcW;
       if (!enlarge && scale >= 1) {
         w = srcW;
         h = srcH;
       } else {
-        w = Math.max(1, Math.round(targetW!));
+        w = Math.max(1, Math.round(scaledW!));
         h = Math.max(1, Math.round(w / aspect));
       }
     } else {
-      const scale = targetH! / srcH;
+      const scale = scaledH! / srcH;
       if (!enlarge && scale >= 1) {
         w = srcW;
         h = srcH;
       } else {
-        h = Math.max(1, Math.round(targetH!));
+        h = Math.max(1, Math.round(scaledH!));
         w = Math.max(1, Math.round(h * aspect));
       }
     }
   } else {
-    const reqW = targetW!;
-    const reqH = targetH!;
+    const reqW = scaledW!;
+    const reqH = scaledH!;
 
     switch (fit) {
       case 'cover': {
@@ -598,16 +644,16 @@ export function computeTarget(
 
         const targetAspect = w / h;
         if (aspect > targetAspect) {
-          // Source is wider than target aspect: crop horizontally from center.
+          // Source is wider than target aspect: crop horizontally using directional gravity.
           const cropH = srcH;
           const cropW = Math.max(1, Math.min(srcW, Math.round(srcH * targetAspect)));
-          const cropX = Math.floor((srcW - cropW) / 2);
+          const cropX = computeCropOffsetX(srcW, cropW, gravity);
           crop = { x: cropX, y: 0, w: cropW, h: cropH };
         } else if (aspect < targetAspect) {
-          // Source is taller than target aspect: crop vertically from center.
+          // Source is taller than target aspect: crop vertically using directional gravity.
           const cropW = srcW;
           const cropH = Math.max(1, Math.min(srcH, Math.round(srcW / targetAspect)));
-          const cropY = Math.floor((srcH - cropH) / 2);
+          const cropY = computeCropOffsetY(srcH, cropH, gravity);
           crop = { x: 0, y: cropY, w: cropW, h: cropH };
         }
         break;

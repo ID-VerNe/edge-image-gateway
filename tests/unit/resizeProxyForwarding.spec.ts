@@ -476,4 +476,69 @@ describe('resize-proxy query forwarding, header preservation, and retry contract
     expect(phpInits).toHaveLength(1);
     expect(getHeader(phpInits[0], 'X-Api-Key')).toBeNull();
   });
+
+  it('forwards g (and gravity alias as g), dpr, and enlarge to resize.php on initial and retry requests', async () => {
+    let bridgeCalls = 0;
+    const phpUrls: URL[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = extractUrl(input);
+
+      if (url === BASE_ENV.COOKIE_BRIDGE_URL) {
+        bridgeCalls += 1;
+        return new Response(
+          JSON.stringify({
+            cookie: `cookie-${bridgeCalls}`,
+            expires: Date.now() + 3600_000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url.includes('/resize/resize.php')) {
+        phpUrls.push(new URL(url));
+        if (phpUrls.length === 1) {
+          return new Response(CHALLENGE_HTML, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const res = await resizeProxyApp.request(
+      makeResizeRequest('w=400&h=300&fit=cover&g=no&dpr=2&enlarge=1'),
+      undefined,
+      BASE_ENV,
+    );
+
+    expect(res.status).toBe(200);
+    expect(phpUrls).toHaveLength(2);
+    for (const phpUrl of phpUrls) {
+      expect(phpUrl.searchParams.get('w')).toBe('400');
+      expect(phpUrl.searchParams.get('h')).toBe('300');
+      expect(phpUrl.searchParams.get('fit')).toBe('cover');
+      expect(phpUrl.searchParams.get('g')).toBe('no');
+      expect(phpUrl.searchParams.get('dpr')).toBe('2');
+      expect(phpUrl.searchParams.get('enlarge')).toBe('1');
+    }
+
+    // Alias gravity=soea forwarded as g=soea; absent dpr omitted
+    const resAlias = await resizeProxyApp.request(
+      makeResizeRequest('w=300&h=300&fit=cover&gravity=soea'),
+      undefined,
+      BASE_ENV,
+    );
+    expect(resAlias.status).toBe(200);
+    expect(phpUrls).toHaveLength(3);
+    expect(phpUrls[2].searchParams.get('g')).toBe('soea');
+    expect(phpUrls[2].searchParams.has('dpr')).toBe(false);
+    expect(phpUrls[2].searchParams.has('enlarge')).toBe(false);
+  });
 });

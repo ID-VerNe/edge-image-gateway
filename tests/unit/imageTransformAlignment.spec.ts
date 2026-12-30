@@ -246,4 +246,40 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
     expect(m.r2Put).not.toHaveBeenCalled();
     expect(m.alertThrottled).not.toHaveBeenCalled();
   });
+
+  it('forwards canonical g and DPR-scaled dims to backend and deduplicates ?w=400&dpr=2 with ?w=800 in cache', async () => {
+    const workerFetch = vi.fn(async (url: string) => {
+      const sp = new URL(url).searchParams;
+      expect(sp.get('w')).toBe('800');
+      expect(sp.get('h')).toBe('600');
+      expect(sp.get('fit')).toBe('cover');
+      expect(sp.get('g')).toBe('no');
+      expect(sp.has('dpr')).toBe(false);
+      return new Response(WEBP_BYTES, {
+        status: 200,
+        headers: { 'Content-Type': 'image/webp' },
+      });
+    });
+    const env = baseEnv({ IMAGE_RESIZE_WORKER: { fetch: workerFetch } });
+
+    const res1 = await sendReq(
+      'http://localhost/images/portrait.jpg?w=400&h=300&fit=cover&gravity=no&dpr=2',
+      env,
+    );
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('X-Cache')).toBe('MISS');
+    expect(res1.headers.get('X-Transform-Adjusted')).toBeNull();
+    expect((m.r2Put.mock.calls[0] as any[])[1]).toBe(
+      'v2/images/portrait.jpg?fit=cover&g=no&h=600&w=800',
+    );
+
+    // Equivalent pixel request hits the exact same edge cache entry
+    const res2 = await sendReq(
+      'http://localhost/images/portrait.jpg?w=800&h=600&fit=cover&g=no',
+      env,
+    );
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('X-Cache')).toBe('HIT');
+    expect(workerFetch).toHaveBeenCalledTimes(1);
+  });
 });

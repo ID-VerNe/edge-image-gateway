@@ -399,6 +399,175 @@ try {
         $endianLabel = $le ? 'II' : 'MM';
         assertTrue($ok, "EXIF orientation {$o} ({$endianLabel}) produces upright 40x20 WebP with matching quadrants");
     }
+
+    // 4m. 9-point directional gravity crop parity on landscape (120x80) and portrait (80x120) under fit=cover
+    // Landscape 120x80 divided into 3 vertical stripes of 40px each:
+    //   x=0..39   (west):   red   (255, 0, 0)
+    //   x=40..79  (center): green (0, 255, 0)
+    //   x=80..119 (east):   blue  (0, 0, 255)
+    // Cropping to 80x80 (cropW=80, cropH=80):
+    //   we/nowe/sowe (x=0):  left half red (x=20), right half green (x=60)
+    //   ce/no/so     (x=20): left edge red (x=5), center green (x=40), right edge blue (x=75)
+    //   ea/noea/soea (x=40): left half green (x=20), right half blue (x=60)
+    $landIm = imagecreatetruecolor(120, 80);
+    imagefilledrectangle($landIm, 0, 0, 39, 79, imagecolorallocate($landIm, 255, 0, 0));
+    imagefilledrectangle($landIm, 40, 0, 79, 79, imagecolorallocate($landIm, 0, 255, 0));
+    imagefilledrectangle($landIm, 80, 0, 119, 79, imagecolorallocate($landIm, 0, 0, 255));
+    ob_start();
+    imagepng($landIm);
+    $landscapePng = ob_get_clean();
+    imagedestroy($landIm);
+
+    $landscapeGravities = [
+        'we'   => 'left',
+        'nowe' => 'left',
+        'sowe' => 'left',
+        'ce'   => 'center',
+        'no'   => 'center',
+        'so'   => 'center',
+        'ea'   => 'right',
+        'noea' => 'right',
+        'soea' => 'right',
+    ];
+    foreach ($landscapeGravities as $g => $expectedBand) {
+        $r = httpPost($port, "/resize.php?w=80&h=80&fit=cover&g={$g}&lossless=1", $landscapePng, [
+            'Content-Type' => 'application/octet-stream',
+            'X-Api-Key' => $testKey,
+        ]);
+        $decoded = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+        $ok = false;
+        if ($decoded !== false && imagesx($decoded) === 80 && imagesy($decoded) === 80) {
+            $pLeft = imagecolorsforindex($decoded, imagecolorat($decoded, 10, 40));
+            $pMid = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 40));
+            $pRight = imagecolorsforindex($decoded, imagecolorat($decoded, 70, 40));
+            if ($expectedBand === 'left') {
+                // x=0..79 of source -> x=10 is red, x=70 is green
+                $ok = ($pLeft['red'] > 200 && $pLeft['green'] < 40)
+                    && ($pRight['green'] > 200 && $pRight['blue'] < 40);
+            } elseif ($expectedBand === 'center') {
+                // x=20..99 of source -> x=10 is red (src x=30), x=40 is green (src x=60), x=70 is blue (src x=90)
+                $ok = ($pLeft['red'] > 200 && $pLeft['green'] < 40)
+                    && ($pMid['green'] > 200 && $pMid['red'] < 40)
+                    && ($pRight['blue'] > 200 && $pRight['green'] < 40);
+            } else {
+                // x=40..119 of source -> x=10 is green (src x=50), x=70 is blue (src x=110)
+                $ok = ($pLeft['green'] > 200 && $pLeft['red'] < 40)
+                    && ($pRight['blue'] > 200 && $pRight['green'] < 40);
+            }
+            imagedestroy($decoded);
+        }
+        assertTrue($ok, "landscape 120x80 fit=cover g={$g} anchors crop to {$expectedBand}");
+    }
+
+    // Portrait 80x120 divided into 3 horizontal stripes of 40px each:
+    //   y=0..39   (north):  red   (255, 0, 0)
+    //   y=40..79  (center): green (0, 255, 0)
+    //   y=80..119 (south):  blue  (0, 0, 255)
+    $portIm = imagecreatetruecolor(80, 120);
+    imagefilledrectangle($portIm, 0, 0, 79, 39, imagecolorallocate($portIm, 255, 0, 0));
+    imagefilledrectangle($portIm, 0, 40, 79, 79, imagecolorallocate($portIm, 0, 255, 0));
+    imagefilledrectangle($portIm, 0, 80, 79, 119, imagecolorallocate($portIm, 0, 0, 255));
+    ob_start();
+    imagepng($portIm);
+    $portraitPng = ob_get_clean();
+    imagedestroy($portIm);
+
+    $portraitGravities = [
+        'no'   => 'top',
+        'noea' => 'top',
+        'nowe' => 'top',
+        'ce'   => 'center',
+        'ea'   => 'center',
+        'we'   => 'center',
+        'so'   => 'bottom',
+        'soea' => 'bottom',
+        'sowe' => 'bottom',
+    ];
+    foreach ($portraitGravities as $g => $expectedBand) {
+        $r = httpPost($port, "/resize.php?w=80&h=80&fit=cover&g={$g}&lossless=1", $portraitPng, [
+            'Content-Type' => 'application/octet-stream',
+            'X-Api-Key' => $testKey,
+        ]);
+        $decoded = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+        $ok = false;
+        if ($decoded !== false && imagesx($decoded) === 80 && imagesy($decoded) === 80) {
+            $pTop = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 10));
+            $pMid = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 40));
+            $pBot = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 70));
+            if ($expectedBand === 'top') {
+                $ok = ($pTop['red'] > 200 && $pTop['green'] < 40)
+                    && ($pBot['green'] > 200 && $pBot['blue'] < 40);
+            } elseif ($expectedBand === 'center') {
+                $ok = ($pTop['red'] > 200 && $pTop['green'] < 40)
+                    && ($pMid['green'] > 200 && $pMid['red'] < 40)
+                    && ($pBot['blue'] > 200 && $pBot['green'] < 40);
+            } else {
+                $ok = ($pTop['green'] > 200 && $pTop['red'] < 40)
+                    && ($pBot['blue'] > 200 && $pBot['green'] < 40);
+            }
+            imagedestroy($decoded);
+        }
+        assertTrue($ok, "portrait 80x120 fit=cover g={$g} anchors crop to {$expectedBand}");
+    }
+
+    // 4n. gravity alias & DPR scaling (query + JSON) and 422 validation
+    $r = httpPost($port, '/resize.php?w=40&h=40&fit=cover&gravity=no&dpr=2&lossless=1', $portraitPng, [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $decoded = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+    $dprQueryOk = false;
+    if ($decoded !== false) {
+        $pTop = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 10));
+        $dprQueryOk = (imagesx($decoded) === 80 && imagesy($decoded) === 80 && $pTop['red'] > 200 && $pTop['green'] < 40);
+        imagedestroy($decoded);
+    }
+    assertTrue($dprQueryOk, 'query gravity=no&dpr=2 scales 40x40 to 80x80 with top anchor');
+
+    $jsonGravityBody = json_encode([
+        'image' => base64_encode($portraitPng),
+        'width' => 40,
+        'height' => 40,
+        'fit' => 'cover',
+        'g' => 'so',
+        'dpr' => 2,
+        'lossless' => true,
+    ]);
+    $r = httpPost($port, '/resize.php', $jsonGravityBody, [
+        'Content-Type' => 'application/json',
+        'X-Api-Key' => $testKey,
+    ]);
+    $decoded = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+    $dprJsonOk = false;
+    if ($decoded !== false) {
+        $pBot = imagecolorsforindex($decoded, imagecolorat($decoded, 40, 70));
+        $dprJsonOk = (imagesx($decoded) === 80 && imagesy($decoded) === 80 && $pBot['blue'] > 200 && $pBot['green'] < 40);
+        imagedestroy($decoded);
+    }
+    assertTrue($dprJsonOk, 'JSON g=so&dpr=2 scales 40x40 to 80x80 with bottom anchor');
+
+    // Unknown gravity -> 422
+    $r = httpPost($port, '/resize.php?w=40&h=40&fit=cover&g=sm', $portraitPng, [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    assertTrue($r['status'] === 422, "unknown gravity g=sm returns HTTP 422 (got {$r['status']})");
+
+    // Non-positive / invalid dpr -> 422
+    foreach (['0', '-2', 'abc'] as $badDpr) {
+        $r = httpPost($port, "/resize.php?w=40&dpr={$badDpr}", $portraitPng, [
+            'Content-Type' => 'application/octet-stream',
+            'X-Api-Key' => $testKey,
+        ]);
+        assertTrue($r['status'] === 422, "invalid dpr={$badDpr} returns HTTP 422 (got {$r['status']})");
+    }
+
+    // DPR exceeding MAX_DIM (8000) with enlarge=1 -> 422
+    $r = httpPost($port, '/resize.php?w=5000&dpr=2&enlarge=1', $portraitPng, [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    assertTrue($r['status'] === 422, "DPR exceeding MAX_DIM with enlarge=1 returns HTTP 422 (got {$r['status']})");
 } finally {
     stopPhpServer($proc, $pipes);
 }

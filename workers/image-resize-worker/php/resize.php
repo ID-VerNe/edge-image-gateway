@@ -11,14 +11,16 @@
  *
  * Two body formats:
  *   1. Raw binary body (Content-Type: application/octet-stream)
- *      Params from query string: w, h, q, fit, enlarge, lossless
- *   2. JSON body: { image: "<base64>", width, height, quality, fit, enlarge, lossless }
+ *      Params from query string: w, h, q, fit, g/gravity, dpr, enlarge, lossless
+ *   2. JSON body: { image: "<base64>", width, height, quality, fit, g, gravity, dpr, enlarge, lossless }
  *
  * Query params / JSON fields:
  *   w / width       — target width (px)
  *   h / height      — target height (px)
  *   q / quality     — WebP quality 1-100 (default 80)
  *   fit             — cover | contain | inside | fill (default cover)
+ *   g / gravity     — ce | no | so | ea | we | noea | nowe | soea | sowe (default ce)
+ *   dpr             — device pixel ratio multiplier (> 0, default 1)
  *   enlarge         — 1/true to allow upscaling beyond source dimensions (default false)
  *   lossless        — 1/true for lossless WebP
  *
@@ -77,6 +79,19 @@ function parseBoolParam($v): bool {
         return $s === '1' || $s === 'true';
     }
     return false;
+}
+
+function parseGravityParam($v): ?string {
+    if ($v === null || $v === '') return null;
+    if (!is_string($v)) return '__invalid__';
+    return strtolower(trim($v));
+}
+
+function parseStrictDpr($v): ?float {
+    if ($v === null || $v === '') return null;
+    if (is_bool($v) || !is_numeric($v)) return -1.0;
+    $f = (float)$v;
+    return is_finite($f) ? $f : -1.0;
 }
 
 /**
@@ -251,6 +266,9 @@ if (str_contains($contentType, 'application/json')) {
     $height  = numVal($body['height'] ?? null);
     $rawQuality = numVal($body['quality'] ?? null);
     $fit     = $body['fit'] ?? 'cover';
+    $rawGravity = (($body['g'] ?? null) !== null && $body['g'] !== '') ? $body['g'] : ($body['gravity'] ?? null);
+    $gravity = parseGravityParam($rawGravity) ?? 'ce';
+    $dpr     = parseStrictDpr($body['dpr'] ?? null);
     $enlarge = parseBoolParam($body['enlarge'] ?? false);
     $lossless = parseBoolParam($body['lossless'] ?? false);
     unset($body);
@@ -266,6 +284,9 @@ if (str_contains($contentType, 'application/json')) {
     $height  = numVal($_GET['h'] ?? $_GET['height'] ?? null);
     $rawQuality = numVal($_GET['q'] ?? $_GET['quality'] ?? null);
     $fit     = $_GET['fit'] ?? 'cover';
+    $rawGravity = (($_GET['g'] ?? '') !== '') ? $_GET['g'] : ($_GET['gravity'] ?? null);
+    $gravity = parseGravityParam($rawGravity) ?? 'ce';
+    $dpr     = parseStrictDpr($_GET['dpr'] ?? null);
     $enlarge = parseBoolParam($_GET['enlarge'] ?? '');
     $lossless = parseBoolParam($_GET['lossless'] ?? '');
 }
@@ -326,7 +347,19 @@ if ($srcW > MAX_DIM || $srcH > MAX_DIM || ($srcW * $srcH) > MAX_INPUT_PIXELS) {
     jsonError("input image too large: {$srcW}x{$srcH}", 413, ['X-Resize-Error' => 'input-too-large']);
 }
 
-// ─── Compute target & centered source crop ───────────────────────────────────
+// ─── Compute target & gravity-anchored source crop ───────────────────────────
+
+$allowedGravities = ['ce', 'no', 'so', 'ea', 'we', 'noea', 'nowe', 'soea', 'sowe'];
+if (!in_array($gravity, $allowedGravities, true)) {
+    imagedestroy($src);
+    jsonError("unsupported gravity: {$gravity}", 422);
+}
+
+if ($dpr !== null && (!is_finite($dpr) || $dpr <= 0.0)) {
+    imagedestroy($src);
+    jsonError('dpr must be > 0', 422);
+}
+$effectiveDpr = $dpr ?? 1.0;
 
 $allowQualityOnly = $hasQualityParam || $lossless;
 $hasW = ($width !== null);
@@ -356,57 +389,73 @@ if (!$hasW && !$hasH) {
         jsonError("unsupported fit: {$fit}", 422);
     }
 
+    $scaledW = $hasW ? ($width * $effectiveDpr) : null;
+    $scaledH = $hasH ? ($height * $effectiveDpr) : null;
     $aspect = $srcW / $srcH;
 
     if (!$hasW || !$hasH) {
         // Single-dimension request: aspect-preserving scaling without cropping.
         if ($hasW) {
-            $scale = $width / $srcW;
+            $scale = $scaledW / $srcW;
             if (!$enlarge && $scale >= 1.0) {
                 $tW = $srcW;
                 $tH = $srcH;
             } else {
-                $tW = max(1, (int)round($width));
+                $tW = max(1, (int)round($scaledW));
                 $tH = max(1, (int)round($tW / $aspect));
             }
         } else {
-            $scale = $height / $srcH;
+            $scale = $scaledH / $srcH;
             if (!$enlarge && $scale >= 1.0) {
                 $tW = $srcW;
                 $tH = $srcH;
             } else {
-                $tH = max(1, (int)round($height));
+                $tH = max(1, (int)round($scaledH));
                 $tW = max(1, (int)round($tH * $aspect));
             }
         }
     } else {
         switch ($fit) {
             case 'cover':
-                if (!$enlarge && ($width > $srcW || $height > $srcH)) {
-                    $boxScale = min($srcW / $width, $srcH / $height);
-                    $tW = min($srcW, max(1, (int)round($width * $boxScale)));
-                    $tH = min($srcH, max(1, (int)round($height * $boxScale)));
+                if (!$enlarge && ($scaledW > $srcW || $scaledH > $srcH)) {
+                    $boxScale = min($srcW / $scaledW, $srcH / $scaledH);
+                    $tW = min($srcW, max(1, (int)round($scaledW * $boxScale)));
+                    $tH = min($srcH, max(1, (int)round($scaledH * $boxScale)));
                 } else {
-                    $tW = max(1, (int)round($width));
-                    $tH = max(1, (int)round($height));
+                    $tW = max(1, (int)round($scaledW));
+                    $tH = max(1, (int)round($scaledH));
                 }
 
                 $targetAspect = $tW / $tH;
                 if ($aspect > $targetAspect) {
                     $cropH = $srcH;
                     $cropW = max(1, min($srcW, (int)round($srcH * $targetAspect)));
-                    $srcX = intdiv($srcW - $cropW, 2);
+                    $maxX = $srcW - $cropW;
+                    if (in_array($gravity, ['we', 'nowe', 'sowe'], true)) {
+                        $srcX = 0;
+                    } elseif (in_array($gravity, ['ea', 'noea', 'soea'], true)) {
+                        $srcX = $maxX;
+                    } else {
+                        $srcX = intdiv($maxX, 2);
+                    }
                     $srcY = 0;
                 } elseif ($aspect < $targetAspect) {
                     $cropW = $srcW;
                     $cropH = max(1, min($srcH, (int)round($srcW / $targetAspect)));
                     $srcX = 0;
-                    $srcY = intdiv($srcH - $cropH, 2);
+                    $maxY = $srcH - $cropH;
+                    if (in_array($gravity, ['no', 'noea', 'nowe'], true)) {
+                        $srcY = 0;
+                    } elseif (in_array($gravity, ['so', 'soea', 'sowe'], true)) {
+                        $srcY = $maxY;
+                    } else {
+                        $srcY = intdiv($maxY, 2);
+                    }
                 }
                 break;
             case 'contain':
             case 'inside':
-                $scale = min($width / $srcW, $height / $srcH);
+                $scale = min($scaledW / $srcW, $scaledH / $srcH);
                 if (!$enlarge && $scale >= 1.0) {
                     $tW = $srcW;
                     $tH = $srcH;
@@ -416,8 +465,8 @@ if (!$hasW && !$hasH) {
                 }
                 break;
             case 'fill':
-                $tW = max(1, (int)round($width));
-                $tH = max(1, (int)round($height));
+                $tW = max(1, (int)round($scaledW));
+                $tH = max(1, (int)round($scaledH));
                 if (!$enlarge) {
                     $tW = min($srcW, $tW);
                     $tH = min($srcH, $tH);

@@ -376,4 +376,174 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
       toHeight: 6,
     });
   });
+
+  it('computes exact crop coordinates for all 9 directional gravities on landscape and portrait inputs under fit=cover', () => {
+    // Landscape 1200x800 -> 300x300 (cropW=800, cropH=800, maxX=400, y=0)
+    const landscapeExpected: Record<string, { x: number; y: number; w: number; h: number }> = {
+      ce: { x: 200, y: 0, w: 800, h: 800 },
+      no: { x: 200, y: 0, w: 800, h: 800 },
+      so: { x: 200, y: 0, w: 800, h: 800 },
+      we: { x: 0, y: 0, w: 800, h: 800 },
+      nowe: { x: 0, y: 0, w: 800, h: 800 },
+      sowe: { x: 0, y: 0, w: 800, h: 800 },
+      ea: { x: 400, y: 0, w: 800, h: 800 },
+      noea: { x: 400, y: 0, w: 800, h: 800 },
+      soea: { x: 400, y: 0, w: 800, h: 800 },
+    };
+    for (const [gravity, crop] of Object.entries(landscapeExpected)) {
+      expect(computeTarget(1200, 800, 300, 300, 'cover', { gravity })).toEqual({
+        w: 300,
+        h: 300,
+        crop,
+      });
+    }
+
+    // Portrait 800x1200 -> 300x300 (cropW=800, cropH=800, x=0, maxY=400)
+    const portraitExpected: Record<string, { x: number; y: number; w: number; h: number }> = {
+      ce: { x: 0, y: 200, w: 800, h: 800 },
+      ea: { x: 0, y: 200, w: 800, h: 800 },
+      we: { x: 0, y: 200, w: 800, h: 800 },
+      no: { x: 0, y: 0, w: 800, h: 800 },
+      noea: { x: 0, y: 0, w: 800, h: 800 },
+      nowe: { x: 0, y: 0, w: 800, h: 800 },
+      so: { x: 0, y: 400, w: 800, h: 800 },
+      soea: { x: 0, y: 400, w: 800, h: 800 },
+      sowe: { x: 0, y: 400, w: 800, h: 800 },
+    };
+    for (const [gravity, crop] of Object.entries(portraitExpected)) {
+      expect(computeTarget(800, 1200, 300, 300, 'cover', { gravity })).toEqual({
+        w: 300,
+        h: 300,
+        crop,
+      });
+    }
+  });
+
+  it('scales dimensions by dpr in computeTarget and enforces MAX_DIM (8000) with 422', () => {
+    expect(computeTarget(1200, 800, 400, 300, 'cover', { gravity: 'no', dpr: 2 })).toEqual({
+      w: 800,
+      h: 600,
+      crop: { x: 66, y: 0, w: 1067, h: 800 },
+    });
+
+    expect(computeTarget(1200, 800, 300, undefined, 'cover', { dpr: 2 })).toEqual({
+      w: 600,
+      h: 400,
+      crop: { x: 0, y: 0, w: 1200, h: 800 },
+    });
+
+    expect(() =>
+      computeTarget(1200, 800, 5000, undefined, 'cover', { dpr: 2, enlarge: true }),
+    ).toThrow(ResizeValidationError);
+
+    expect(() => computeTarget(1200, 800, 300, 300, 'cover', { gravity: 'sm' })).toThrow(
+      ResizeValidationError,
+    );
+    expect(() => computeTarget(1200, 800, 300, 300, 'cover', { dpr: 0 })).toThrow(
+      ResizeValidationError,
+    );
+    expect(() => computeTarget(1200, 800, 300, 300, 'cover', { dpr: -1.5 })).toThrow(
+      ResizeValidationError,
+    );
+  });
+
+  it('parses g/gravity and dpr from query and JSON in createResizeApp and rejects invalid values with 422', async () => {
+    // Query string with gravity=soea on portrait 8x12 -> 4x4 cover -> crop y=4, x=0
+    const decodedData = new Uint8Array(8 * 12 * 4);
+    mockDecodeJpeg.mockResolvedValueOnce({ width: 8, height: 12, data: decodedData });
+    const resQuery = await resizeWorkerApp.request(
+      'http://localhost/resize?w=2&h=2&fit=cover&gravity=soea&dpr=2',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: makeJpegHeader(8, 12),
+      },
+      TEST_ENV,
+    );
+    expect(resQuery.status).toBe(200);
+    expect(resQuery.headers.get('X-Resize-Target')).toBe('4x4');
+    expect(mockResize.mock.calls[0][0]).toMatchObject({
+      width: 8,
+      height: 8,
+      toWidth: 4,
+      toHeight: 4,
+      srcStrideBytes: 8 * 4,
+      srcByteOffset: 4 * 8 * 4,
+    });
+
+    // Invalid g -> 422 before decode
+    const badG = await resizeWorkerApp.request(
+      'http://localhost/resize?w=4&h=4&fit=cover&g=invalid',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: makeJpegHeader(8, 12),
+      },
+      TEST_ENV,
+    );
+    expect(badG.status).toBe(422);
+    expect(mockDecodeJpeg).toHaveBeenCalledTimes(1);
+
+    // Non-positive or non-numeric dpr -> 422 before decode
+    for (const badDpr of ['0', '-2', 'abc']) {
+      const resBad = await resizeWorkerApp.request(
+        `http://localhost/resize?w=4&h=4&fit=cover&dpr=${badDpr}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          },
+          body: makeJpegHeader(8, 12),
+        },
+        TEST_ENV,
+      );
+      expect(resBad.status).toBe(422);
+    }
+
+    // JSON payload with g and dpr
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 12,
+      height: 8,
+      data: new Uint8Array(12 * 8 * 4),
+    });
+    const jpegHeader = makeJpegHeader(12, 8);
+    let b64 = '';
+    for (const b of jpegHeader) b64 += String.fromCharCode(b);
+    const resJson = await resizeWorkerApp.request(
+      'http://localhost/resize',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: JSON.stringify({
+          image: btoa(b64),
+          width: 2,
+          height: 2,
+          fit: 'cover',
+          g: 'ea',
+          dpr: 2,
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(resJson.status).toBe(200);
+    expect(resJson.headers.get('X-Resize-Target')).toBe('4x4');
+    expect(mockResize.mock.calls[1][0]).toMatchObject({
+      width: 8,
+      height: 8,
+      toWidth: 4,
+      toHeight: 4,
+      srcStrideBytes: 12 * 4,
+      srcByteOffset: 4 * 4,
+    });
+  });
 });

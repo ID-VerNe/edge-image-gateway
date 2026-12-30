@@ -26,11 +26,30 @@ export const MAX_QUALITY = 100;
 export const ALLOWED_FITS = ['cover', 'contain', 'inside', 'fill'] as const;
 export type FitMode = (typeof ALLOWED_FITS)[number];
 
+/** 9-point directional gravity anchors matching imgproxy directional codes. */
+export const ALLOWED_GRAVITIES = [
+  'ce',
+  'no',
+  'so',
+  'ea',
+  'we',
+  'noea',
+  'nowe',
+  'soea',
+  'sowe',
+] as const;
+export type Gravity = (typeof ALLOWED_GRAVITIES)[number];
+
+/** Device pixel ratio bounds for HiDPI / Retina scaling. */
+export const MIN_DPR = 1;
+export const MAX_DPR = 4;
+
 export interface TransformParams {
   w?: number;
   h?: number;
   q?: number;
   fit?: FitMode;
+  g?: Gravity;
   enlarge?: boolean;
 }
 
@@ -54,6 +73,22 @@ const parseDecimal = (raw: string | null): number | null => {
 const clampRound = (n: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.round(n)));
 
+const clampParsedInt = (
+  parsed: number,
+  name: string,
+  min: number,
+  max: number,
+  adjustments: string[],
+): number => {
+  const clamped = clampRound(parsed, min, max);
+  if (parsed < min || parsed > max) {
+    adjustments.push(`${name}:clamped=${clamped}`);
+  } else if (Math.round(parsed) !== parsed) {
+    adjustments.push(`${name}:rounded=${clamped}`);
+  }
+  return clamped;
+};
+
 const parseClampedInt = (
   params: URLSearchParams,
   name: string,
@@ -70,13 +105,7 @@ const parseClampedInt = (
     return undefined;
   }
 
-  const clamped = clampRound(parsed, min, max);
-  if (parsed < min || parsed > max) {
-    adjustments.push(`${name}:clamped=${clamped}`);
-  } else if (Math.round(parsed) !== parsed) {
-    adjustments.push(`${name}:rounded=${clamped}`);
-  }
-  return clamped;
+  return clampParsedInt(parsed, name, min, max, adjustments);
 };
 
 /**
@@ -90,11 +119,16 @@ const parseBooleanFlag = (raw: string): boolean | null => {
 };
 
 /**
- * Normalize raw query params into clamped integers + whitelisted fit + enlarge,
- * and record any adjustments made during normalization for diagnostic headers.
+ * Normalize raw query params into clamped integers + whitelisted fit + gravity + enlarge,
+ * folding DPR into canonical pixel dimensions, and record any adjustments made during
+ * normalization for diagnostic headers.
  *
  * - non-numeric / empty  → parameter dropped (treated as "not requested")
  * - numeric but out of range → clamped to the nearest bound (intent preserved)
+ * - `dpr` → positive decimal clamped to [1, 4], folded into `w`/`h` before [16, 4096] clamping,
+ *   dropped when both `w` and `h` are absent, default `1` omitted
+ * - `g` / `gravity` → 9 imgproxy directional codes normalized to `g`, default `ce` omitted,
+ *   dropped when dimensions are absent or `fit` is not `cover`
  * - `fit` / `enlarge` without `w` or `h` → dropped (no resize target to apply to)
  * - `q` alone is preserved so quality-only WebP re-encoding works cleanly
  */
@@ -104,16 +138,46 @@ export const normalizeTransformParamsWithMeta = (
   const out: TransformParams = {};
   const adjustments: string[] = [];
 
-  const w = parseClampedInt(params, 'w', MIN_DIM, MAX_DIM, adjustments);
-  if (w !== undefined) out.w = w;
+  const rawW = params.get('w');
+  const parsedW = rawW !== null ? parseDecimal(rawW) : null;
+  if (rawW !== null && parsedW === null) {
+    adjustments.push('w:dropped');
+  }
 
-  const h = parseClampedInt(params, 'h', MIN_DIM, MAX_DIM, adjustments);
-  if (h !== undefined) out.h = h;
+  const rawH = params.get('h');
+  const parsedH = rawH !== null ? parseDecimal(rawH) : null;
+  if (rawH !== null && parsedH === null) {
+    adjustments.push('h:dropped');
+  }
+
+  const hasDims = parsedW !== null || parsedH !== null;
+
+  let dpr = 1;
+  let dprAdjustment: string | null = null;
+  const rawDpr = params.get('dpr');
+  if (rawDpr !== null) {
+    const parsedDpr = parseDecimal(rawDpr);
+    if (parsedDpr === null || parsedDpr <= 0) {
+      dprAdjustment = 'dpr:dropped';
+    } else if (!hasDims) {
+      dprAdjustment = 'dpr:dropped(no-dims)';
+    } else if (parsedDpr < MIN_DPR || parsedDpr > MAX_DPR) {
+      dpr = Math.min(MAX_DPR, Math.max(MIN_DPR, parsedDpr));
+      dprAdjustment = `dpr:clamped=${dpr}`;
+    } else {
+      dpr = parsedDpr;
+    }
+  }
+
+  if (parsedW !== null) {
+    out.w = clampParsedInt(parsedW * dpr, 'w', MIN_DIM, MAX_DIM, adjustments);
+  }
+  if (parsedH !== null) {
+    out.h = clampParsedInt(parsedH * dpr, 'h', MIN_DIM, MAX_DIM, adjustments);
+  }
 
   const q = parseClampedInt(params, 'q', MIN_QUALITY, MAX_QUALITY, adjustments);
   if (q !== undefined) out.q = q;
-
-  const hasDims = out.w !== undefined || out.h !== undefined;
 
   const rawFit = params.get('fit');
   if (rawFit !== null) {
@@ -124,6 +188,20 @@ export const normalizeTransformParamsWithMeta = (
       adjustments.push('fit:dropped(no-dims)');
     } else {
       out.fit = fit as FitMode;
+    }
+  }
+
+  const rawGravity = params.get('g') !== null ? params.get('g') : params.get('gravity');
+  if (rawGravity !== null) {
+    const gravity = rawGravity.trim().toLowerCase();
+    if (!(ALLOWED_GRAVITIES as readonly string[]).includes(gravity)) {
+      adjustments.push('g:dropped');
+    } else if (!hasDims) {
+      adjustments.push('g:dropped(no-dims)');
+    } else if (out.fit !== 'cover') {
+      adjustments.push('g:dropped(fit)');
+    } else if (gravity !== 'ce') {
+      out.g = gravity as Gravity;
     }
   }
 
@@ -139,6 +217,10 @@ export const normalizeTransformParamsWithMeta = (
     }
   }
 
+  if (dprAdjustment !== null) {
+    adjustments.push(dprAdjustment);
+  }
+
   return { params: out, adjustments };
 };
 
@@ -147,7 +229,7 @@ export const formatTransformAdjustments = (adjustments: readonly string[]): stri
   adjustments.length > 0 ? adjustments.join(', ') : null;
 
 /**
- * Normalize raw query params into clamped integers + whitelisted fit + enlarge.
+ * Normalize raw query params into clamped integers + whitelisted fit + gravity + enlarge.
  */
 export const normalizeTransformParams = (params: URLSearchParams): TransformParams =>
   normalizeTransformParamsWithMeta(params).params;
@@ -162,6 +244,7 @@ export const toSearchParams = (transform: TransformParams): URLSearchParams => {
   if (transform.h !== undefined) params.set('h', String(transform.h));
   if (transform.q !== undefined) params.set('q', String(transform.q));
   if (transform.fit !== undefined) params.set('fit', transform.fit);
+  if (transform.g !== undefined) params.set('g', transform.g);
   if (transform.enlarge === true) params.set('enlarge', '1');
   return params;
 };
@@ -172,6 +255,7 @@ export const hasTransformParams = (transform: TransformParams): boolean =>
   transform.h !== undefined ||
   transform.q !== undefined ||
   transform.fit !== undefined ||
+  transform.g !== undefined ||
   transform.enlarge === true;
 
 /**
