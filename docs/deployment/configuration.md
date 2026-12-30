@@ -44,7 +44,7 @@ Edge Image Gateway 的配置分为三个层次：
 | `CF_ACCESS_AUD` | 明文 / **Secret** | 无 | Cloudflare Access Application Audience (AUD) Tag，与 `CF_ACCESS_TEAM_DOMAIN` 成对配置 |
 | `EMERGENCY_LOCKDOWN` | 明文 | `false` | 紧急熔断开关。设为 `true` 后，所有图片读取请求（含原本可绕过的可信 Referer 来源）均强制要求携带有效 HMAC 签名，否则返回 HTTP 403；跳过 `/admin/*`、`/healthz` 与 `/` |
 | `RESIZE_PHP_URL` | 明文 | 无 | 外部 PHP 图片缩放服务地址（如 `https://your-server.com/resize.php`）。配置后优先将大分辨率 JPEG/PNG 交由外部服务处理以规避 Workers CPU 限制 |
-| `IMAGE_RESIZE_WORKER` | **绑定** | 无 | 服务绑定（Service Binding），绑定至独立的纯 JS 图片缩放 Worker (`image-resize-worker`)，替代收费的 Cloudflare Image Resizing |
+| `IMAGE_RESIZE_WORKER` | **绑定** | 无 | 服务绑定（Service Binding），绑定至独立的图片缩放 Worker (`image-resize-worker`，WASM SIMD128 + EXIF 自动定向 + 静态 WebP 直通)，替代收费的 Cloudflare Image Resizing |
 | `RESIZE_API_KEY` | **Secret** | 无 | 图片缩放服务的通信鉴权密钥（作为 `X-Api-Key` 请求头注入到缩放 Worker 或 PHP 代理请求中；配置 `RESIZE_PHP_URL` 或 `IMAGE_RESIZE_WORKER` 时必填） |
 | `CF_ZONE_ID` | 明文 | 无 | Cloudflare Zone ID，配合 `CF_API_TOKEN` 实现管理端一键 Purge 缓存 |
 | `CF_API_TOKEN` | **Secret** | 无 | Cloudflare API Token（需具备 `Cache Purge` 权限） |
@@ -207,7 +207,7 @@ R2 **不会**因为对象 metadata 里的时间戳过期而自动删除对象，
 | `paths` | 文件路径索引热表（URL 路径 → 目标仓库） | `path` (主键), `repo_id`, `size_bytes`, `hash`, `created_at` |
 | `providers` | 统一可插拔存储提供商表（当前仅支持 GitHub） | `id` (主键), `type` (`github`), `name`, `config` (JSON 格式配置), `status`, `capacity_limit_bytes`, `used_bytes`, `file_count` |
 | `path_providers` | 提供商级别的文件路径映射（支持外部文件 ID） | `path` (主键), `provider_id`, `repo_id`, `size_bytes`, `hash`, `external_id` |
-| `migration_tasks` | 跨仓库/跨存储提供商异步迁移任务追踪 | `id`, `source_path`, `target_path`, `status` (`pending`/`copied`/`verified`/`src_deleted`/`indexed`/`done`/`failed`), `file_size`, `source_repo_id`, `target_repo_id`, `error`, `start_time`, `last_update` |
+| `migration_tasks` | 跨仓库/跨存储异步迁移与文件移动任务追踪 | `id`, `source_path`, `target_path`, `status` (`pending`/`copied`/`verified`/`src_deleted`/`indexed`/`running`/`paused`/`done`/`failed`), `file_size`, `source_repo_id`, `target_repo_id`, `total_files`, `migrated_files`, `failed_files`, `error`, `start_time`, `last_update` |
 | `cache_variants` | 图片缩放变体 URL 跟踪表（用于精准联动清缓存） | `id`, `path`, `variant_url`, `created_at` |
 | `auth_tokens` | 管理端 API 访问令牌与细粒度权限控制 | `token` (主键), `name`, `permissions` (JSON 数组), `path_prefix`, `created_at`, `expires_at`, `last_used_at` |
 | `audit_logs` | 管理操作与安全事件不可篡改审计日志 | `id`, `ts`, `action`, `user_email`, `ip`, `details` (JSON), `created_at` |
@@ -225,7 +225,7 @@ pnpm exec wrangler d1 execute img-host --command "SELECT id, type, name, status,
 pnpm exec wrangler d1 execute img-host --command "SELECT path, provider_id, external_id, size_bytes FROM path_providers LIMIT 10;" --env production
 
 # 3. 检查迁移任务执行进度
-pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, start_time, last_update FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
+pnpm exec wrangler d1 execute img-host --command "SELECT id, status, source_repo_id, target_repo_id, total_files, migrated_files, failed_files, start_time, last_update FROM migration_tasks ORDER BY last_update DESC LIMIT 5;" --env production
 
 # 4. 查看缓存变体记录
 pnpm exec wrangler d1 execute img-host --command "SELECT path, variant_url FROM cache_variants LIMIT 10;" --env production
@@ -233,6 +233,8 @@ pnpm exec wrangler d1 execute img-host --command "SELECT path, variant_url FROM 
 # 5. 查看审计日志
 pnpm exec wrangler d1 execute img-host --command "SELECT ts, action, user_email, ip FROM audit_logs ORDER BY ts DESC LIMIT 10;" --env production
 ```
+
+> **存量数据库增量迁移**：新建数据库直接执行 [`scripts/schema.sql`](../../scripts/schema.sql) 即可；已有 D1 数据库升级时，请依次执行 [`scripts/migrations/001_add_missing_indexes.sql`](../../scripts/migrations/001_add_missing_indexes.sql) 与 [`scripts/migrations/002_add_migration_task_progress.sql`](../../scripts/migrations/002_add_migration_task_progress.sql)（为 `migration_tasks` 补充 `total_files`、`migrated_files`、`failed_files` 累计进度字段）。
 
 ---
 

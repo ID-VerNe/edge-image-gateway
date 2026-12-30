@@ -2,7 +2,7 @@
 
 ## 概述
 
-Edge Image Gateway 采用了可插拔的**多存储后端（Multi-Provider）与多仓库（Multi-Repo）**架构。系统支持在多个 GitHub 仓库、Google Drive、S3/R2 或内存存储之间进行透明的读写路由与容量负载均衡，实现存储空间的无限水平扩展与异构云存储的统一接入。
+Edge Image Gateway 采用了**多仓库（Multi-Repo）**存储路由架构，支持在多个 GitHub 私有/公开仓库之间进行透明的读写路由、容量负载均衡与跨仓库热迁移，实现存储空间的水平扩展。
 
 ---
 
@@ -12,15 +12,14 @@ Edge Image Gateway 采用了可插拔的**多存储后端（Multi-Provider）与
 
 ```
 +-------------------+       +-----------------------+
-|     providers     | 1   N |    path_providers     |
-| (GitHub/GDrive/S3)|<------| (path -> provider_id) |
-+-------------------+       +-----------------------+
-          |                             |
-          |兼容                         |兼容
-          v                             v
-+-------------------+       +-----------------------+
 |       repos       | 1   N |         paths         |
 | (GitHub 多仓库)    |<------| (path -> repo_id)     |
++-------------------+       +-----------------------+
+          ^                             ^
+          |兼容                         |兼容
++-------------------+       +-----------------------+
+|     providers     | 1   N |    path_providers     |
+|  (type='github')  |<------| (path -> provider_id) |
 +-------------------+       +-----------------------+
 ```
 
@@ -187,7 +186,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 1. **发起迁移**：在管理面板中选择源仓库与目标仓库，或调用 `POST /admin/api/repos/:id/migrate`。
 2. **状态流转**：源仓库自动标记为 `draining`（可读不可写），目标仓库接收新文件。
-3. **断点续传**：利用 GitHub Tree API 遍历文件，逐个复制、验证并更新 D1 索引；若触发 GitHub 速率限制，任务会自动暂停并在下次 Cron 调度中自动恢复。
+3. **累计进度与断点续传**：利用 GitHub Tree API 遍历文件，逐个复制、验证并更新 D1 索引，同时在 `migration_tasks` 表中持久化累计进度（`total_files`、`migrated_files`、`failed_files`，存量数据库升级需执行 `scripts/migrations/002_add_migration_task_progress.sql`）；若触发 GitHub 速率限制，任务会自动暂停并在下次 Cron 调度中自动恢复，或通过 `POST /admin/api/repos/migrations/:jobId/resume` 手动恢复。
 4. **清理与注销**：全量搬迁完成后，可安全删除或归档源仓库。
 
 ---
@@ -196,9 +195,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 1. **容量规划**：
    - GitHub 单仓库推荐上限为 **5GB**，避免单仓库历史 Commit 记录过大导致 API 响应减慢。
-   - Google Drive 单盘容量建议规划在 15GB ~ 2TB 范围内。
-2. **混合存储策略**：
-   - 生产主站图片写入 GitHub 或 Google Drive。
-   - 结合 Cloudflare R2 缓存层（`r2Cache`），高频访问图片由 R2 与 CDN 边缘节点直接命中，减少对后端 API 的请求配额消耗。
+2. **缓存与配额优化**：
+   - 结合 Cloudflare R2 缓存层（`r2Cache`），高频访问的缩放变体由 R2 与 CDN 边缘节点直接命中，显著减少对 GitHub API 的回源配额消耗。
 3. **D1 数据安全**：
    - 定期通过 `wrangler d1 export` 备份 D1 数据库。

@@ -40,7 +40,7 @@ Edge Image Gateway 官方完整技术文档与架构索引。
 | 场景 | 对应核心文档 |
 |------|-------------|
 | 从零初始化 D1 数据库并部署生产环境 | [部署指南](deployment/deployment.md) |
-| 配置 GitHub / Google Drive 存储提供者 | [多仓库与存储管理](features/multi-repo.md) |
+| 配置多 GitHub 仓库与容量路由 | [多仓库与存储管理](features/multi-repo.md) |
 | 配置独立 Resize Worker 与 PHP 流式大图后端 | [配置说明](deployment/configuration.md) |
 | 设置防盗链与 HMAC 签名防篡改 | [安全防护](security/security.md) |
 | 排查缩放降级、限流封禁与 Telegram 告警 | [事故处理手册](security/runbook.md) |

@@ -2,9 +2,9 @@
 
 ## 1. 项目概述
 
-**Edge Image Gateway** 是一个基于 **Cloudflare Workers + Hono** 构建的企业级边缘多存储图片网关。它打破了传统单一存储绑定的局限，采用**可插拔存储提供者（Pluggable Storage Providers）**架构，支持将 **GitHub 私有仓库**、**Google Drive** 及 **S3** 等作为低成本、高可靠的存储后端。
+**Edge Image Gateway** 是一个基于 **Cloudflare Workers + Hono** 构建的企业级边缘多仓库图片网关。系统通过统一路由层（`repoRouter`）与 `GitHubService` 支持将多个 **GitHub 私有仓库**作为低成本、高可靠的存储后端，并自动完成容量调度与跨仓库热迁移。
 
-系统集成了**独立双引擎图片缩放（Standalone Image Resizing & PHP Stream Backend）**、**纯 JS 零依赖元数据隐私脱敏**、**D1 唯一权威数据库**、**多级协同缓存**、**精细化安全防护**以及**全功能 Web SPA 管理面板**，为现代 Web 应用提供 Serverless 免运维的边缘图片分发网关。
+系统集成了**独立双引擎图片缩放（Standalone Image Resizing & PHP Stream Backend）**、**纯 JS 零依赖元数据隐私脱敏**、**D1 唯一权威数据库**、**多级协同缓存**、**精细化安全防护**以及**全功能 Web SPA 管理面板**（含内容哈希不可变静态资源与首屏并行加载），为现代 Web 应用提供 Serverless 免运维的边缘图片分发网关。
 
 ---
 
@@ -24,11 +24,11 @@ graph TD
 
     CF_Edge --> CF_Workers
 
-    subgraph ProvidersLayer ["可插拔存储层 (ProviderRegistry - 30s Isolate 缓存)"]
-        GH_Provider["GitHubProvider (唯一后端)"]
+    subgraph StorageLayer ["多仓库路由层 (repoRouter - 30s Isolate 内存缓存)"]
+        GH_Service["GitHubService (REST API v3，唯一后端)"]
     end
 
-    CF_Workers --> ProvidersLayer
+    CF_Workers --> StorageLayer
 
     subgraph ResizerCluster ["图片缩放集群 (替代已废弃的 cf.image 回环)"]
         Resize_Worker["IMAGE_RESIZE_WORKER (Service Binding)"]
@@ -123,7 +123,7 @@ sequenceDiagram
     participant Worker as Gateway Worker
     participant L1 as Workers Cache (L1)
     participant L2 as R2 Cache (L2)
-    participant Storage as 存储后端 (GitHub/Drive)
+    participant Storage as 存储后端 (GitHub)
     participant Resizer as 缩放引擎 (Service Binding / PHP)
     participant Admin as Telegram / 运维监控
 
@@ -198,7 +198,7 @@ sequenceDiagram
 | `auth_tokens` | API 认证令牌 | `token`, `name`, `permissions`, `path_prefix`, `expires_at`, `last_used_at` |
 | `audit_logs` | 管理操作审计日志 | `id`, `ts`, `action`, `user_email`, `ip`, `details` |
 | `system_config` | 系统全局运行时配置 | `key`, `value`, `updated_at` |
-| `migration_tasks`| 跨存储迁移任务状态 | `id`, `source_path`, `target_path`, `status`, `file_size`, `error` |
+| `migration_tasks`| 跨仓库迁移与文件移动任务状态 | `id`, `source_path`, `target_path`, `status`, `file_size`, `source_repo_id`, `target_repo_id`, `total_files`, `migrated_files`, `failed_files`, `error` |
 | `cache_variants` | 缓存变体跟踪索引 | `id`, `path`, `variant_url`, `created_at` |
 
 ---
@@ -227,20 +227,20 @@ KV **不再存储任何业务元数据**，仅在以下场景作为瞬态计数�
 └────────────────────────────┬─────────────────────────────┘
                              │ (L2 未命中)
 ┌────────────────────────────▼─────────────────────────────┐
-│ 存储提供者回源 (GitHub / Google Drive / S3)               │
+│ 存储后端回源 (GitHub 多仓库)                              │
 └────────────────────────────┬─────────────────────────────┘
                              │ (回源处理后写入 L2/L1)
 ┌────────────────────────────▼─────────────────────────────┐
 │ L3: 浏览器强缓存 (Cache-Control: public, max-age=604800)  │
 └──────────────────────────────────────────────────────────┘
-│ L4: Provider 内存缓存 (Worker Isolate 内存，30s TTL)      │
+│ L4: 仓库路由内存缓存 (Worker Isolate 内存，30s TTL)       │
 └──────────────────────────────────────────────────────────┘
 ```
 
 1. **L1 Workers Cache**：Cloudflare 边缘缓存，7 天 TTL，极速响应。
-2. **L2 R2 Cache**：针对 `w`、`h`、`q`、`fit` 等处理变体，按参数排序键持久化到 R2，回源命中后自动回填 L1。
-3. **L3 Browser Cache**：向客户端输出 `immutable` 长缓存响应头。
-4. **L4 In-Memory Cache**：Worker Isolate 内存中缓存 Provider 实例及 D1 路由规则 30 秒。
+2. **L2 R2 Cache**：针对归一化后的 `w`、`h`、`q`、`fit`、`g`、`enlarge`（`dpr` 折算进 `w`/`h`）等处理变体，按规范参数键持久化到 R2，回源命中后自动回填 L1。
+3. **L3 Browser Cache**：向客户端输出 `immutable` 长缓存响应头（管理面板静态资源 `/admin/assets/:filename` 同样通过内容哈希启用 1 年 `immutable` 缓存，`/admin` HTML 使用 `ETag` + `304` 协商缓存）。
+4. **L4 In-Memory Cache**：Worker Isolate 内存中缓存仓库配置与 D1 路由快照 30 秒。
 
 > **降级防污染保障**：若图片缩放触发 Fallback，响应头强制设为 `max-age=60`，且跳过 R2 写入，确保缩放服务恢复后客户端能立即重新获取缩放图片。
 

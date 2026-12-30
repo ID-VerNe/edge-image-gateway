@@ -27,6 +27,6 @@ Edge Image Gateway 是一个基于 **Cloudflare Workers + Hono** 构建的高性
 
 ## 支持的图片格式与限制
 
-- **支持格式**：`image/png`、`image/jpeg`、`image/webp`、`image/avif`、`image/gif`、`image/svg+xml`
+- **支持上传格式**：`png`、`jpg`、`jpeg`、`gif`、`webp`、`avif`、`svg`、`bmp`、`ico`、`tiff`
 - **单文件大小限制**：默认 **25MB**
-- **缩放输出格式**：`webp`、`avif`、`jpeg`、`png`（支持质量、宽度、高度、裁剪模式调节）
+- **缩放输出格式**：统一输出 `image/webp`（支持 `w`、`h`、`q`、`fit`、`g`/`gravity`、`dpr`、`enlarge` 参数，自动应用 JPEG EXIF 方向，无变更静态 WebP 解码前直通）

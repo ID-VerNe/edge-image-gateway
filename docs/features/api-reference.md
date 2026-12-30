@@ -38,7 +38,7 @@ GET /{path}
 | `dpr` | number | `1` | 设备像素比缩放倍数（允许范围 `1`–`4`，越界自动收敛），网关在 `[16, 4096]` 收敛前将其乘入 `w`/`h`。无尺寸时自动丢弃 |
 | `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再裁剪）；无尺寸时会被自动丢弃 |
 
-> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，统一输出 WebP 格式，并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。两套后端均会在裁剪与缩放前自动应用 JPEG EXIF 方向（Orientation 1–8）；对于静态 WebP 无变更请求支持解码前直通（passthrough）。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
+> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，**统一输出 `image/webp` 格式**（不支持 `f` / `format` 参数，传入时会被忽略且不参与缓存键），并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。两套后端均会在裁剪与缩放前自动应用 JPEG EXIF 方向（Orientation 1–8）；对于静态 WebP 无变更请求支持解码前直通（passthrough）。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
 
 **诊断响应头**
 
@@ -85,7 +85,7 @@ curl "https://image.example.com/images/photo.jpg?w=1200&h=800&fit=cover&enlarge=
 
 ## 管理 API
 
-管理 API 端点需要管理员认证，所有端点以 `/admin` 为前缀（公开静态资源 `/admin/assets/:filename` 除外）。
+管理 API 端点需要管理员认证，所有端点以 `/admin` 为前缀（公开静态资源 `GET /admin/assets/:filename` 除外，该端点仅提供由 `pnpm build:admin-assets` 生成的内容哈希 CSS/JS 并附带 `Cache-Control: public, max-age=31536000, immutable`，未知文件名返回 `404`）。
 
 ### 认证方式
 
@@ -108,7 +108,7 @@ DELETE /admin/api/repos/:id              # 删除仓库配置
 POST   /admin/api/repos/route/write      # 切换写仓库
 POST   /admin/api/repos/:id/sync         # 从 GitHub 同步仓库文件统计
 POST   /admin/api/repos/:id/migrate      # 启动跨仓库数据迁移任务
-GET    /admin/api/repos/migrations/:jobId # 查询迁移任务进度
+GET    /admin/api/repos/migrations/:jobId # 查询迁移任务进度（含 totalFiles / migratedFiles / failedFiles）
 POST   /admin/api/repos/migrations/:jobId/resume # 恢复暂停的迁移任务
 ```
 

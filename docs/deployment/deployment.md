@@ -45,7 +45,7 @@ pnpm exec wrangler d1 create img-host
 
 ### 4. 创建 Cloudflare R2 存储桶（可选，推荐）
 
-用于缓存图片缩放变体与加速分发，降低源端 GitHub / Google Drive 请求频率：
+用于缓存图片缩放变体与加速分发，降低源端 GitHub API 请求频率：
 
 ```bash
 pnpm exec wrangler r2 bucket create img-host-cache
@@ -57,16 +57,16 @@ pnpm exec wrangler r2 bucket create img-host-cache
 
 项目支持免付费 Cloudflare Image Resizing 方案：
 
-1. **方案 A：独立纯 JS 缩放 Worker（默认推荐）**
-   - 项目内置 [workers/image-resize-worker](../../workers/image-resize-worker/)。
+1. **方案 A：独立缩放 Worker（默认推荐）**
+   - 项目内置 [workers/image-resize-worker](../../workers/image-resize-worker/)（WASM 解码/编码 + SIMD128 缩放 + EXIF 自动定向 + 静态 WebP 直通）。
    - 在主项目中配置 Service Binding：
      ```toml
      services = [
        { binding = "IMAGE_RESIZE_WORKER", service = "img-resize-worker" }
      ]
      ```
-2. **方案 B：外部 PHP / libvips 缩放代理（适用于 24MP+ 高清大图）**
-   - 部署 PHP 缩放服务端（如 [workers/resize-proxy](../../workers/resize-proxy/)），在 `wrangler.toml` 中配置 `RESIZE_PHP_URL = "https://resize-proxy.example.com/resize"`。
+2. **方案 B：外部 PHP 缩放代理（适用于 24MP+ 高清大图）**
+   - 部署 PHP 缩放服务端（`workers/image-resize-worker/php/resize.php`）及代理 Worker（[workers/resize-proxy](../../workers/resize-proxy/)），在 `wrangler.toml` 中配置 `RESIZE_PHP_URL = "https://resize-proxy.example.com/resize"`。
    - 配置通信鉴权 Secret：`pnpm exec wrangler secret put RESIZE_API_KEY --env production`。
 
 ---
@@ -84,7 +84,7 @@ pnpm install
 ### 2. 配置 wrangler.toml
 
 ```bash
-copy wrangler.toml.example wrangler.toml
+cp wrangler.toml.example wrangler.toml
 ```
 
 编辑 `wrangler.toml`，配置 D1 数据库 ID、R2 缓存桶名称、自定义域名及基础环境变量。
@@ -112,7 +112,7 @@ pnpm exec wrangler secret put TELEGRAM_CHAT_ID --env production
 pnpm exec wrangler secret put SENTRY_DSN --env production
 ```
 
-### 4. 初始化 D1 数据库 Schema
+### 4. 初始化与迁移 D1 数据库 Schema
 
 在首次部署前，必须执行建表脚本 [scripts/schema.sql](../../scripts/schema.sql)：
 
@@ -122,9 +122,23 @@ pnpm exec wrangler d1 execute img-host --file=scripts/schema.sql --env productio
 
 该脚本将自动初始化 `repos`、`paths`、`providers`、`path_providers`、`migration_tasks`、`cache_variants`、`auth_tokens`、`audit_logs` 和 `system_config` 等核心表。
 
+若是从旧版本升级已有 D1 数据库，在部署新版 Worker 之前请按顺序执行增量迁移脚本：
+
+```bash
+# 1. 幂等补充缺失索引
+pnpm exec wrangler d1 execute img-host --file=scripts/migrations/001_add_missing_indexes.sql --env production
+
+# 2. 为 migration_tasks 补充累计进度字段（total_files / migrated_files / failed_files，仅需执行一次）
+pnpm exec wrangler d1 execute img-host --file=scripts/migrations/002_add_migration_task_progress.sql --env production
+```
+
 ### 5. 部署到生产环境
 
 ```bash
+# 若修改过管理面板样式或脚本，先重新生成哈希静态产物
+pnpm build:admin-assets
+
+# 发布到生产环境
 pnpm exec wrangler deploy --env production
 ```
 

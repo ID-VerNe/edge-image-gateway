@@ -22,15 +22,15 @@
                     └────────────────────┬────────────────────┘
                                          │
                     ┌────────────────────▼────────────────────┐
-                    │        ProviderRegistry 调度中心        │
-                    │  • 30s Isolate 内存缓存                 │
+                    │           repoRouter 调度中心           │
+                    │  • 30s Isolate 内存快照缓存             │
                     │  • resolveForRead / resolveForWrite     │
                     └─────────┬─────────────────────┬─────────┘
                               │                     │
       ┌───────────────────────▼────────┐   ┌────────▼───────────────────────┐
-      │   可插拔存储提供者 (Providers)  │   │     双引擎图片缩放与降级       │
-      │ • GitHubProvider (REST v3)     │   │ • IMAGE_RESIZE_WORKER (Binding)│
-      │ • 唯一后端                      │   │ • RESIZE_PHP_URL (PHP 流式代理)│
+      │      GitHub 存储后端层         │   │     双引擎图片缩放与降级       │
+      │ • GitHubService (REST v3)      │   │ • IMAGE_RESIZE_WORKER (Binding)│
+      │ • 批量树删除 & 配额监控         │   │ • RESIZE_PHP_URL (PHP 流式代理)│
       └───────────────┬────────────────┘   │ • X-Resize-Fallback & 60s 短TTL│
                       │                     └────────────────┬───────────────┘
                       │                                     │
@@ -194,11 +194,12 @@ CREATE TABLE IF NOT EXISTS path_providers (
     repo_id TEXT,
     size_bytes INTEGER,
     hash TEXT,
-    external_id TEXT,             -- 存储源特定 ID (如 Google Drive fileId)
+    external_id TEXT,             -- 存储源特定外部 ID
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (provider_id) REFERENCES providers(id)
 );
 CREATE INDEX IF NOT EXISTS idx_path_providers_provider_id ON path_providers(provider_id);
+CREATE INDEX IF NOT EXISTS idx_path_providers_repo_id ON path_providers(repo_id);
 
 -- 5. API 认证令牌表
 CREATE TABLE IF NOT EXISTS auth_tokens (
@@ -230,20 +231,36 @@ CREATE TABLE IF NOT EXISTS system_config (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 8. 跨存储迁移任务
+-- 8. 跨仓库迁移与文件移动任务（已有库升级需执行 scripts/migrations/002_add_migration_task_progress.sql）
 CREATE TABLE IF NOT EXISTS migration_tasks (
     id TEXT PRIMARY KEY,
     source_path TEXT NOT NULL,
     target_path TEXT NOT NULL,
-    status TEXT NOT NULL,
+    status TEXT NOT NULL, -- pending, copied, verified, src_deleted, indexed, running, paused, done, failed
     file_size INTEGER,
     source_repo_id TEXT,
     target_repo_id TEXT,
+    total_files INTEGER NOT NULL DEFAULT 0,
+    migrated_files INTEGER NOT NULL DEFAULT 0,
+    failed_files INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     start_time DATETIME NOT NULL,
     last_update DATETIME NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_migration_tasks_status ON migration_tasks(status);
+
+-- 9. 缓存变体跟踪表（用于精准联动清除边缘缓存）
+CREATE TABLE IF NOT EXISTS cache_variants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    variant_url TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(path, variant_url)
+);
+CREATE INDEX IF NOT EXISTS idx_cache_variants_path ON cache_variants(path);
 ```
+
+> **D1 守卫与增量迁移**：依赖 D1 的管理路由由 [`src/middleware/requireD1.ts`](../../src/middleware/requireD1.ts) 统一守卫（未绑定 `DB` 时返回 `503 Service Unavailable`）。存量数据库升级请按顺序执行 [`scripts/migrations/001_add_missing_indexes.sql`](../../scripts/migrations/001_add_missing_indexes.sql) 与 [`scripts/migrations/002_add_migration_task_progress.sql`](../../scripts/migrations/002_add_migration_task_progress.sql)。
 
 ---
 
@@ -270,8 +287,8 @@ sequenceDiagram
     participant MW as 中间件 (限流/Token鉴权)
     participant Upload as Upload Handler
     participant Processor as pure-JS stripMetadata
-    participant Registry as ProviderRegistry
-    participant Provider as StorageProvider
+    participant Router as repoRouter
+    participant GitHub as GitHubService
     participant D1 as Cloudflare D1
 
     Client->>MW: POST /admin/api/upload (multipart/form-data)
@@ -281,12 +298,12 @@ sequenceDiagram
     Upload->>Upload: 计算 SHA-256 哈希
     Upload->>Processor: stripMetadata(buffer, mimeType)
     Processor-->>Upload: 返回脱敏后 ArrayBuffer
-    Upload->>Registry: resolveForWrite(size)
-    Registry-->>Upload: 选定活跃且容量充足的 Provider
-    Upload->>Provider: putFile(finalPath, cleanBuffer, mime)
-    Provider-->>Upload: 上传成功 (sha, externalId)
-    Upload->>D1: dbService.recordFileAddition(path, providerId, size, hash)
-    Note over Upload,D1: 原子更新 D1 path_providers 并相对增加 used_bytes
+    Upload->>Router: resolveForWrite(env, size)
+    Router-->>Upload: 选定活跃且容量充足的 GitHub 仓库
+    Upload->>GitHub: putFile(finalPath, cleanBuffer, repo)
+    GitHub-->>Upload: 上传成功 (sha)
+    Upload->>D1: dbService.recordFileAddition(path, repoId, size, hash)
+    Note over Upload,D1: 原子更新 D1 paths 并累加仓库 used_bytes
     Upload->>D1: 写入 D1 audit_logs 审计记录
     Upload-->>Client: 200 OK { url, fullUrl, path, sha256, size }
 ```
@@ -303,8 +320,8 @@ sequenceDiagram
     participant L1 as Workers Cache (L1)
     participant L2 as R2 Bucket (L2)
     participant Handler as Image Handler
-    participant Registry as ProviderRegistry
-    participant Storage as 后端存储源
+    participant Router as repoRouter
+    participant Storage as GitHubService
     participant Resizer as 缩放引擎 (Service / PHP)
 
     User->>MW: GET /photos/pic.jpg?w=600&q=80
@@ -319,9 +336,9 @@ sequenceDiagram
             Handler->>L1: ctx.waitUntil(cache.put)
             Handler-->>User: 200 OK (X-Cache: R2-HIT)
         else L2 未命中
-            Handler->>Registry: resolveForRead(path)
-            Registry-->>Handler: 返回对应 StorageProvider
-            Handler->>Storage: provider.getRaw(path)
+            Handler->>Router: resolveForRead(path, env)
+            Router-->>Handler: 返回目标 GitHub 仓库配置
+            Handler->>Storage: fetchFromGitHub(path, repo)
             Storage-->>Handler: 200 OK 原始图片数据
             Handler->>Resizer: 执行缩放处理 (Worker / PHP 流式)
             alt 缩放成功

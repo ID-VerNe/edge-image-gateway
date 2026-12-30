@@ -21,7 +21,7 @@ cd edge-image-gateway
 pnpm install
 
 # 3. 复制本地开发配置文件
-copy wrangler.toml.example wrangler.toml
+cp wrangler.toml.example wrangler.toml
 
 # 4. 初始化本地 D1 数据库（如需要本地调试数据库）
 pnpm exec wrangler d1 execute DB --local --file=scripts/schema.sql
@@ -41,73 +41,81 @@ edge-image-gateway/
 ├── src/
 │   ├── index.ts                      # 入口：应用初始化、安全响应头分流、全局中间件、Cron 触发器
 │   ├── routes/
-│   │   ├── admin.ts                  # 管理面板路由聚合（HTML 视图 + API）
-│   │   ├── image.ts                  # 图片处理核心路由（GET/POST/DELETE、缩放降级管线、R2 缓存）
+│   │   ├── admin.ts                  # 管理面板路由聚合（HTML 视图、ETag/304、哈希静态资源 + API）
+│   │   ├── image.ts                  # 图片处理核心路由（参数归一化、缩放降级管线、L1/L2 缓存）
 │   │   └── admin/
 │   │       ├── api/
 │   │       │   ├── audit.ts          # 审计日志 API
-│   │       │   ├── backfill.ts       # 路径索引回填
 │   │       │   ├── files.ts          # 文件管理主路由
-│   │       │   ├── providers.ts      # 存储提供商 (Providers) 管理 API
-│   │       │   ├── repos.ts          # 仓库管理 API
-│   │       │   ├── stats.ts          # 统计指标 API
-│   │       │   ├── upload.ts         # 管理面板上传 API
+│   │       │   ├── repos.ts          # 仓库管理、同步与跨仓库迁移 API
+│   │       │   ├── stats.ts          # 统计指标与 API Token 管理 API
+│   │       │   ├── upload.ts         # 管理面板与 API 上传（魔数校验、去重、脱敏）
 │   │       │   └── files/
-│   │       │       ├── mutate.ts     # 文件删除与修改
+│   │       │       ├── mutate.ts     # 文件删除（含批量树删除）、移动与重命名
 │   │       │       ├── query.ts      # 文件分页与路径检索
 │   │       │       └── share.ts      # 分享链接签名管理
-│   │       ├── scripts/              # 管理面板前端交互脚本（Vanilla TS 渲染）
+│   │       ├── scripts/              # 管理面板前端交互脚本（Vanilla JS 模板拼接）
 │   │       │   ├── actions.ts        # 前端操作聚合
-│   │       │   ├── events.ts         # 事件监听
-│   │       │   ├── navigation.ts     # 单页路由切换
-│   │       │   ├── render.ts         # 模板渲染
+│   │       │   ├── events.ts         # 事件监听与 Lightbox 缩放构建器
+│   │       │   ├── modals.ts         # 模态框、焦点管理与移动端抽屉导航
+│   │       │   ├── navigation.ts     # Hash 路由切换与首屏并行加载
+│   │       │   ├── render.ts         # 列表/网格视图与文件树渲染
 │   │       │   ├── selection.ts      # 批量选择控制
 │   │       │   ├── state.ts          # 前端状态存储
-│   │       │   ├── utils.ts          # 辅助工具
-│   │       │   └── actions/          # 具体交互动作
+│   │       │   ├── utils.ts          # 辅助工具与 XSS 转义
+│   │       │   └── actions/          # 具体交互动作（fileActions / repoActions / shareActions / tokenActions）
+│   │       ├── assets.generated.ts   # `pnpm build:admin-assets` 生成的内容哈希 CSS/JS 产物
+│   │       ├── formHelpers.ts        # 表单字段与无障碍辅助组件
 │   │       ├── partials.ts           # HTML 模板骨架
-│   │       ├── scripts.ts            # 前端打包脚本注入
-│   │       └── styles.ts             # 管理后台样式
+│   │       ├── scripts.ts            # 前端脚本文本聚合
+│   │       ├── styles.ts             # 管理后台样式
+│   │       └── uiHelpers.ts          # SVG 图标与按钮渲染辅助
 │   ├── middleware/
-│   │   ├── adminAuth.ts              # 管理员认证（Cloudflare Access / TOTP）
+│   │   ├── adminAuth.ts              # 管理员认证（Cloudflare Access JWT / admin_session / Bearer Token）
 │   │   ├── rateLimit.ts              # 双桶限流与 404 IP 自动封禁
 │   │   ├── referer.ts                # 防盗链白名单验证
+│   │   ├── requireD1.ts              # D1 绑定可用性检查守卫
 │   │   └── signature.ts              # HMAC 请求签名验证与紧急熔断检查
-│   ├── providers/                    # 可插拔存储提供商抽象层
-│   │   ├── types.ts                  # StorageProvider 接口与通用定义
-│   │   ├── registry.ts               # Provider 注册中心与生命周期管理
-│   │   └── github/
-│   │       └── GitHubProvider.ts     # GitHub 存储后端实现
 │   ├── services/
-│   │   ├── cron.ts                   # 定时任务（容量同步、健康检查）
+│   │   ├── cron.ts                   # 定时任务（容量同步、迁移任务自动恢复）
 │   │   ├── database.ts               # D1 数据库 CRUD 封装层
-│   │   ├── github.ts                 # GitHub API 客户端
-│   │   ├── repoMigration.ts          # 跨仓库/跨存储提供商数据迁移引擎
-│   │   └── repoRouter.ts             # 多仓库/多存储路由引擎
+│   │   ├── github.ts                 # GitHub API 客户端（含 Git Tree 批量删除）
+│   │   ├── repoMigration.ts          # 跨仓库数据迁移引擎（支持累计进度与断点续传）
+│   │   └── repoRouter.ts             # 多仓库读写路由与 30s 内存快照缓存
 │   ├── utils/
+│   │   ├── accessControl.ts          # Cloudflare Access JWKS 拉取与并发合并验证
 │   │   ├── cache.ts                  # 缓存策略与 Purge 逻辑
 │   │   ├── configCheck.ts            # Zod 启动自检与配置校验
 │   │   ├── escape.ts                 # HTML / JS 转义安全工具
 │   │   ├── favicon.ts                # 静态 Favicon Base64
-│   │   ├── hash.ts                   # 哈希工具
+│   │   ├── githubError.ts            # GitHub API 错误归一化
+│   │   ├── hash.ts                   # SHA-256 哈希工具
 │   │   ├── hmac.ts                   # HMAC-SHA256 签名工具
-│   │   ├── imageProcessor.ts         # EXIF 剥离与图片元数据提取
+│   │   ├── imageProcessor.ts         # 纯 JS EXIF 剥离与无符号 PNG Chunk 解析
 │   │   ├── logger.ts                 # 结构化日志工具
 │   │   ├── mime.ts                   # MIME 类型映射
 │   │   ├── notifications.ts          # Telegram 告警推送与 4h 节流去重
-│   │   ├── path.ts                   # 路径标准化处理
-│   │   └── r2Cache.ts                # R2 缓存层集成
+│   │   ├── path.ts                   # 路径标准化与点段（`.`/`..`）安全拦截
+│   │   ├── r2Cache.ts                # R2 缓存层集成
+│   │   └── transformParams.ts        # 图片变换参数归一化、边界收敛与 DPR 折算
 │   └── types/
 │       └── env.d.ts                  # Worker Bindings & Environment 类型定义
 ├── workers/
-│   ├── image-resize-worker/          # 纯 JS 图片缩放独立 Worker
-│   └── resize-proxy/                 # PHP / libvips 图片缩放代理服务端
+│   ├── image-resize-worker/          # WASM SIMD128 图片缩放独立 Worker（含 PHP 后端）
+│   └── resize-proxy/                 # 外部 PHP 图片缩放代理 Worker
 ├── scripts/
+│   ├── build-admin-assets.mjs        # 管理面板 CSS/JS 压缩打包与内容哈希生成
+│   ├── check-docs-contracts.mjs      # 文档与线上源码契约一致性校验
+│   ├── check-docs-links.mjs          # Markdown 相对链接与绝对路径体检
+│   ├── check-eol.mjs                 # Git 索引 LF 换行符与二进制白名单校验
+│   ├── migrations/
+│   │   ├── 001_add_missing_indexes.sql       # 幂等补充索引
+│   │   └── 002_add_migration_task_progress.sql # 补充 migration_tasks 累计进度列
 │   ├── sign.ts                       # CLI 签名生成辅助脚本
 │   └── schema.sql                    # D1 数据库全量建表 Schema
 ├── tests/                            # Vitest 测试套件
-├── wrangler.toml.example             # 配置文件示例模板
-├── wrangler.toml                     # 运行时配置文件
+├── wrangler.ci.toml                  # CI 与本地验证用无密钥配置模板
+├── wrangler.toml.example             # 本地开发配置示例模板
 ├── package.json
 ├── tsconfig.json
 └── vitest.config.ts
@@ -241,13 +249,31 @@ export type AppEnvironment = {
 
 1. `repos`：GitHub 仓库池管理与配额限制
 2. `paths`：URL 路径到 GitHub 仓库的热映射
-3. `providers`：统一存储提供商（GitHub, Google Drive, S3, Memory）
-4. `path_providers`：提供商级路径映射（含外部文件 ID 如 Google Drive fileId）
-5. `migration_tasks`：跨仓库/提供商异步迁移任务与断点进度
+3. `providers`：存储提供商元信息表（当前仅支持 `github`）
+4. `path_providers`：提供商级路径映射（向后兼容保留）
+5. `migration_tasks`：跨仓库迁移与文件移动异步任务（含 `total_files`、`migrated_files`、`failed_files` 累计进度）
 6. `cache_variants`：图片缩放变体 URL 跟踪记录
 7. `auth_tokens`：API 访问令牌与细粒度权限
 8. `audit_logs`：管理员操作审计日志
 9. `system_config`：系统运行时动态配置表
+
+存量 D1 数据库升级时，按顺序执行 `scripts/migrations/` 下的增量脚本：
+- [`scripts/migrations/001_add_missing_indexes.sql`](../../scripts/migrations/001_add_missing_indexes.sql)：幂等补充查询索引。
+- [`scripts/migrations/002_add_migration_task_progress.sql`](../../scripts/migrations/002_add_migration_task_progress.sql)：为 `migration_tasks` 新增累计进度列（仅需执行一次）。
+
+---
+
+## 管理面板静态资源构建
+
+管理面板的 CSS 与客户端 JS 由 [`scripts/build-admin-assets.mjs`](../../scripts/build-admin-assets.mjs) 打包压缩，并生成带 12 位 SHA-256 内容哈希的静态产物 [`src/routes/admin/assets.generated.ts`](../../src/routes/admin/assets.generated.ts)（线上通过 `/admin/assets/:filename` 以 `Cache-Control: public, max-age=31536000, immutable` 对外提供）。
+
+**每次修改 `src/routes/admin/styles.ts` 或 `src/routes/admin/scripts/*` 后，必须重新运行：**
+
+```bash
+pnpm build:admin-assets
+```
+
+并将更新后的 `src/routes/admin/assets.generated.ts` 一并提交。
 
 ---
 
@@ -274,13 +300,17 @@ pnpm check
 # 运行 TypeScript 类型检查
 pnpm typecheck
 
-# 校验 Markdown 文档链接
+# 校验 Markdown 文档链接与线上契约一致性
 pnpm check:docs
+pnpm check:docs-contracts
+
+# 重新打包管理面板哈希静态资产
+pnpm build:admin-assets
 
 # Wrangler 生产打包干跑校验（使用 wrangler.ci.toml）
 pnpm check:bundle
 
-# 运行全部测试
+# 运行全部测试（本地若无 wrangler.toml，可先执行 cp wrangler.ci.toml wrangler.toml）
 pnpm test
 
 # 运行 PHP 缩放后端测试（需 PHP 8.3+ 与 gd 扩展）

@@ -1,6 +1,6 @@
 # Edge Image Gateway
 
-> 基于 Cloudflare Workers 构建的可插拔多存储边缘图片网关，具备图片托管、独立实时缩放、多存储提供者管理、纯 JS 元数据脱敏、精细化访问控制及现代化管理面板等企业级功能。
+> 基于 Cloudflare Workers 构建的多仓库边缘图片网关，具备图片托管、独立实时缩放（WASM SIMD / PHP 流式）、纯 JS 元数据脱敏、精细化访问控制及现代化管理面板等企业级功能。
 
 <p align="center">
   <img src="https://img.shields.io/badge/runtime-Cloudflare%20Workers-f38020?style=flat-square&logo=cloudflare" alt="Cloudflare Workers">
@@ -58,12 +58,12 @@
 | **多仓库存储** | GitHub REST 客户端 | 通过 [`GitHubService`](src/services/github.ts) 统一封装私有/公开 GitHub 仓库读写、鉴权与配额监控 |
 | **存储调度** | [`repoRouter`](src/services/repoRouter.ts) | 统一仓库路由中心，基于 D1 动态加载配置并维护 30s 内存缓存与读写路由解析 |
 | **权威存储** | D1 唯一主数据库 | 使用 Cloudflare D1 (SQLite) 存储所有仓库、提供者、路径映射、令牌、配置与审计日志，**KV 不再承载业务元数据** |
-| **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。两套后端均不依赖付费 Image Resizing |
+| **图片缩放** | 弹性双引擎 Resizing | WebP 固定走 `IMAGE_RESIZE_WORKER` (Service Binding，WASM SIMD128 + EXIF 自动定向 + 静态 WebP 解码前直通)；JPEG/PNG 在配置了 `RESIZE_PHP_URL` 时优先走 PHP（半双工流式，适合大图），否则回落到 worker。支持 `w`/`h`（16–4096）、`q`（1–100，支持仅传 `q` 重编码）、`fit`（`cover`/`contain`/`inside`/`fill`）、9 点方向裁剪 `g`/`gravity`、`dpr`（1–4）与 `enlarge`（默认不放大），统一输出 WebP |
 | **缩放降级** | 弹性回退与节流告警 | 缩放失败时自动优雅降级为原图输出（`X-Resize-Fallback: auth\|backend\|network\|unsupported`，故障类 60s 短缓存防固化），并通过 [`alertThrottled`](src/utils/notifications.ts) 发送 Telegram 节流告警 |
 | **隐私安全** | 纯 JS 元数据剥离 | [`stripMetadata`](src/utils/imageProcessor.ts) 在边缘无依赖剥离 JPEG APPn (APP1-APP15) 及 PNG 辅助元数据 Chunks |
 | **访问控制** | 多层防御 | Referer 防盗链、HMAC 签名认证、IP 令牌桶限流与 404 惩罚封禁、紧急熔断开关 |
-| **访问控制** | 细粒度 API 令牌 | 支持创建指定权限（读/写/删）、路径前缀限制及有效期的 API 访问令牌 |
-| **管理面板** | Web SPA 管理后台 | 内置管理后台，支持文件树浏览、图片上传、批量管理、跨存储迁移、Token 管理与审计日志 |
+| **访问控制** | 细粒度 API 令牌 | 支持创建指定权限（读/写/删）、路径前缀限制及有效期的 API 访问令牌，基于不透明 SHA-256 ID 撤销 |
+| **管理面板** | Web SPA 管理后台 | 内置现代化管理后台，支持 `pnpm build:admin-assets` 内容哈希静态资源（`/admin/assets/:filename`）与并行启动、上传前 `Optimize (WebP)` 压缩开关、Lightbox 元数据/原图下载/实时缩放 URL 构建器、WCAG 2.2 无障碍与响应式布局、文件树浏览、批量管理、跨仓库迁移、Token 管理与审计日志 |
 | **缓存体系** | 四级缓存联动 | L1 Workers Cache + L2 R2 变体缓存 + L3 Browser Cache + L4 Memory Registry Cache |
 | **可观测性** | 监控与审计 | 结构化 JSON 日志、Telegram 告警（KV 节流去重）、Sentry 异常追踪、GitHub API 配额监控 |
 
@@ -87,15 +87,15 @@
                     │  │ 4. 管理面板鉴权      │ │
                     │  └─────────────────────┘ │
                     │  ┌─── 路由与调度 ───────┐ │
-                    │  │ • ProviderRegistry   │ │
+                    │  │ • repoRouter 调度    │ │
                     │  │ • 纯 JS 元数据剥离   │ │
                     │  │ • 四级缓存协同 (L1-L4)│ │
                     │  └──────────┬──────────┘ │
                     └─────────────┼───────────┘
                                   │
                     ┌─────────────▼─────────────┐
-                    │       GitHubProvider      │
-                    │  (type = "github"，多仓库) │
+                    │       GitHubService       │
+                    │   (REST API v3，多仓库)    │
                     │      Active / Readonly    │
                     └─────────────┬─────────────┘
                                   │
@@ -118,7 +118,7 @@
 
 ### 前置要求
 
-- [Node.js](https://nodejs.org/) >= 18
+- [Node.js](https://nodejs.org/) >= 22 LTS（`wrangler@4.95.0` 要求 `>= 22.0.0`）
 - [pnpm](https://pnpm.io/) >= 9（**项目强制使用 pnpm**，`package.json` 中配置 `pnpm@10.27.0`）
 - [Cloudflare 账号](https://dash.cloudflare.com/)（需 D1, R2, KV, Workers 权限）
 - 至少一个 GitHub 存储仓库与 Personal Access Token（`repo` 权限）
@@ -130,19 +130,23 @@
 git clone <repo-url>
 cd edge-image-gateway
 
-# 2. 安装依赖（必须使用 pnpm）
+# 2. 安装依赖（必须使用 pnpm，同时自动安装本地 Lefthook Git 钩子）
 pnpm install
 
 # 3. 复制配置模板
 cp wrangler.toml.example wrangler.toml
 
-# 4. 初始化本地/远程 D1 数据库结构（已有数据库升级可执行幂等索引迁移）
+# 4. 初始化本地/远程 D1 数据库结构（已有数据库升级可按顺序执行增量迁移）
 pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/schema.sql
 pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/migrations/001_add_missing_indexes.sql
+pnpm exec wrangler d1 execute <DB_ID> --file=./scripts/migrations/002_add_migration_task_progress.sql
 
-# 5. 运行测试与类型检查
-pnpm test
+# 5. 运行代码质量、文档与测试检查
+pnpm check:eol
+pnpm check
+pnpm check:docs
 pnpm typecheck
+pnpm test
 
 # 6. 启动本地开发服务
 pnpm dev
@@ -155,8 +159,17 @@ pnpm dev
 | 命令 | 说明 |
 |------|------|
 | `pnpm dev` | 启动本地开发服务器（热重载） |
-| `pnpm test` | 运行 Vitest 单元测试与集成测试 |
+| `pnpm build:admin-assets` | 重新打包压缩管理面板样式与脚本至内容哈希产物 `src/routes/admin/assets.generated.ts` |
+| `pnpm test` | 运行 Vitest 单元测试与集成测试（本地需存在 `wrangler.toml`，可复制 `wrangler.ci.toml`） |
+| `pnpm test:php` | 运行 PHP 缩放后端测试（需 PHP 8.3+ 与 `gd` 扩展） |
 | `pnpm typecheck` | 运行 TypeScript 类型检查 |
+| `pnpm lint` | 使用 Biome 执行代码检查 |
+| `pnpm format` | 使用 Biome 自动格式化代码 |
+| `pnpm check` | 运行 Biome 严格 CI 检查（lint + format） |
+| `pnpm check:eol` | 校验 Git 索引中文本文件仅使用 LF 换行符 |
+| `pnpm check:docs` | 运行文档链接校验与线上契约校验（`check-docs-links` + `check-docs-contracts`） |
+| `pnpm check:docs-contracts` | 仅校验文档与线上源码（环境变量、变换参数、管理路由）契约一致性 |
+| `pnpm check:bundle` | 使用 `wrangler.ci.toml` 执行生产打包干跑校验 |
 | `pnpm deploy` | 部署到生产环境（映射至 `wrangler deploy --env production`） |
 | `pnpm exec wrangler deploy --env production` | 标准化生产环境部署命令 |
 
@@ -176,45 +189,57 @@ pnpm exec wrangler deploy --env production
 ```
 edge-image-gateway/
 ├── src/
-│   ├── index.ts                  # 入口文件：全局中间件链、路由挂载、Cron 定时任务
-│   ├── providers/                # 可插拔存储提供者层
-│   │   ├── types.ts              # StorageProvider 核心接口定义
-│   │   ├── registry.ts           # ProviderRegistry 注册中心 (30s 内存缓存)
-│   │   └── github/               # GitHubProvider 实现（当前唯一支持的 provider 类型）
+│   ├── index.ts                  # 入口文件：全局中间件链、安全头、路由挂载、Cron 定时任务
 │   ├── routes/
-│   │   ├── image.ts              # 图片路由：分发、双引擎缩放、原图降级、L1/L2 缓存
-│   │   ├── admin.ts              # 管理面板入口 (HTML 渲染与 API 聚合)
-│   │   └── admin/api/            # 管理后台 RESTful API 端点
-│   │       ├── files.ts          # 文件查询与管理
-│   │       ├── repos.ts          # 仓库与存储源管理
-│   │       ├── stats.ts          # 统计指标与 Token 管理
-│   │       ├── audit.ts          # 审计日志查询
-│   │       ├── upload.ts         # 图片上传与去重
-│   │       └── files/            # 文件变更、查询与分享子路由
+│   │   ├── image.ts              # 图片路由：参数归一化、双引擎缩放、原图降级、L1/L2 缓存
+│   │   ├── admin.ts              # 管理面板入口（HTML 渲染、ETag/304、哈希静态资源与 API 聚合）
+│   │   └── admin/
+│   │       ├── assets.generated.ts # `pnpm build:admin-assets` 生成的内容哈希 CSS/JS 静态资源
+│   │       ├── partials.ts       # 管理面板 HTML 模板骨架
+│   │       ├── styles.ts         # 管理面板 CSS 样式源
+│   │       ├── scripts.ts        # 管理面板客户端脚本聚合入口
+│   │       ├── scripts/          # 管理面板 SPA 状态、路由、渲染、模态框与交互动作
+│   │       └── api/              # 管理后台 RESTful API 端点
+│   │           ├── files.ts      # 文件查询与管理
+│   │           ├── repos.ts      # 仓库管理、同步与跨仓库迁移
+│   │           ├── stats.ts      # 统计指标与 API Token 管理
+│   │           ├── audit.ts      # 审计日志查询
+│   │           ├── upload.ts     # 图片上传、魔数校验与 SHA-256 去重
+│   │           └── files/        # 文件变更、查询与分享签名子路由
 │   ├── middleware/
-│   │   ├── rateLimit.ts          # 令牌桶限流与 404 惩罚封禁 (KV)
+│   │   ├── rateLimit.ts          # 双桶令牌桶限流与 404 惩罚封禁 (KV)
 │   │   ├── referer.ts            # Referer / Sec-Fetch-Dest 防盗链
 │   │   ├── signature.ts          # HMAC-SHA256 签名校验与紧急熔断
-│   │   └── adminAuth.ts          # 管理员认证 (Token / CF Access / Session)
+│   │   ├── adminAuth.ts          # 管理员认证 (Token / CF Access JWT / Session)
+│   │   └── requireD1.ts          # D1 绑定可用性守卫中间件
 │   ├── services/
 │   │   ├── database.ts           # D1 数据库访问层 (唯一持久化核心)
-│   │   ├── github.ts             # GitHub REST API 客户端
-│   │   ├── repoRouter.ts         # 多仓库与多 Provider 路由兼容层
-│   │   ├── cron.ts               # Cron 定时任务 (容量同步与迁移检查)
-│   │   └── repoMigration.ts      # 跨存储热迁移引擎
-│   ├── utils/
-│   │   ├── imageProcessor.ts     # 纯 JS 零依赖元数据剥离 (JPEG APPn / PNG Chunks)
-│   │   ├── notifications.ts      # Telegram 告警通知与 KV 节流 (alertThrottled)
-│   │   ├── configCheck.ts        # 基于 Zod 的环境变量启动自检
-│   │   ├── logger.ts             # 结构化日志记录器
-│   │   ├── cache.ts              # 边缘缓存操作与变体管理
-│   │   └── r2Cache.ts            # R2 图片变体缓存层 (L2)
+│   │   ├── github.ts             # GitHub REST API 客户端（含批量树删除与配额监控）
+│   │   ├── repoRouter.ts         # 多仓库读写路由与 30s 内存快照缓存
+│   │   ├── cron.ts               # Cron 定时任务 (容量同步与迁移恢复)
+│   │   └── repoMigration.ts      # 跨仓库热迁移引擎（支持累计进度与断点续传）
+│   └── utils/
+│       ├── transformParams.ts    # 图片变换参数归一化、边界收敛与 DPR 折算
+│       ├── imageProcessor.ts     # 纯 JS 零依赖元数据剥离 (JPEG APPn / PNG Chunks)
+│       ├── notifications.ts      # Telegram 告警通知与 KV 节流 (alertThrottled)
+│       ├── configCheck.ts        # 基于 Zod 的环境变量启动自检
+│       ├── logger.ts             # 结构化日志记录器
+│       ├── cache.ts              # 边缘缓存操作与变体管理
+│       └── r2Cache.ts            # R2 图片变体缓存层 (L2)
+├── workers/
+│   ├── image-resize-worker/      # 独立缩放 Worker（WASM 解码/编码 + SIMD128 缩放 + PHP 后端）
+│   └── resize-proxy/             # 外部 PHP 缩放代理 Worker（Cookie 桥接与本地求解回退）
 ├── scripts/
-│   ├── schema.sql                # D1 数据库建表脚本 (repos, paths, providers, etc.)
+│   ├── schema.sql                # D1 数据库建表脚本
+│   ├── migrations/               # D1 增量迁移脚本（001 索引、002 迁移进度字段）
+│   ├── build-admin-assets.mjs    # 管理面板静态资源打包与哈希生成脚本
+│   ├── check-docs-links.mjs      # Markdown 链接校验脚本
+│   ├── check-docs-contracts.mjs  # 文档与线上源码契约一致性校验脚本
+│   ├── check-eol.mjs             # Git 索引 LF 换行符守卫脚本
 │   └── sign.ts                   # CLI 签名生成工具
 ├── tests/                        # Vitest 单元与集成测试套件
-├── wrangler.toml                 # 实际配置文件 (生产/预览环境绑定)
-└── wrangler.toml.example         # 配置模板文件
+├── wrangler.ci.toml              # 无密钥 CI/本地验证配置模板
+└── wrangler.toml.example         # 本地开发配置模板文件
 ```
 
 ---
@@ -257,9 +282,11 @@ edge-image-gateway/
 
 系统内置现代化 Web 管理后台，访问 `https://{你的域名}/admin` 即可使用。管理后台认证支持三种方式：D1 Bearer API Token（`Authorization: Bearer <token>`）、Cloudflare Access 严格 JWT 校验（需配置 `ADMIN_EMAILS` + `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`），以及通过 Cloudflare Access 验证后由 `SIGN_SECRET`（至少 16 字符）自动签发的 HMAC `admin_session` Cookie：
 
-- **文件管理**：文件树检索、多格式预览、拖拽上传、批量删除、移动与跨存储迁移
-- **存储管理**：多 GitHub Provider 动态注册（当前仅支持 `type = "github"`）、容量监控与状态调度
-- **Token 权限**：生成指定有效期、读写权限与路径前缀绑定的 API 令牌
+- **文件管理**：文件树检索、网格/列表切换、拖拽上传、上传前 `Optimize (WebP)` 客户端压缩开关、批量删除/移动/重命名
+- **Lightbox 预览**：图片尺寸/体积/格式元数据展示、原图下载、实时缩放 URL 构建器（预设宽度与 `w`/`h`/`q`/`fit`/`enlarge` 参数）、多格式复制与临时签名链接生成
+- **性能与无障碍**：静态 CSS/JS 经 `pnpm build:admin-assets` 打包为内容哈希不可变资产（`/admin/assets/:filename`），首屏并行拉取数据，符合 WCAG 2.2 无障碍与移动端响应式抽屉导航
+- **仓库管理**：多 GitHub 仓库动态注册、容量监控、状态调度与断点续传跨仓库迁移
+- **Token 权限**：生成指定有效期、读写权限与路径前缀绑定的 API 令牌，支持按不透明 SHA-256 ID 安全撤销
 - **审计追溯**：完整记录所有文件变更、配置调整等管理操作
 - **缓存控制**：全局或按路径清除 Cloudflare 边缘缓存与 R2 变体
 
@@ -380,9 +407,10 @@ D1 提供标准的 SQL 事务支持与高一致性，完全满足多仓库元数
 ## 贡献指南
 
 1. Fork 本仓库并新建分支
-2. 使用 `pnpm install` 安装依赖
-3. 确保代码格式及测试通过：`pnpm test && pnpm typecheck`
-4. 提交 Pull Request 并附上修改说明
+2. 使用 `pnpm install` 安装依赖（自动安装 Lefthook 钩子）
+3. 若修改了管理面板样式或脚本（`src/routes/admin/styles.ts` 或 `src/routes/admin/scripts/*`），运行 `pnpm build:admin-assets` 重新生成哈希静态产物
+4. 确保所有检查与测试通过：`pnpm check:eol && pnpm check && pnpm check:docs && pnpm typecheck && pnpm test`
+5. 提交 Pull Request 并附上修改说明
 
 ---
 
