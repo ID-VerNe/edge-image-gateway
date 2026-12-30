@@ -51,15 +51,18 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_ts ON audit_logs(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
--- Migration Tasks (File Move/Rename)
+-- Migration Tasks (File Move/Rename & Repo Migration)
 CREATE TABLE IF NOT EXISTS migration_tasks (
     id TEXT PRIMARY KEY,
     source_path TEXT NOT NULL,
     target_path TEXT NOT NULL,
-    status TEXT NOT NULL, -- pending, copied, verified, src_deleted, indexed, done, failed
+    status TEXT NOT NULL, -- pending, copied, verified, src_deleted, indexed, running, paused, done, failed
     file_size INTEGER,
     source_repo_id TEXT,
     target_repo_id TEXT,
+    total_files INTEGER NOT NULL DEFAULT 0,
+    migrated_files INTEGER NOT NULL DEFAULT 0,
+    failed_files INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     start_time DATETIME NOT NULL,
     last_update DATETIME NOT NULL

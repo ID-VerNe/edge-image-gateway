@@ -6,7 +6,7 @@ export interface RepoMeta {
   owner: string;
   name: string;
   branch: string;
-  status: 'active' | 'readonly' | 'draining' | 'archived';
+  status: 'active' | 'readonly' | 'full' | 'draining' | 'inactive' | 'archived';
   createdAt: string;
   sizeBytes: number;
   fileCount: number;

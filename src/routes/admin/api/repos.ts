@@ -13,6 +13,15 @@ import { Buffer } from 'node:buffer';
 import { githubService } from '../../../services/github';
 import { logger } from '../../../utils/logger';
 import { dbService } from '../../../services/database';
+import { requireD1 } from '../../../middleware/requireD1';
+import {
+  areSamePhysicalRepo,
+  migrateRepo,
+  parseMigrationErrors,
+  rehydrateMigrationJob,
+  RepoMigrationJob,
+  saveJob,
+} from '../../../services/repoMigration';
 
 const repoApi = new Hono<AppEnvironment>();
 
@@ -21,7 +30,7 @@ repoApi.get('/', async (c) => {
   return c.json({ repos, currentWriteId });
 });
 
-repoApi.post('/route/write', async (c) => {
+repoApi.post('/route/write', requireD1, async (c) => {
   const { repo } = (await c.req.json()) as any;
   if (!repo || typeof repo !== 'string') return c.json({ error: 'Repo ID is required' }, 400);
 
@@ -36,18 +45,15 @@ repoApi.post('/route/write', async (c) => {
     }
   }
 
-  // D1-only mode
-  if (c.env.DB) {
-    await dbService.setConfig(c.env.DB, 'route::current_write', repo === 'fallback' ? '' : repo);
-  }
+  await dbService.setConfig(c.env.DB!, 'route::current_write', repo === 'fallback' ? '' : repo);
 
   invalidateRepoCache();
   c.executionCtx.waitUntil(logger.recordAudit(c, 'SWITCH_WRITE_REPO', { target: repo }));
-  const repos = await listAllRepos(c.env, true);
-  return c.json({ success: true, currentWriteId: repo, repos });
+  const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
+  return c.json({ success: true, currentWriteId, repos });
 });
 
-repoApi.post('/', async (c) => {
+repoApi.post('/', requireD1, async (c) => {
   const body = (await c.req.json()) as any;
   const { id, owner, name, branch, capacityLimitBytes, tokenSecretName } = body;
 
@@ -122,15 +128,13 @@ repoApi.post('/', async (c) => {
     tokenSecretName: tokenSecretName || 'GITHUB_TOKEN',
   };
 
-  if (c.env.DB) {
-    await dbService.upsertRepo(c.env.DB, newRepo);
-  }
+  await dbService.upsertRepo(c.env.DB!, newRepo);
 
   c.executionCtx.waitUntil(logger.recordAudit(c, 'CREATE_REPO', { id, owner, name }));
 
   invalidateRepoCache();
-  const updatedRepos = await listAllRepos(c.env, true);
-  return c.json({ success: true, repo: newRepo, repos: updatedRepos });
+  const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
+  return c.json({ success: true, repo: newRepo, repos, currentWriteId });
 });
 
 const VALID_REPO_STATUSES = [
@@ -142,7 +146,7 @@ const VALID_REPO_STATUSES = [
   'archived',
 ] as const;
 
-repoApi.put('/:id', async (c) => {
+repoApi.put('/:id', requireD1, async (c) => {
   const oldId = c.req.param('id');
   const body = (await c.req.json()) as any;
   const { newId, owner, name, branch, capacityLimitBytes, tokenSecretName, status } = body;
@@ -177,28 +181,26 @@ repoApi.put('/:id', async (c) => {
     branch: branch || repo.branch,
     capacityLimitBytes: capacityLimitBytes || repo.capacityLimitBytes,
     tokenSecretName: tokenSecretName || repo.tokenSecretName,
-    status: status || repo.status,
+    status: (status as RepoMeta['status']) || repo.status,
   };
 
-  if (c.env.DB) {
-    if (newId && newId !== oldId) {
-      await c.env.DB.prepare('DELETE FROM repos WHERE id = ?').bind(oldId).run();
-      const currentWrite = await getCurrentWriteId(c.env);
-      if (currentWrite === oldId) {
-        await dbService.setConfig(c.env.DB, 'route::current_write', newId);
-      }
+  if (newId && newId !== oldId) {
+    await c.env.DB!.prepare('DELETE FROM repos WHERE id = ?').bind(oldId).run();
+    const currentWrite = await getCurrentWriteId(c.env);
+    if (currentWrite === oldId) {
+      await dbService.setConfig(c.env.DB!, 'route::current_write', newId);
     }
-    await dbService.upsertRepo(c.env.DB, updatedRepo);
   }
+  await dbService.upsertRepo(c.env.DB!, updatedRepo);
 
   c.executionCtx.waitUntil(logger.recordAudit(c, 'UPDATE_REPO', { id: oldId, ...body }));
 
   invalidateRepoCache();
-  const updatedRepos = await listAllRepos(c.env, true);
-  return c.json({ success: true, repo: updatedRepo, repos: updatedRepos });
+  const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
+  return c.json({ success: true, repo: updatedRepo, repos, currentWriteId });
 });
 
-repoApi.post('/:id/sync', async (c) => {
+repoApi.post('/:id/sync', requireD1, async (c) => {
   const id = c.req.param('id');
   const repo = await getRepoById(id, c.env);
   if (!repo) return c.json({ error: 'Repository not found' }, 404);
@@ -218,9 +220,7 @@ repoApi.post('/:id/sync', async (c) => {
     repo.meta.sizeBytes = totalSize;
     repo.meta.status = 'active';
 
-    if (c.env.DB) {
-      await dbService.upsertRepo(c.env.DB, repo.meta);
-    }
+    await dbService.upsertRepo(c.env.DB!, repo.meta);
 
     c.executionCtx.waitUntil(
       logger.recordAudit(c, 'SYNC_REPO', {
@@ -231,19 +231,20 @@ repoApi.post('/:id/sync', async (c) => {
     );
 
     invalidateRepoCache();
-    const repos = await listAllRepos(c.env, true);
+    const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
     return c.json({
       success: true,
       fileCount: blobs.length,
       sizeBytes: totalSize,
       repos,
+      currentWriteId,
     });
   } catch (err: any) {
     return c.json({ error: 'Sync failed' }, 500);
   }
 });
 
-repoApi.delete('/:id', async (c) => {
+repoApi.delete('/:id', requireD1, async (c) => {
   const id = c.req.param('id');
   if (id === 'fallback') return c.json({ error: 'Cannot delete fallback repo' }, 400);
 
@@ -251,31 +252,55 @@ repoApi.delete('/:id', async (c) => {
   const exists = allRepos.some((r) => r.id === id);
   if (!exists) return c.json({ error: 'Repo not found' }, 404);
 
-  if (c.env.DB) {
-    await c.env.DB.prepare('DELETE FROM paths WHERE repo_id = ?').bind(id).run();
-    await c.env.DB.prepare('DELETE FROM path_providers WHERE repo_id = ?').bind(id).run();
-    await c.env.DB.prepare('DELETE FROM repos WHERE id = ?').bind(id).run();
-    const currentWrite = await getCurrentWriteId(c.env);
-    if (currentWrite === id) {
-      await dbService.setConfig(c.env.DB, 'route::current_write', 'fallback');
-    }
+  await c.env.DB!.prepare('DELETE FROM paths WHERE repo_id = ?').bind(id).run();
+  await c.env.DB!.prepare('DELETE FROM path_providers WHERE repo_id = ?').bind(id).run();
+  await c.env.DB!.prepare('DELETE FROM repos WHERE id = ?').bind(id).run();
+  const currentWrite = await getCurrentWriteId(c.env);
+  if (currentWrite === id) {
+    await dbService.setConfig(c.env.DB!, 'route::current_write', 'fallback');
   }
 
   c.executionCtx.waitUntil(logger.recordAudit(c, 'DELETE_REPO', { id }));
 
   invalidateRepoCache();
-  const updatedRepos = await listAllRepos(c.env, true);
-  return c.json({ success: true, repos: updatedRepos });
+  const { repos, currentWriteId } = await getRepoSnapshot(c.env, true);
+  return c.json({ success: true, repos, currentWriteId });
 });
 
-import { RepoMigrationJob, migrateRepo, saveJob } from '../../../services/repoMigration';
-
-repoApi.post('/:id/migrate', async (c) => {
+repoApi.post('/:id/migrate', requireD1, async (c) => {
   const sourceRepo = c.req.param('id');
   const body = (await c.req.json()) as any;
-  const { targetRepo } = body;
+  const rawTargetRepo = body?.targetRepo;
 
-  if (!targetRepo) return c.json({ error: 'targetRepo is required' }, 400);
+  if (typeof rawTargetRepo !== 'string' || !rawTargetRepo.trim()) {
+    return c.json({ error: 'targetRepo must be a non-empty string' }, 400);
+  }
+  const targetRepo = rawTargetRepo.trim();
+
+  if (sourceRepo === targetRepo) {
+    return c.json({ error: 'Source and target repositories must be different' }, 400);
+  }
+
+  const [sourceRepoObj, targetRepoObj] = await Promise.all([
+    getRepoById(sourceRepo, c.env),
+    getRepoById(targetRepo, c.env),
+  ]);
+
+  if (!sourceRepoObj) {
+    return c.json({ error: 'Source repository not found' }, 404);
+  }
+  if (!targetRepoObj) {
+    return c.json({ error: 'Target repository not found' }, 404);
+  }
+  if (areSamePhysicalRepo(sourceRepoObj.meta, targetRepoObj.meta)) {
+    return c.json(
+      { error: 'Source and target repositories point to the same physical repository' },
+      400,
+    );
+  }
+  if (targetRepoObj.meta.status !== 'active') {
+    return c.json({ error: 'Target repository must have status active' }, 400);
+  }
 
   const jobId = crypto.randomUUID();
   const job: RepoMigrationJob = {
@@ -294,11 +319,9 @@ repoApi.post('/:id/migrate', async (c) => {
 
   await saveJob(job, c.env);
 
-  const sRepo = await getRepoById(sourceRepo, c.env);
-  if (sRepo && c.env.DB) {
-    sRepo.meta.status = 'draining';
-    await dbService.upsertRepo(c.env.DB, sRepo.meta);
-  }
+  sourceRepoObj.meta.status = 'draining';
+  await dbService.upsertRepo(c.env.DB!, sourceRepoObj.meta);
+  invalidateRepoCache();
 
   // Start migration async
   c.executionCtx.waitUntil(migrateRepo(job, c.env));
@@ -306,23 +329,10 @@ repoApi.post('/:id/migrate', async (c) => {
   return c.json({ success: true, jobId });
 });
 
-const parseMigrationErrors = (raw: unknown): { path: string; reason: string }[] => {
-  if (typeof raw !== 'string' || !raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [{ path: 'GENERAL', reason: raw }];
-  } catch {
-    return [{ path: 'GENERAL', reason: raw }];
-  }
-};
-
-repoApi.get('/migrations/:jobId', async (c) => {
+repoApi.get('/migrations/:jobId', requireD1, async (c) => {
   const jobId = c.req.param('jobId');
-  if (!c.env.DB) {
-    return c.json({ error: 'Migration job not found' }, 404);
-  }
 
-  const task = await dbService.getTask(c.env.DB, jobId);
+  const task = await dbService.getTask(c.env.DB!, jobId);
   if (!task) {
     return c.json({ error: 'Migration job not found' }, 404);
   }
@@ -330,6 +340,7 @@ repoApi.get('/migrations/:jobId', async (c) => {
   const cursor =
     typeof task.sourcePath === 'string' && task.sourcePath.length > 0 ? task.sourcePath : null;
   const errors = parseMigrationErrors(task.error);
+  const failed = Math.max(task.failedFiles ?? 0, errors.length);
 
   return c.json({
     jobId: task.id,
@@ -337,6 +348,9 @@ repoApi.get('/migrations/:jobId', async (c) => {
     targetRepo: task.targetRepoId || '',
     status: task.status,
     cursor,
+    total: task.totalFiles ?? 0,
+    migrated: task.migratedFiles ?? 0,
+    failed,
     errors,
     errorCount: errors.length,
     startedAt: task.startTime,
@@ -344,13 +358,10 @@ repoApi.get('/migrations/:jobId', async (c) => {
   });
 });
 
-repoApi.post('/migrations/:jobId/resume', async (c) => {
+repoApi.post('/migrations/:jobId/resume', requireD1, async (c) => {
   const jobId = c.req.param('jobId');
-  if (!c.env.DB) {
-    return c.json({ error: 'Migration job not found' }, 404);
-  }
 
-  const task = await dbService.getTask(c.env.DB, jobId);
+  const task = await dbService.getTask(c.env.DB!, jobId);
   if (!task) {
     return c.json({ error: 'Migration job not found' }, 404);
   }
@@ -359,23 +370,7 @@ repoApi.post('/migrations/:jobId/resume', async (c) => {
     return c.json({ error: `Migration job is not paused (current status: ${task.status})` }, 400);
   }
 
-  const savedCursor =
-    typeof task.sourcePath === 'string' && task.sourcePath.length > 0 ? task.sourcePath : null;
-  const errors = parseMigrationErrors(task.error);
-
-  const job: RepoMigrationJob = {
-    jobId: task.id,
-    sourceRepo: task.sourceRepoId || '',
-    targetRepo: task.targetRepoId || '',
-    status: 'running',
-    cursor: savedCursor,
-    total: 0,
-    migrated: 0,
-    failed: errors.length,
-    errors,
-    startedAt: task.startTime || Date.now(),
-    updatedAt: Date.now(),
-  };
+  const job = rehydrateMigrationJob(task, 'running');
 
   await saveJob(job, c.env);
   c.executionCtx.waitUntil(migrateRepo(job, c.env));

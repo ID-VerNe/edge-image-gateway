@@ -71,7 +71,13 @@ describe('Edge Image Gateway Worker', () => {
     const ctx2 = createExecutionContext();
     const resComplete = await app.fetch(
       new Request('http://localhost/healthz'),
-      { ...coreEnv, ADMIN_EMAILS: 'secret-admin@example.com', DB: {} } as any,
+      {
+        ...coreEnv,
+        ADMIN_EMAILS: 'secret-admin@example.com',
+        CF_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
+        CF_ACCESS_AUD: 'aud-secret-tag',
+        DB: {},
+      } as any,
       ctx2,
     );
     await waitOnExecutionContext(ctx2);
@@ -80,6 +86,7 @@ describe('Edge Image Gateway Worker', () => {
     expect(bodyComplete.ok).toBe(true);
     expect(bodyComplete.warnings).toBeUndefined();
     expect(JSON.stringify(bodyComplete)).not.toContain('secret-admin@example.com');
+    expect(JSON.stringify(bodyComplete)).not.toContain('aud-secret-tag');
   });
 
   it('responds with 200 on /healthz when required config is present', async () => {

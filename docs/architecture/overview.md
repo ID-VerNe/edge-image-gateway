@@ -162,25 +162,14 @@ sequenceDiagram
 
 ---
 
-## 4. 可插拔存储与纯 JS 元数据脱敏
+## 4. 存储后端与纯 JS 元数据脱敏
 
-### 4.1 StorageProvider 接口体系
+### 4.1 GitHub 存储与多仓库路由
 
-所有存储源统一实现 [`StorageProvider`](../../src/providers/types.ts) 接口：
+系统以 GitHub 仓库作为唯一存储后端，通过仓库路由层统一管理读写目标：
 
-```typescript
-export interface StorageProvider {
-  id: string;
-  type: 'github';
-  getRaw(path: string): Promise<Response>;
-  putFile(path: string, content: ArrayBuffer, mimeType?: string): Promise<UploadResult>;
-  deleteFile(path: string): Promise<boolean>;
-  fileExists(path: string): Promise<boolean>;
-  getStats(): Promise<ProviderStats>;
-}
-```
-
-- **[`GitHubService`](../../src/services/github.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控，是当前唯一的存储后端。
+- **[`GitHubService`](../../src/services/github.ts)**：基于 GitHub REST API v3 进行 Base64 / Blob 读写，支持自定义 Token 与 API 配额监控。
+- **[`repoRouter`](../../src/services/repoRouter.ts)**：基于 D1 `repos` / `paths` / `system_config` 提供 `resolveForRead`、`resolveForWrite` 与 `getRepoSnapshot` 路由能力。
 
 ---
 

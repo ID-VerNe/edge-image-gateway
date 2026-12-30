@@ -170,7 +170,7 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
     );
   });
 
-  it('returns 200 pending without calling upsertTask when DB binding is absent', async () => {
+  it('returns 503 DB_UNAVAILABLE without calling upsertTask when DB binding is absent', async () => {
     const upsertSpy = vi.spyOn(dbService, 'upsertTask').mockResolvedValue({ success: true } as any);
     const app = buildApp();
     const ctx = createExecutionContext();
@@ -186,9 +186,13 @@ describe('enqueueMigrationTask shared helper (POST /mutate rename & POST /:path/
     );
     await waitOnExecutionContext(ctx);
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503);
     const body: any = await res.json();
-    expect(body).toMatchObject({ success: true, status: 'pending' });
+    expect(body).toEqual({
+      error: 'Database (D1) is not configured for this deployment',
+      code: 'DB_UNAVAILABLE',
+      retryable: false,
+    });
     expect(upsertSpy).not.toHaveBeenCalled();
   });
 });

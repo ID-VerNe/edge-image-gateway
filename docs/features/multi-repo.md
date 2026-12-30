@@ -84,9 +84,9 @@ CREATE TABLE IF NOT EXISTS system_config (
 
 ---
 
-## 支持的存储提供商（Storage Providers）
+## 支持的存储后端
 
-所有存储驱动均实现统一的 `StorageProvider` 接口（定义见 [src/providers/types.ts](../../src/providers/types.ts)），业务层与网关无感知底层差异。当前仅支持 GitHub 存储后端。
+当前仅支持 GitHub 存储后端，由 [src/services/github.ts](../../src/services/github.ts) 负责文件读写，并通过 [src/services/repoRouter.ts](../../src/services/repoRouter.ts) 进行多仓库路由管理。
 
 ### 1. GitHub 存储提供商 (`github`)
 

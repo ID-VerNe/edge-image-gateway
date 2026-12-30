@@ -1,6 +1,6 @@
 /**
  * Mock D1Database for unit testing.
- * Simulates in-memory D1 tables for repos, paths, auth_tokens, providers, system_config.
+ * Simulates in-memory D1 tables for repos, paths, auth_tokens, system_config.
  */
 
 export function makeMockD1(initialState?: {
@@ -8,13 +8,11 @@ export function makeMockD1(initialState?: {
   paths?: Record<string, string>; // path -> repo_id
   configs?: Record<string, string>; // key -> value
   tokens?: any[];
-  providers?: any[];
 }) {
   const repos = [...(initialState?.repos || [])];
   const paths = { ...(initialState?.paths || {}) };
   const configs = { ...(initialState?.configs || {}) };
   const tokens = [...(initialState?.tokens || [])];
-  const providers = [...(initialState?.providers || [])];
 
   const db: any = {
     prepare: (sql: string) => {
@@ -48,11 +46,6 @@ export function makeMockD1(initialState?: {
                       : JSON.stringify(tok.permissions),
                 }
               : null;
-          }
-          if (sql.includes('COUNT(*) as count FROM path_providers')) {
-            const providerId = boundParams[0];
-            const count = Object.values(paths).filter((pid) => pid === providerId).length;
-            return { count };
           }
           return null;
         },
@@ -89,9 +82,6 @@ export function makeMockD1(initialState?: {
               success: true,
               results: repo_id !== undefined ? [{ repo_id }] : [],
             };
-          }
-          if (sql.includes('FROM providers')) {
-            return { success: true, results: providers };
           }
           if (sql.includes('FROM auth_tokens')) {
             return { success: true, results: tokens };

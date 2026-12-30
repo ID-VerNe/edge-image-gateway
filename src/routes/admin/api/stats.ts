@@ -3,6 +3,7 @@ import { AppEnvironment } from '../../../types/env';
 import { listAllRepos } from '../../../services/repoRouter';
 import { dbService } from '../../../services/database';
 import { sha256 } from '../../../utils/hash';
+import { requireD1 } from '../../../middleware/requireD1';
 
 const statsApi = new Hono<AppEnvironment>();
 
@@ -43,7 +44,7 @@ const isAdminUser = (c: any): boolean => {
   return user && !user.email.startsWith('token:');
 };
 
-statsApi.get('/tokens', async (c) => {
+statsApi.get('/tokens', requireD1, async (c) => {
   if (!isAdminUser(c)) {
     return c.json({ error: 'Admin access required' }, 403);
   }
@@ -76,7 +77,7 @@ statsApi.get('/tokens', async (c) => {
   return c.json([]);
 });
 
-statsApi.post('/tokens', async (c) => {
+statsApi.post('/tokens', requireD1, async (c) => {
   if (!isAdminUser(c)) {
     return c.json({ error: 'Admin access required' }, 403);
   }
@@ -119,7 +120,7 @@ statsApi.post('/tokens', async (c) => {
   });
 });
 
-statsApi.delete('/tokens/:id', async (c) => {
+statsApi.delete('/tokens/:id', requireD1, async (c) => {
   if (!isAdminUser(c)) {
     return c.json({ error: 'Admin access required' }, 403);
   }

@@ -8,6 +8,7 @@ import { logger } from '../../../../utils/logger';
 import { dbService } from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
 import { checkPathPrefix } from '../../../../middleware/adminAuth';
+import { requireD1 } from '../../../../middleware/requireD1';
 import { mapGitHubError, sanitizeErrorMessage } from '../../../../utils/githubError';
 
 const mutateApi = new Hono<AppEnvironment>();
@@ -469,7 +470,7 @@ const enqueueMigrationTask = async (c: any, sourcePath: string, targetPath: stri
   return c.json({ success: true, taskId, status: 'pending' });
 };
 
-mutateApi.post('/mutate', async (c) => {
+mutateApi.post('/mutate', requireD1, async (c) => {
   try {
     const body = (await c.req.json()) as any;
     const { action, path, newPath } = body;
@@ -489,7 +490,7 @@ mutateApi.post('/mutate', async (c) => {
   }
 });
 
-mutateApi.get('/migrations/:id', async (c) => {
+mutateApi.get('/migrations/:id', requireD1, async (c) => {
   const taskId = c.req.param('id');
   const tokenInfo = c.get('tokenInfo' as any);
   const isAdmin = isAdminUser(c);
@@ -512,7 +513,7 @@ mutateApi.get('/migrations/:id', async (c) => {
   return c.json({ error: 'Task not found' }, 404);
 });
 
-mutateApi.post('/:path{.+}/move', async (c) => {
+mutateApi.post('/:path{.+}/move', requireD1, async (c) => {
   try {
     const body = (await c.req.json()) as any;
     const sourcePath = c.req.param('path');

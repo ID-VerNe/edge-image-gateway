@@ -1,6 +1,7 @@
 import { Context, Next } from 'hono';
 import { AppEnvironment } from '../types/env';
 import { logger } from '../utils/logger';
+import { DEFAULT_RATE_LIMIT_PER_MIN } from '../utils/configCheck';
 
 // 本地内存缓存（per-isolate）：作为 KV 的前置快速路径
 const localCache = new Map<string, { count: number; expires: number }>();
@@ -52,7 +53,7 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
   const isAdminApiPath = path.startsWith('/admin/api/');
   const rateLimit = isAdminPath
     ? parseInt(c.env.ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
-    : parseInt(c.env.RATE_LIMIT_PER_MIN || '600', 10);
+    : parseInt(c.env.RATE_LIMIT_PER_MIN || String(DEFAULT_RATE_LIMIT_PER_MIN), 10);
   const bucketCategory = isAdminPath ? 'admin' : 'pub';
 
   const now = Date.now();

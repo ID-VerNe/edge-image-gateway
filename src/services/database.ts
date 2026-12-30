@@ -1,5 +1,41 @@
 import { RepoMeta } from './repoRouter';
-import { ProviderConfig } from '../providers/types';
+
+/**
+ * Build a prepared D1 statement to upsert a migration task record.
+ */
+export const buildUpsertTaskStatement = (db: D1Database, task: any) => {
+  return db
+    .prepare(`
+      INSERT INTO migration_tasks (id, source_path, target_path, status, file_size, source_repo_id, target_repo_id, total_files, migrated_files, failed_files, error, start_time, last_update)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        source_path = excluded.source_path,
+        status = excluded.status,
+        file_size = excluded.file_size,
+        source_repo_id = excluded.source_repo_id,
+        target_repo_id = excluded.target_repo_id,
+        total_files = excluded.total_files,
+        migrated_files = excluded.migrated_files,
+        failed_files = excluded.failed_files,
+        error = excluded.error,
+        last_update = excluded.last_update
+    `)
+    .bind(
+      task.id,
+      task.sourcePath,
+      task.targetPath,
+      task.status,
+      task.fileSize || null,
+      task.sourceRepoId || null,
+      task.targetRepoId || null,
+      task.totalFiles ?? 0,
+      task.migratedFiles ?? 0,
+      task.failedFiles ?? 0,
+      task.error || null,
+      new Date(task.startTime).toISOString(),
+      new Date(task.lastUpdate).toISOString(),
+    );
+};
 
 /**
  * Service for interacting with Cloudflare D1 SQL database.
@@ -126,32 +162,7 @@ export const dbService = {
    * Upsert a migration task.
    */
   upsertTask: async (db: D1Database, task: any) => {
-    return await db
-      .prepare(`
-      INSERT INTO migration_tasks (id, source_path, target_path, status, file_size, source_repo_id, target_repo_id, error, start_time, last_update)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        source_path = excluded.source_path,
-        status = excluded.status,
-        file_size = excluded.file_size,
-        source_repo_id = excluded.source_repo_id,
-        target_repo_id = excluded.target_repo_id,
-        error = excluded.error,
-        last_update = excluded.last_update
-    `)
-      .bind(
-        task.id,
-        task.sourcePath,
-        task.targetPath,
-        task.status,
-        task.fileSize || null,
-        task.sourceRepoId || null,
-        task.targetRepoId || null,
-        task.error || null,
-        new Date(task.startTime).toISOString(),
-        new Date(task.lastUpdate).toISOString(),
-      )
-      .run();
+    return await buildUpsertTaskStatement(db, task).run();
   },
 
   /**
@@ -171,6 +182,9 @@ export const dbService = {
       fileSize: r.file_size,
       sourceRepoId: r.source_repo_id,
       targetRepoId: r.target_repo_id,
+      totalFiles: typeof r.total_files === 'number' ? r.total_files : 0,
+      migratedFiles: typeof r.migrated_files === 'number' ? r.migrated_files : 0,
+      failedFiles: typeof r.failed_files === 'number' ? r.failed_files : 0,
       error: r.error,
       startTime: new Date(r.start_time).getTime(),
       lastUpdate: new Date(r.last_update).getTime(),
@@ -241,25 +255,6 @@ export const dbService = {
   },
 
   /**
-   * Get all repositories.
-   */
-  getAllRepos: async (db: D1Database): Promise<RepoMeta[]> => {
-    const { results } = await db.prepare(`SELECT * FROM repos`).all();
-    return results.map((r: any) => ({
-      id: r.id,
-      owner: r.owner,
-      name: r.name,
-      branch: r.branch,
-      status: r.status,
-      createdAt: r.created_at,
-      sizeBytes: r.used_bytes,
-      fileCount: r.file_count,
-      capacityLimitBytes: r.capacity_limit_bytes,
-      tokenSecretName: r.token_secret_name,
-    }));
-  },
-
-  /**
    * Get specific repository mapping for a path.
    */
   getPathRepoId: async (db: D1Database, path: string): Promise<string | null> => {
@@ -268,17 +263,6 @@ export const dbService = {
       .bind(path)
       .first();
     return res ? res.repo_id : null;
-  },
-
-  /**
-   * Get system config value.
-   */
-  getConfig: async (db: D1Database, key: string): Promise<string | null> => {
-    const res: any = await db
-      .prepare(`SELECT value FROM system_config WHERE key = ?`)
-      .bind(key)
-      .first();
-    return res ? res.value : null;
   },
 
   /**
@@ -308,52 +292,5 @@ export const dbService = {
       }
       return row;
     });
-  },
-
-  /**
-   * Get all storage providers from the `providers` table.
-   */
-  getAllProviders: async (db: D1Database): Promise<ProviderConfig[]> => {
-    const { results } = await db.prepare(`SELECT * FROM providers`).all();
-    return results.map((r: any) => ({
-      id: r.id,
-      type: r.type,
-      name: r.name,
-      status: r.status,
-      capacityLimitBytes: r.capacity_limit_bytes,
-      usedBytes: r.used_bytes,
-      fileCount: r.file_count,
-      settings: JSON.parse(r.config || '{}'),
-    }));
-  },
-
-  /**
-   * Upsert a storage provider.
-   */
-  upsertProvider: async (db: D1Database, provider: ProviderConfig) => {
-    return await db
-      .prepare(`
-      INSERT INTO providers (id, type, name, config, status, capacity_limit_bytes, used_bytes, file_count)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        type = excluded.type,
-        name = excluded.name,
-        config = excluded.config,
-        status = excluded.status,
-        capacity_limit_bytes = excluded.capacity_limit_bytes,
-        used_bytes = excluded.used_bytes,
-        file_count = excluded.file_count
-    `)
-      .bind(
-        provider.id,
-        provider.type,
-        provider.name,
-        JSON.stringify(provider.settings),
-        provider.status,
-        provider.capacityLimitBytes,
-        provider.usedBytes,
-        provider.fileCount,
-      )
-      .run();
   },
 };

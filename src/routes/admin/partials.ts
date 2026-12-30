@@ -426,7 +426,9 @@ export const PARTIALS = {
             options: [
               { value: 'active', label: 'Active' },
               { value: 'readonly', label: 'Read-Only' },
+              { value: 'full', label: 'Full' },
               { value: 'draining', label: 'Draining' },
+              { value: 'inactive', label: 'Inactive' },
               { value: 'archived', label: 'Archived' },
             ],
           })}

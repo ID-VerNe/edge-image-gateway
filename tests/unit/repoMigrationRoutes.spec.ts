@@ -27,7 +27,7 @@ describe('Repo migration routes, write-target validation & removed dead admin en
   });
 
   describe('GET /admin/api/repos/migrations/:jobId', () => {
-    it('returns 200 with persisted migration job state from D1', async () => {
+    it('returns 200 with persisted migration job state and progress counters from D1', async () => {
       vi.spyOn(dbService, 'getTask').mockResolvedValue({
         id: 'job-123',
         sourcePath: 'dir/file-05.png',
@@ -36,6 +36,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
         fileSize: 0,
         sourceRepoId: 'repo-old',
         targetRepoId: 'repo-new',
+        totalFiles: 25,
+        migratedFiles: 10,
+        failedFiles: 1,
         error: JSON.stringify([{ path: 'dir/bad.png', reason: '403' }]),
         startTime: 1700000000000,
         lastUpdate: 1700000060000,
@@ -54,6 +57,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
         targetRepo: 'repo-new',
         status: 'paused',
         cursor: 'dir/file-05.png',
+        total: 25,
+        migrated: 10,
+        failed: 1,
         errors: [{ path: 'dir/bad.png', reason: '403' }],
         errorCount: 1,
         startedAt: 1700000000000,
@@ -71,6 +77,93 @@ describe('Repo migration routes, write-target validation & removed dead admin en
     });
   });
 
+  describe('POST /admin/api/repos/:id/migrate validation', () => {
+    const makeReposDb = (repos: any[]) => ({
+      batch: async () => [{ results: repos }, { results: [] }, { results: [] }],
+      prepare: () => ({
+        bind: () => ({
+          run: async () => ({ success: true }),
+          first: async () => null,
+          all: async () => ({ results: [] }),
+        }),
+        all: async () => ({ results: repos }),
+      }),
+    });
+
+    it('rejects self-targeted, same-physical-repo, non-active target, and unknown repos without mutating state', async () => {
+      const db = makeReposDb([
+        {
+          id: 'repo-src',
+          owner: 'org',
+          name: 'bucket-1',
+          branch: 'main',
+          status: 'active',
+          created_at: '',
+          used_bytes: 100,
+          file_count: 1,
+          capacity_limit_bytes: 1000,
+          token_secret_name: 'GITHUB_TOKEN',
+        },
+        {
+          id: 'repo-alias',
+          owner: 'ORG',
+          name: 'BUCKET-1',
+          branch: 'MAIN',
+          status: 'active',
+          created_at: '',
+          used_bytes: 100,
+          file_count: 1,
+          capacity_limit_bytes: 1000,
+          token_secret_name: 'GITHUB_TOKEN',
+        },
+        {
+          id: 'repo-ro',
+          owner: 'org',
+          name: 'bucket-2',
+          branch: 'main',
+          status: 'readonly',
+          created_at: '',
+          used_bytes: 0,
+          file_count: 0,
+          capacity_limit_bytes: 1000,
+          token_secret_name: 'GITHUB_TOKEN',
+        },
+      ]);
+      const upsertSpy = vi.spyOn(dbService, 'upsertRepo');
+      const saveSpy = vi.spyOn(repoMigration, 'saveJob');
+      const migrateSpy = vi.spyOn(repoMigration, 'migrateRepo');
+      const app = createRepoApp();
+
+      const req = (sourceId: string, body: any) =>
+        app.fetch(
+          new Request(`http://localhost/repos/${sourceId}/migrate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { DB: db } as any,
+          { waitUntil: () => {} } as any,
+        );
+
+      // Missing / empty targetRepo -> 400
+      expect((await req('repo-src', { targetRepo: '   ' })).status).toBe(400);
+      // Self-targeted -> 400
+      expect((await req('repo-src', { targetRepo: 'repo-src' })).status).toBe(400);
+      // Unknown source -> 404
+      expect((await req('missing-src', { targetRepo: 'repo-ro' })).status).toBe(404);
+      // Unknown target -> 404
+      expect((await req('repo-src', { targetRepo: 'missing-dst' })).status).toBe(404);
+      // Same physical coordinates -> 400
+      expect((await req('repo-src', { targetRepo: 'repo-alias' })).status).toBe(400);
+      // Non-active target -> 400
+      expect((await req('repo-src', { targetRepo: 'repo-ro' })).status).toBe(400);
+
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(migrateSpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('POST /admin/api/repos/migrations/:jobId/resume', () => {
     it('resumes a paused job from its persisted source_path cursor and schedules migrateRepo', async () => {
       vi.spyOn(dbService, 'getTask').mockResolvedValue({
@@ -81,7 +174,10 @@ describe('Repo migration routes, write-target validation & removed dead admin en
         fileSize: 0,
         sourceRepoId: 'repo-a',
         targetRepoId: 'repo-b',
-        error: null,
+        totalFiles: 30,
+        migratedFiles: 10,
+        failedFiles: 1,
+        error: JSON.stringify([{ path: 'album/bad.jpg', reason: '500' }]),
         startTime: 1700000000000,
         lastUpdate: 1700000050000,
       });
@@ -113,6 +209,10 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           targetRepo: 'repo-b',
           status: 'running',
           cursor: 'album/img-10.jpg',
+          total: 30,
+          migrated: 10,
+          failed: 1,
+          errors: [{ path: 'album/bad.jpg', reason: '500' }],
         }),
         expect.anything(),
       );
@@ -121,6 +221,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
           jobId: 'job-456',
           cursor: 'album/img-10.jpg',
           status: 'running',
+          total: 30,
+          migrated: 10,
+          failed: 1,
         }),
         expect.anything(),
       );
@@ -135,6 +238,9 @@ describe('Repo migration routes, write-target validation & removed dead admin en
         fileSize: 0,
         sourceRepoId: 'repo-a',
         targetRepoId: 'repo-b',
+        totalFiles: 5,
+        migratedFiles: 5,
+        failedFiles: 0,
         error: null,
         startTime: 1700000000000,
         lastUpdate: 1700000050000,

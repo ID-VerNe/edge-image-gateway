@@ -27,7 +27,7 @@ EMERGENCY_LOCKDOWN = "false"
 ALLOWED_REFERERS = "" 
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "false"
-RATE_LIMIT_PER_MIN = "120"
+RATE_LIMIT_PER_MIN = "600"
 
 # 管理认证（Cloudflare Access JWT + D1 Bearer Token + HMAC admin_session Cookie）
 # ADMIN_EMAILS 为逗号分隔的管理员邮箱白名单；通过 Cloudflare Access 登录 /admin 时，
@@ -97,7 +97,7 @@ ADMIN_EMAILS = "admin@example.com"
 ALLOWED_REFERERS = "your-custom-domain.com"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "true"
-RATE_LIMIT_PER_MIN = "120"
+RATE_LIMIT_PER_MIN = "600"
 # RESIZE_PHP_URL = "https://resize.your-custom-domain.com/resize"
 # RESIZE_API_KEY = "YOUR_RESIZE_API_KEY"
 
