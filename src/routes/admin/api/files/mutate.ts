@@ -108,23 +108,55 @@ mutateApi.delete('/*', async (c) => {
         );
       }
 
+      const authorizedItems = itemsToDelete.filter(
+        (item: any) => checkPathPrefix(tokenInfo, item.path).ok,
+      );
+
       let deletedCount = 0;
       let deletedBytes = 0;
       const deletedPaths: string[] = [];
-      for (const item of itemsToDelete) {
-        const itemPrefixCheck = checkPathPrefix(tokenInfo, item.path);
-        if (!itemPrefixCheck.ok) continue;
 
-        const delRes = await githubService.deleteFile(
-          item.path,
+      const deleteSequentially = async () => {
+        for (const item of authorizedItems) {
+          const delRes = await githubService.deleteFile(
+            item.path,
+            repo,
+            item.sha,
+            `Delete ${item.path} (recursive dir delete) via Admin UI`,
+          );
+          if (delRes.ok) {
+            deletedCount++;
+            deletedBytes += item.size || 0;
+            deletedPaths.push(item.path);
+          }
+        }
+      };
+
+      if (authorizedItems.length === 1) {
+        await deleteSequentially();
+      } else if (authorizedItems.length > 1) {
+        const batchRes = await githubService.deleteFilesBatch(
+          authorizedItems.map((item: any) => item.path),
           repo,
-          item.sha,
-          `Delete ${item.path} (recursive dir delete) via Admin UI`,
+          `Delete directory ${path} (${authorizedItems.length} files) via Admin UI`,
+          c.env,
+          c.executionCtx,
         );
-        if (delRes.ok) {
-          deletedCount++;
-          deletedBytes += item.size || 0;
-          deletedPaths.push(item.path);
+
+        if (batchRes.ok) {
+          deletedCount = authorizedItems.length;
+          deletedBytes = authorizedItems.reduce(
+            (sum: number, item: any) => sum + (item.size || 0),
+            0,
+          );
+          for (const item of authorizedItems) {
+            deletedPaths.push(item.path);
+          }
+        } else if (batchRes.fallbackEligible && !batchRes.conflict) {
+          await deleteSequentially();
+        } else {
+          const mapped = mapGitHubError(batchRes.status, 'Failed to delete directory');
+          return c.json({ error: mapped.error }, mapped.status as any);
         }
       }
 

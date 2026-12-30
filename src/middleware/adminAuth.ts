@@ -33,6 +33,7 @@ let secretWarned = false;
 const SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
 const JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000; // 30 seconds
+const JWKS_FETCH_TIMEOUT_MS = 5 * 1000; // 5 seconds
 const MAX_JWKS_CACHE_ENTRIES = 16;
 
 interface JwksCacheEntry {
@@ -42,9 +43,13 @@ interface JwksCacheEntry {
 }
 
 const jwksCache = new Map<string, JwksCacheEntry>();
+const inflightJwksFetches = new Map<string, Promise<Map<string, CryptoKey> | null>>();
+let jwksCacheGeneration = 0;
 
 export const clearJwksCache = (): void => {
+  jwksCacheGeneration++;
   jwksCache.clear();
+  inflightJwksFetches.clear();
 };
 
 const normalizeTeamDomain = (raw: string): string => {
@@ -88,6 +93,7 @@ const fetchJwksKeys = async (certsUrl: string): Promise<Map<string, CryptoKey> |
   try {
     const res = await fetch(certsUrl, {
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) return null;
 
@@ -121,43 +127,64 @@ const fetchJwksKeys = async (certsUrl: string): Promise<Map<string, CryptoKey> |
 const getVerificationKey = async (certsUrl: string, kid: string): Promise<CryptoKey | null> => {
   const now = Date.now();
   const cached = jwksCache.get(certsUrl);
+  const hasFreshCache = cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS;
 
-  if (cached && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
+  if (hasFreshCache) {
     const existingKey = cached.keys.get(kid);
     if (existingKey) return existingKey;
+  }
 
-    // Unknown kid: allow bounded key-rotation refresh
-    if (now - cached.lastUnknownKidRefreshAt < JWKS_REFRESH_COOLDOWN_MS) {
-      return null;
+  // Coalesce concurrent cold-start, TTL-expiry, and rotated-kid refreshes per certsUrl
+  const inflight = inflightJwksFetches.get(certsUrl);
+  if (inflight) {
+    const keys = await inflight;
+    return keys?.get(kid) ?? null;
+  }
+
+  if (hasFreshCache && now - cached.lastUnknownKidRefreshAt < JWKS_REFRESH_COOLDOWN_MS) {
+    return null;
+  }
+
+  const isUnknownKidRefresh = hasFreshCache;
+  const gen = jwksCacheGeneration;
+  let fetchPromise!: Promise<Map<string, CryptoKey> | null>;
+  fetchPromise = (async () => {
+    try {
+      const refreshedKeys = await fetchJwksKeys(certsUrl);
+      const settledAt = Date.now();
+      if (gen !== jwksCacheGeneration) {
+        return refreshedKeys;
+      }
+
+      if (refreshedKeys) {
+        if (jwksCache.size >= MAX_JWKS_CACHE_ENTRIES && !jwksCache.has(certsUrl)) {
+          const oldestKey = jwksCache.keys().next().value;
+          if (oldestKey) jwksCache.delete(oldestKey);
+        }
+        jwksCache.set(certsUrl, {
+          keys: refreshedKeys,
+          fetchedAt: settledAt,
+          lastUnknownKidRefreshAt: isUnknownKidRefresh ? settledAt : 0,
+        });
+      } else if (isUnknownKidRefresh) {
+        // Keep existing cached keys for valid kids, but enforce cooldown against unknown-kid bursts
+        const currentEntry = jwksCache.get(certsUrl);
+        if (currentEntry) {
+          currentEntry.lastUnknownKidRefreshAt = settledAt;
+        }
+      }
+
+      return refreshedKeys;
+    } finally {
+      if (inflightJwksFetches.get(certsUrl) === fetchPromise) {
+        inflightJwksFetches.delete(certsUrl);
+      }
     }
+  })();
 
-    cached.lastUnknownKidRefreshAt = now;
-    const refreshedKeys = await fetchJwksKeys(certsUrl);
-    if (!refreshedKeys) return null;
-
-    jwksCache.set(certsUrl, {
-      keys: refreshedKeys,
-      fetchedAt: now,
-      lastUnknownKidRefreshAt: now,
-    });
-    return refreshedKeys.get(kid) ?? null;
-  }
-
-  const keys = await fetchJwksKeys(certsUrl);
-  if (!keys) return null;
-
-  if (jwksCache.size >= MAX_JWKS_CACHE_ENTRIES && !jwksCache.has(certsUrl)) {
-    const oldestKey = jwksCache.keys().next().value;
-    if (oldestKey) jwksCache.delete(oldestKey);
-  }
-
-  jwksCache.set(certsUrl, {
-    keys,
-    fetchedAt: now,
-    lastUnknownKidRefreshAt: 0,
-  });
-
-  return keys.get(kid) ?? null;
+  inflightJwksFetches.set(certsUrl, fetchPromise);
+  const keys = await fetchPromise;
+  return keys?.get(kid) ?? null;
 };
 
 const verifyCloudflareAccessJwt = async (

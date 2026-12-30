@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { rateLimitGuard, getNegativeBanCacheSize } from '../../src/middleware/rateLimit';
+import {
+  rateLimitGuard,
+  getNegativeBanCacheSize,
+  getLocalCacheSize,
+  getLocalBanCacheSize,
+} from '../../src/middleware/rateLimit';
 import { Context } from 'hono';
 
 describe('rateLimitGuard', () => {
@@ -277,5 +282,54 @@ describe('rateLimitGuard', () => {
     const res2 = (await rateLimitGuard(c2, next)) as any;
     expect(kvMock.get).toHaveBeenCalledTimes(2);
     expect(res2.status).toBe(403);
+  });
+
+  it('超过 1000 个唯一 IP 同分钟突发 → 所有本地 Map 保持有界且不触发 Map.entries() 全表扫描', async () => {
+    const kvMock = {
+      get: vi.fn(async () => null),
+      put: vi.fn(async () => undefined),
+    };
+    const entriesSpy = vi.spyOn(Map.prototype, 'entries');
+
+    for (let i = 0; i < 1200; i++) {
+      const ip = `10.2.${Math.floor(i / 256)}.${i % 256}`;
+      const c = createMockContext(ip, '/burst.jpg', kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      await rateLimitGuard(c, next);
+    }
+
+    expect(getNegativeBanCacheSize()).toBeLessThanOrEqual(1000);
+    expect(getLocalCacheSize()).toBeLessThanOrEqual(1000);
+    expect(entriesSpy).not.toHaveBeenCalled();
+
+    // 跨分钟窗口轮转后，localCache 应被 O(1) clear() 清空并仅保留当前新请求条目
+    vi.advanceTimersByTime(60001);
+    const nextMinCtx = createMockContext('10.2.99.1', '/after-rollover.jpg', kvMock);
+    nextMinCtx.env.RATE_LIMIT_PER_MIN = '100';
+    await rateLimitGuard(nextMinCtx, next);
+    expect(getLocalCacheSize()).toBe(1);
+    expect(entriesSpy).not.toHaveBeenCalled();
+
+    entriesSpy.mockRestore();
+  });
+
+  it('超过 1000 个被封禁 IP → localBans 通过 O(1) FIFO 淘汰保持有界', async () => {
+    const kvMock = {
+      get: vi.fn(async () => '1'),
+      put: vi.fn(async () => undefined),
+    };
+    const entriesSpy = vi.spyOn(Map.prototype, 'entries');
+
+    for (let i = 0; i < 1050; i++) {
+      const ip = `10.3.${Math.floor(i / 256)}.${i % 256}`;
+      const c = createMockContext(ip, '/banned.jpg', kvMock);
+      const res = (await rateLimitGuard(c, next)) as any;
+      expect(res.status).toBe(403);
+    }
+
+    expect(getLocalBanCacheSize()).toBeLessThanOrEqual(1000);
+    expect(entriesSpy).not.toHaveBeenCalled();
+
+    entriesSpy.mockRestore();
   });
 });

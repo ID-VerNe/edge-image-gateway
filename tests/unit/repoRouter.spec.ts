@@ -3,6 +3,8 @@ import { makeMockD1 } from '../helpers/mockDB';
 import {
   resolveForWrite,
   resolveForRead,
+  listAllRepos,
+  getRepoSnapshot,
   invalidateRepoCache,
 } from '../../src/services/repoRouter';
 import repoApi from '../../src/routes/admin/api/repos';
@@ -301,6 +303,59 @@ describe('repoRouter', () => {
       invalidateRepoCache();
       const res2 = await resolveForRead('/unknown2.jpg', env);
       expect(res2.meta.id).toBe('repo-b');
+    });
+
+    it('repos 表为空时缓存空结果：TTL 内多次查询仅执行 1 次 db.batch，invalidateRepoCache 后重新加载', async () => {
+      const db = makeMockD1({ repos: [] });
+      const batchSpy = vi.spyOn(db, 'batch');
+      const env = { ...baseEnv, DB: db };
+
+      const r1 = await resolveForRead('/a.jpg', env);
+      const r2 = await resolveForRead('/b.jpg', env);
+      const w1 = await resolveForWrite(env, 1024);
+      const list = await listAllRepos(env);
+      const snap = await getRepoSnapshot(env);
+
+      expect(r1.meta.id).toBe('fallback');
+      expect(r2.meta.id).toBe('fallback');
+      expect(w1.meta.id).toBe('fallback');
+      expect(list).toHaveLength(1);
+      expect(list[0].id).toBe('fallback');
+      expect(snap.currentWriteId).toBe('fallback');
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+
+      // 显式失效后应触发新的 D1 batch 查询
+      invalidateRepoCache();
+      const r3 = await resolveForRead('/c.jpg', env);
+      expect(r3.meta.id).toBe('fallback');
+      expect(batchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('D1 batch 抛错时不缓存失败结果 → 下一次请求立即重试 D1', async () => {
+      const db = makeMockD1({ repos: [] });
+      const origBatch = db.batch.bind(db);
+      const batchSpy = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('D1 transient failure'))
+        .mockImplementation((stmts: any[]) => origBatch(stmts));
+      db.batch = batchSpy;
+
+      const env = { ...baseEnv, DB: db };
+
+      // 第一次失败，回退 fallback 且不写入缓存
+      const r1 = await resolveForRead('/a.jpg', env);
+      expect(r1.meta.id).toBe('fallback');
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+
+      // 第二次立即重试并成功后缓存空结果
+      const r2 = await resolveForRead('/b.jpg', env);
+      expect(r2.meta.id).toBe('fallback');
+      expect(batchSpy).toHaveBeenCalledTimes(2);
+
+      // 第三次命中空结果缓存，不再重复查询 D1
+      const r3 = await resolveForRead('/c.jpg', env);
+      expect(r3.meta.id).toBe('fallback');
+      expect(batchSpy).toHaveBeenCalledTimes(2);
     });
   });
 
