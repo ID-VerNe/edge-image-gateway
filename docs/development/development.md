@@ -264,7 +264,7 @@ export type AppEnvironment = {
 
 执行 `pnpm install` 会通过 `prepare` 自动安装本地 Lefthook Git 钩子（在 `CI=true` 或无 `.git` 目录时自动跳过）：
 
-- **`pre-commit`**（并行执行）：运行 `pnpm check:eol`（校验索引 LF 换行符与二进制声明），以及在暂存 `*.md` 文件时运行 `pnpm check:docs`。
+- **`pre-commit`**（并行执行）：对暂存文件运行 Biome 检查（`pnpm exec biome check --staged --no-errors-on-unmatched`）、运行 `pnpm check:eol`（校验索引 LF 换行符与二进制声明），以及在暂存 `**/*.md` 文件时运行 `pnpm check:docs`。
 - **`pre-push`**：运行 `pnpm typecheck`。
 
 ### 运行测试与质量检查
@@ -290,12 +290,15 @@ pnpm check:bundle
 # 运行全部测试
 pnpm test
 
+# 运行 PHP 缩放后端测试（需 PHP 8.3+ 与 gd 扩展）
+pnpm test:php
+
 # 监听模式运行指定测试
 pnpm test -- tests/unit/rateLimit.spec.ts --watch
 
-# 独立验证配套 Worker
-(cd workers/image-resize-worker && pnpm install --frozen-lockfile && pnpm typecheck)
-(cd workers/resize-proxy && pnpm install --frozen-lockfile && pnpm typecheck)
+# 独立验证配套 Worker（image-resize-worker 的 PHP 测试需 PHP 8.3+ 与 gd 扩展）
+(cd workers/image-resize-worker && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test:php && pnpm check:bundle)
+(cd workers/resize-proxy && pnpm install --frozen-lockfile && pnpm typecheck && pnpm check:bundle)
 ```
 
 ### 生产部署流程

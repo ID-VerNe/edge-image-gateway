@@ -1,9 +1,6 @@
-// @ts-ignore
 import { env } from 'cloudflare:test';
 import { describe, it, expect, beforeAll } from 'vitest';
-// @ts-ignore
 import schemaSql from '../../scripts/schema.sql?raw';
-// @ts-ignore
 import migrationSql from '../../scripts/migrations/001_add_missing_indexes.sql?raw';
 
 const splitSqlStatements = (sql: string): string[] => {

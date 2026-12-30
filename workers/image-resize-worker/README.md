@@ -26,6 +26,8 @@ decode (WASM) → resize (pica Lanczos3 + unsharp, pure JS) → encode (WASM)
 ```bash
 pnpm install
 pnpm typecheck          # tsc --noEmit
+pnpm check:bundle       # wrangler deploy --config wrangler.ci.toml --dry-run
+pnpm test:php           # php test/resize_php_test.php (requires PHP 8.3+ with gd)
 pnpm dev                # wrangler dev (local)
 ```
 

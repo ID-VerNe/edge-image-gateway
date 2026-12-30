@@ -240,7 +240,7 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
                   ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
                 },
                 body: originResp.body,
-                // @ts-ignore Workers 运行时支持半双工流式请求体
+                // @ts-expect-error Workers 运行时支持半双工流式请求体
                 duplex: 'half',
               });
             } else {

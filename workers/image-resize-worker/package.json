@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:bundle": "wrangler deploy --config wrangler.ci.toml --dry-run",
+    "test:php": "php test/resize_php_test.php"
   },
   "dependencies": {
     "@jsquash/jpeg": "^1.6.0",
