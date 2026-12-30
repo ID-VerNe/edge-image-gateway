@@ -40,6 +40,31 @@ $envApiKey = getenv('RESIZE_API_KEY');
 if (!is_string($envApiKey) || $envApiKey === '') {
     $envApiKey = $_SERVER['RESIZE_API_KEY'] ?? '';
 }
+// Optional fallback for hosts without env-var support: read RESIZE_API_KEY
+// from a .env file next to this script (e.g. /resize/.env). Plain PHP does not
+// load .env automatically, so this is the only way it takes effect here.
+// Only KEY=VALUE lines are parsed; quotes and '#' comments are supported.
+// Keep .env out of public reach (deny dotfiles, or place it outside web root).
+if (!is_string($envApiKey) || $envApiKey === '') {
+    $envFile = __DIR__ . '/.env';
+    if (is_file($envFile) && is_readable($envFile)) {
+        $envLines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        foreach ($envLines as $envLine) {
+            $envLine = trim($envLine);
+            if ($envLine === '' || str_starts_with($envLine, '#')) continue;
+            if (str_starts_with($envLine, 'export ')) $envLine = trim(substr($envLine, 7));
+            $eq = strpos($envLine, '=');
+            if ($eq === false) continue;
+            if (trim(substr($envLine, 0, $eq)) !== 'RESIZE_API_KEY') continue;
+            $envValue = trim(substr($envLine, $eq + 1));
+            if (strlen($envValue) >= 2 && (($envValue[0] === '"' && str_ends_with($envValue, '"')) || ($envValue[0] === "'" && str_ends_with($envValue, "'")))) {
+                $envValue = substr($envValue, 1, -1);
+            }
+            if ($envValue !== '') $envApiKey = $envValue;
+            break;
+        }
+    }
+}
 $API_KEY = is_string($envApiKey) ? $envApiKey : '';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
