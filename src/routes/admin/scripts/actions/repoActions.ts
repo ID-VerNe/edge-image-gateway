@@ -37,7 +37,6 @@ export const REPO_ACTIONS = `
       errorFallback: 'Failed to register repo',
       onSuccess: async (data) => {
         await loadRepos(data);
-        await loadStats();
         hideAddRepoModal();
         showToast('Repository registered', 'success');
       }
@@ -142,7 +141,6 @@ export const REPO_ACTIONS = `
       errorFallback: 'Delete failed',
       onSuccess: async (data) => {
         await loadRepos(data);
-        await loadStats();
         showToast('Repository mapping deleted', 'success');
       }
     });
@@ -175,7 +173,6 @@ export const REPO_ACTIONS = `
       errorFallback: 'Sync failed',
       onSuccess: async (data) => {
         await loadRepos(data);
-        await loadStats();
         showToast(\`Synced: \${data.fileCount} files, \${(data.sizeBytes / (1024*1024)).toFixed(2)} MB\`, 'success');
       }
     });

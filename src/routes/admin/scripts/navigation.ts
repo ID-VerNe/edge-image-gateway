@@ -29,18 +29,46 @@ export const NAVIGATION = `
     setTimeout(() => { isApplyingHash = false; }, 0);
   }
 
-  async function applyRouteFromHash() {
+  async function applyRouteFromHash(options = {}) {
     const route = parseHashRoute(window.location.hash);
     if (route.view === 'files') {
       await loadFiles(route.path, { fromHash: true });
     } else {
-      switchView(route.view, { fromHash: true });
+      switchView(route.view, { fromHash: true, skipRepoFetch: Boolean(options.initial) });
     }
+  }
+
+  function renderStatsFromRepos(repoList) {
+    const list = Array.isArray(repoList) ? repoList : [];
+    let totalSizeBytes = 0;
+    let totalFiles = 0;
+    list.forEach(r => {
+      totalSizeBytes += (r && r.sizeBytes) || 0;
+      totalFiles += (r && r.fileCount) || 0;
+    });
+    const elRepos = document.getElementById('stat-repos');
+    const elFiles = document.getElementById('stat-files');
+    const elSize = document.getElementById('stat-size');
+    if (elRepos) elRepos.textContent = list.length;
+    if (elFiles) elFiles.textContent = totalFiles;
+    if (elSize) elSize.textContent = formatBytes(totalSizeBytes);
+  }
+
+  function setStatsError() {
+    const elRepos = document.getElementById('stat-repos');
+    const elFiles = document.getElementById('stat-files');
+    const elSize = document.getElementById('stat-size');
+    if (elRepos) elRepos.textContent = 'Err';
+    if (elFiles) elFiles.textContent = 'Err';
+    if (elSize) elSize.textContent = 'Err';
   }
 
   async function init() {
     if (typeof updateViewToggleButton === 'function') {
       updateViewToggleButton();
+    }
+    if (typeof updateUploadOptimizeButton === 'function') {
+      updateUploadOptimizeButton();
     }
     if (typeof initStickyToolbarObserver === 'function') {
       initStickyToolbarObserver();
@@ -49,9 +77,7 @@ export const NAVIGATION = `
       if (isApplyingHash) return;
       applyRouteFromHash();
     });
-    await loadRepos();
-    await loadStats();
-    await applyRouteFromHash();
+    await Promise.all([applyRouteFromHash({ initial: true }), loadRepos()]);
   }
 
   async function loadStats() {
@@ -64,12 +90,7 @@ export const NAVIGATION = `
       if (elFiles) elFiles.textContent = data.totalFiles;
       if (elSize) elSize.textContent = formatBytes(data.totalSizeBytes);
     } catch (e) {
-      const elRepos = document.getElementById('stat-repos');
-      const elFiles = document.getElementById('stat-files');
-      const elSize = document.getElementById('stat-size');
-      if (elRepos) elRepos.textContent = 'Err';
-      if (elFiles) elFiles.textContent = 'Err';
-      if (elSize) elSize.textContent = 'Err';
+      setStatsError();
     }
   }
 
@@ -87,6 +108,7 @@ export const NAVIGATION = `
       }
 
       repos = data.repos || [];
+      renderStatsFromRepos(repos);
       const currentWriteId = data.currentWriteId;
 
       if (!list) return;
@@ -145,6 +167,7 @@ export const NAVIGATION = `
         focusNextLogicalTarget(list, focusCtx, { itemSelector: '.stat-card', fallbackSelector: '#repos-view-heading' });
       }
     } catch (e) {
+      setStatsError();
       renderErrorState(list, 'Failed to load repositories: ' + ((e && e.message) || 'Unknown error'), 'repos');
     }
   }
@@ -339,8 +362,10 @@ export const NAVIGATION = `
         settingsNav.setAttribute('aria-current', 'page');
       }
       if (!options.fromHash) syncUrlHash('view=repos');
-      loadRepos();
-      loadStats();
+      if (!options.skipRepoFetch) {
+        loadRepos();
+        if (typeof renderStatsFromRepos !== 'function') loadStats();
+      }
     } else if (v === 'tokens') {
       const tokensNav = document.getElementById('nav-tokens');
       if (tokensNav) {

@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy --env production",
+    "build:admin-assets": "node scripts/build-admin-assets.mjs",
     "test": "vitest run",
     "test:php": "pnpm --dir workers/image-resize-worker test:php",
     "typecheck": "tsc --noEmit",

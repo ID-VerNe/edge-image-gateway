@@ -277,8 +277,161 @@ export const FILE_ACTIONS = `
   }
 
   function getLightboxFiles() {
-    return (typeof allFiles !== 'undefined' && Array.isArray(allFiles) ? allFiles : [])
-      .filter(f => f && f.type !== 'dir' && f.name !== '.keep');
+    const source = (typeof visibleFiles !== 'undefined' && Array.isArray(visibleFiles) && visibleFiles.length > 0)
+      ? visibleFiles
+      : (typeof allFiles !== 'undefined' && Array.isArray(allFiles) ? allFiles : []);
+    return source.filter(f => f && f.type !== 'dir' && f.name !== '.keep');
+  }
+
+  const LIGHTBOX_ALLOWED_FITS = new Set(['cover', 'contain', 'inside', 'fill']);
+  const LIGHTBOX_DECIMAL_RE = /^[+-]?\\d+(?:\\.\\d+)?$/;
+
+  function parseLightboxClampedInt(raw, min, max) {
+    if (raw === null || raw === undefined) return undefined;
+    const trimmed = String(raw).trim();
+    if (!LIGHTBOX_DECIMAL_RE.test(trimmed)) return undefined;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return undefined;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  }
+
+  function buildResizedImageUrl(baseUrl, rawOpts = {}) {
+    if (!baseUrl) return '';
+    const w = parseLightboxClampedInt(rawOpts.w, 16, 4096);
+    const h = parseLightboxClampedInt(rawOpts.h, 16, 4096);
+    const q = parseLightboxClampedInt(rawOpts.q, 1, 100);
+    const hasDims = w !== undefined || h !== undefined;
+    const fitRaw = String(rawOpts.fit || '').trim().toLowerCase();
+    const fit = hasDims && LIGHTBOX_ALLOWED_FITS.has(fitRaw) ? fitRaw : undefined;
+    const enlarge = hasDims && Boolean(rawOpts.enlarge);
+
+    const params = new URLSearchParams();
+    if (w !== undefined) params.set('w', String(w));
+    if (h !== undefined) params.set('h', String(h));
+    if (q !== undefined) params.set('q', String(q));
+    if (fit !== undefined) params.set('fit', fit);
+    if (enlarge) params.set('enlarge', '1');
+
+    const qs = params.toString();
+    return qs ? (baseUrl + '?' + qs) : baseUrl;
+  }
+
+  function getLightboxResizeOptions() {
+    const wEl = document.getElementById('resize-w');
+    const hEl = document.getElementById('resize-h');
+    const qEl = document.getElementById('resize-q');
+    const fitEl = document.getElementById('resize-fit');
+    const enlargeEl = document.getElementById('resize-enlarge');
+    return {
+      w: wEl ? wEl.value : '',
+      h: hEl ? hEl.value : '',
+      q: qEl ? qEl.value : '',
+      fit: fitEl ? fitEl.value : '',
+      enlarge: Boolean(enlargeEl && enlargeEl.checked),
+    };
+  }
+
+  function syncResizePresetButtons(opts) {
+    const builder = document.getElementById('lightbox-resize-builder');
+    if (!builder || typeof builder.querySelectorAll !== 'function') return;
+    const hasOnlyWidthOrOriginal = !opts.h && !opts.q && !opts.fit && !opts.enlarge;
+    const activePreset = hasOnlyWidthOrOriginal ? String(opts.w || '').trim() : '__custom__';
+    builder.querySelectorAll('.resize-preset-btn').forEach(btn => {
+      const preset = btn.dataset ? String(btn.dataset.resizePreset || '') : '';
+      const isActive = preset === activePreset;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', String(isActive));
+    });
+  }
+
+  function updateLightboxCopyFields() {
+    if (!currentLightboxPath || !currentLightboxUrl) return;
+    const name = currentLightboxPath.split('/').pop() || currentLightboxPath;
+    const opts = getLightboxResizeOptions();
+    syncResizePresetButtons(opts);
+    const baseDirectUrl = window.location.origin + currentLightboxUrl;
+    const directUrl = buildResizedImageUrl(baseDirectUrl, opts);
+    const mdEl = document.getElementById('copy-markdown');
+    const rawEl = document.getElementById('copy-raw');
+    const htmlEl = document.getElementById('copy-html');
+    const bbEl = document.getElementById('copy-bbcode');
+    if (mdEl) mdEl.value = \`![\${name}](\${directUrl})\`;
+    if (rawEl) rawEl.value = directUrl;
+    if (htmlEl) htmlEl.value = \`<img src="\${directUrl}" alt="\${name}">\`;
+    if (bbEl) bbEl.value = \`[img]\${directUrl}[/img]\`;
+  }
+
+  function resetLightboxResizeControls() {
+    const wEl = document.getElementById('resize-w');
+    const hEl = document.getElementById('resize-h');
+    const qEl = document.getElementById('resize-q');
+    const fitEl = document.getElementById('resize-fit');
+    const enlargeEl = document.getElementById('resize-enlarge');
+    if (wEl) wEl.value = '';
+    if (hEl) hEl.value = '';
+    if (qEl) qEl.value = '';
+    if (fitEl) fitEl.value = '';
+    if (enlargeEl) enlargeEl.checked = false;
+    updateLightboxCopyFields();
+  }
+
+  function applyLightboxWidthPreset(presetWidth) {
+    if (!presetWidth) {
+      resetLightboxResizeControls();
+      return;
+    }
+    const wEl = document.getElementById('resize-w');
+    const hEl = document.getElementById('resize-h');
+    if (wEl) wEl.value = String(presetWidth);
+    if (hEl) hEl.value = '';
+    updateLightboxCopyFields();
+  }
+
+  function getLightboxFormatLabel(name) {
+    const clean = String(name || '').trim();
+    const dot = clean.lastIndexOf('.');
+    if (dot === -1 || dot === clean.length - 1) return '';
+    return clean.slice(dot + 1).toUpperCase();
+  }
+
+  function updateLightboxMetadata(path, dims) {
+    const dimsEl = document.getElementById('lightbox-meta-dims');
+    const sizeEl = document.getElementById('lightbox-meta-size');
+    const fmtEl = document.getElementById('lightbox-meta-format');
+    const name = String(path || '').split('/').pop() || String(path || '');
+    const fileEntry = (typeof allFiles !== 'undefined' && Array.isArray(allFiles))
+      ? allFiles.find(f => f && f.path === path)
+      : null;
+
+    if (dimsEl) {
+      if (dims && dims.width > 0 && dims.height > 0) {
+        dimsEl.textContent = dims.width + ' × ' + dims.height;
+        dimsEl.hidden = false;
+      } else {
+        dimsEl.textContent = '';
+        dimsEl.hidden = true;
+      }
+    }
+    if (sizeEl) {
+      const sizeVal = fileEntry && Number(fileEntry.size);
+      if (Number.isFinite(sizeVal) && sizeVal > 0) {
+        sizeEl.textContent = formatBytes(sizeVal);
+        sizeEl.hidden = false;
+      } else {
+        sizeEl.textContent = '';
+        sizeEl.hidden = true;
+      }
+    }
+    if (fmtEl) {
+      const fmt = getLightboxFormatLabel(name);
+      if (fmt) {
+        fmtEl.textContent = fmt;
+        fmtEl.hidden = false;
+      } else {
+        fmtEl.textContent = '';
+        fmtEl.hidden = true;
+      }
+    }
   }
 
   function syncLightboxNavControls(activePath) {
@@ -304,6 +457,7 @@ export const FILE_ACTIONS = `
     const filename = document.getElementById('lightbox-filename');
     const loadingEl = document.getElementById('lightbox-loading');
     const errorEl = document.getElementById('lightbox-error');
+    const downloadEl = document.getElementById('lightbox-download');
 
     if (!lb || !img || !filename) return;
 
@@ -312,6 +466,12 @@ export const FILE_ACTIONS = `
     currentLightboxUrl = url;
     filename.textContent = name;
     syncLightboxNavControls(p);
+    updateLightboxMetadata(p, null);
+
+    if (downloadEl) {
+      downloadEl.href = url;
+      downloadEl.setAttribute('download', name);
+    }
 
     if (loadingEl) loadingEl.hidden = false;
     if (errorEl) errorEl.hidden = true;
@@ -321,6 +481,9 @@ export const FILE_ACTIONS = `
       if (loadingEl) loadingEl.hidden = true;
       if (errorEl) errorEl.hidden = true;
       img.hidden = false;
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        updateLightboxMetadata(p, { width: img.naturalWidth, height: img.naturalHeight });
+      }
     };
     img.onerror = () => {
       if (currentLightboxPath !== p) return;
@@ -332,12 +495,8 @@ export const FILE_ACTIONS = `
     updateLightboxImageAlt(img, name);
     img.src = url;
 
-    // Copy inputs
-    const directUrl = window.location.origin + url;
-    document.getElementById('copy-markdown').value = \`![\${name}](\${directUrl})\`;
-    document.getElementById('copy-raw').value = directUrl;
-    document.getElementById('copy-html').value = \`<img src="\${directUrl}" alt="\${name}">\`;
-    document.getElementById('copy-bbcode').value = \`[img]\${directUrl}[/img]\`;
+    // Copy inputs (recomputed with current resize query builder state)
+    updateLightboxCopyFields();
     document.getElementById('copy-signed').value = ''; // Clear until generated
     const copySignedBtn = document.getElementById('btn-copy-signed');
     if (copySignedBtn) copySignedBtn.disabled = true;
