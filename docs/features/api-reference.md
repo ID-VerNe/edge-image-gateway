@@ -37,14 +37,16 @@ GET /{path}
 | `g` / `gravity` | string | `ce` | 9 点方向裁剪锚点（`ce` / `no` / `so` / `ea` / `we` / `noea` / `nowe` / `soea` / `sowe`），网关归一化为 `g`（默认 `ce` 省略）。仅在同时指定 `w` 和 `h` 且 `fit` 省略或为 `cover` 时生效 |
 | `dpr` | number | `1` | 设备像素比缩放倍数（允许范围 `1`–`4`，越界自动收敛），网关在 `[16, 4096]` 收敛前将其乘入 `w`/`h`。无尺寸时自动丢弃 |
 | `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再裁剪）；无尺寸时会被自动丢弃 |
+| `page` / `frame` | number | — | 动图 WebP 首帧静图提取开关：规范参数 `page=0`（支持别名 `frame=1`，归一化为 `page=0`）。未传入时，动图 WebP 默认原样透传并返回 `X-Resize-Skipped: animated-webp`（不写入 R2，边缘缓存 1 天）；传入后提取首帧并按目标参数缩放与缓存。非法值或无变换参数时会被自动丢弃 |
 
-> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，**统一输出 `image/webp` 格式**（不支持 `f` / `format` 参数，传入时会被忽略且不参与缓存键），并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。两套后端均会在裁剪与缩放前自动应用 JPEG EXIF 方向（Orientation 1–8）；对于静态 WebP 无变更请求支持解码前直通（passthrough）。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
+> 图片缩放处理支持通过 PHP 缩放微服务（`RESIZE_PHP_URL`）或 Cloudflare Worker 服务绑定（`IMAGE_RESIZE_WORKER`）进行，**统一输出 `image/webp` 格式**（不支持 `f` / `format` 参数，传入时会被忽略且不参与缓存键），并自动缓存在 Cloudflare 边缘节点与 R2 缓存桶中。两套后端均会自动应用 JPEG EXIF 方向（Orientation 1–8）；对于静态 WebP 无变更请求支持解码前直通（passthrough）；对于动图 WebP 默认直通保留动画（传入 `page=0` 或 `frame=1` 可显式提取首帧静图）。仅指定单边尺寸（如 `?w=300` 或 `?h=300`）时保持原图宽高比缩放且不裁剪。
 
 **诊断响应头**
 
 | 响应头 | 说明 |
 |--------|------|
 | `X-Transform-Adjusted` | 当查询参数在归一化阶段被收敛、取整或丢弃时返回（例如 `w:clamped=4096, fit:dropped`），不影响规范缓存键 |
+| `X-Resize-Skipped` | 跳过缩放直出原图的原因：`unsupported-input`（gif/svg/avif）/ `animated-webp`（动图 WebP 默认保留动画，1 天边缘缓存，不写 R2）/ `unconfigured`（未配置缩放后端，缓存 60 秒） |
 | `X-Resize-Error` | 缩放后端在输入超出像素/尺寸上限（> 24MP 或 > 8000px）返回 HTTP 413 时附带 `input-too-large`，网关据此将其归类为 `unsupported`（1 天边缘缓存，不触发故障告警） |
 | `X-Resize-Fallback` | 缩放降级回原图时的原因：`unsupported`（输入不支持或超限，缓存 1 天）/ `backend` / `auth` / `network`（故障降级，缓存 60 秒） |
 | `X-Cache` | 缓存状态：`HIT` / `R2-HIT` / `MISS` / `UNSUPPORTED` / `SKIP` / `FALLBACK` |

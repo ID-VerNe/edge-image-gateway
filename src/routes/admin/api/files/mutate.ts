@@ -5,7 +5,13 @@ import { resolveForRead, resolveForWrite, ResolvedRepo } from '../../../../servi
 import { githubService } from '../../../../services/github';
 import { purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
 import { logger } from '../../../../utils/logger';
-import { dbService } from '../../../../services/database';
+import {
+  buildDecrementRepoUsageStatement,
+  buildDeletePathStatement,
+  buildIncrementRepoUsageStatement,
+  buildUpsertPathStatement,
+  dbService,
+} from '../../../../services/database';
 import { normalizePath } from '../../../../utils/path';
 import { checkPathPrefix } from '../../../../middleware/adminAuth';
 import { requireD1 } from '../../../../middleware/requireD1';
@@ -162,15 +168,12 @@ mutateApi.delete('/*', async (c) => {
       }
 
       if (deletedCount > 0 && c.env.DB) {
+        const db = c.env.DB;
         const batch = [
-          c.env.DB.prepare(
-            `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`,
-          ).bind(deletedBytes, deletedCount, repo.meta.id),
-          ...deletedPaths.map((deletedPath: string) =>
-            c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(deletedPath),
-          ),
+          buildDecrementRepoUsageStatement(db, repo.meta.id, deletedBytes, deletedCount),
+          ...deletedPaths.map((deletedPath: string) => buildDeletePathStatement(db, deletedPath)),
         ];
-        await c.env.DB.batch(batch);
+        await db.batch(batch);
       }
 
       if (deletedCount > 0) {
@@ -412,22 +415,10 @@ export const runMigration = async (taskId: string, c: any) => {
           if (db && t.targetRepoId && t.sourceRepoId) {
             try {
               const batch = [
-                db
-                  .prepare(
-                    `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + 1 WHERE id = ?`,
-                  )
-                  .bind(size, t.targetRepoId),
-                db
-                  .prepare(
-                    `INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`,
-                  )
-                  .bind(t.targetPath, t.targetRepoId, size),
-                db
-                  .prepare(
-                    `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1) WHERE id = ?`,
-                  )
-                  .bind(size, t.sourceRepoId),
-                db.prepare(`DELETE FROM paths WHERE path = ?`).bind(t.sourcePath),
+                buildIncrementRepoUsageStatement(db, t.targetRepoId, size, 1),
+                buildUpsertPathStatement(db, t.targetPath, t.targetRepoId, size),
+                buildDecrementRepoUsageStatement(db, t.sourceRepoId, size, 1),
+                buildDeletePathStatement(db, t.sourcePath),
               ];
               await db.batch(batch);
             } catch (e: any) {

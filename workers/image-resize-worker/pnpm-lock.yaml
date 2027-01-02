@@ -17,9 +17,6 @@ importers:
       '@jsquash/webp':
         specifier: ^1.5.0
         version: 1.5.0
-      glur:
-        specifier: ^2.0.0
-        version: 2.0.0
       hono:
         specifier: ^4.12.23
         version: 4.12.30
@@ -441,9 +438,6 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  glur@2.0.0:
-    resolution: {integrity: sha512-ZgJCXwuaQo4vnYG+VqtNIYV9kpNC/V/mafp0UcOMiLN/7eQVjCU+RDBLIwWXlmvwYMLFDf0IJrV/4qnM5VinCA==}
-
   hono@4.12.30:
     resolution: {integrity: sha512-emn+JoJjrN9YTpRDS5it/UI2SO9BAE37T6I3d963RxcZ81G9A4pr2SZTEiiaiKbzx+NKRg5BZ89fCL7gCJCUog==}
     engines: {node: '>=16.9.0'}
@@ -809,8 +803,6 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
-
-  glur@2.0.0: {}
 
   hono@4.12.30: {}
 

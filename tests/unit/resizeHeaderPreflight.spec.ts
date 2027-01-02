@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  readPngHeader,
   readPngDimensions,
   readJpegDimensions,
   readWebpHeader,
@@ -136,6 +137,138 @@ describe('readPngDimensions', () => {
 
     expect(readPngDimensions(makePngHeader(0, 100))).toBeNull();
     expect(readPngDimensions(makePngHeader(100, 0))).toBeNull();
+  });
+});
+
+describe('readPngHeader & readWebpHeader opacity detection', () => {
+  function makePngWithChunks(
+    width: number,
+    height: number,
+    colorType: number,
+    chunks: Array<{ type: string; len: number }>,
+  ): Uint8Array {
+    const totalLen = 33 + chunks.reduce((sum, c) => sum + 12 + c.len, 0);
+    const buf = new Uint8Array(totalLen);
+    buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    buf.set([0x00, 0x00, 0x00, 0x0d], 8);
+    buf.set([0x49, 0x48, 0x44, 0x52], 12);
+    const view = new DataView(buf.buffer);
+    view.setUint32(16, width, false);
+    view.setUint32(20, height, false);
+    buf.set([8, colorType, 0, 0, 0], 24);
+    let off = 33;
+    for (const chunk of chunks) {
+      view.setUint32(off, chunk.len, false);
+      for (let i = 0; i < 4; i++) buf[off + 4 + i] = chunk.type.charCodeAt(i);
+      off += 12 + chunk.len;
+    }
+    return buf;
+  }
+
+  it('detects opaque PNGs for colorType 0/2 without tRNS and conservatively marks alpha/tRNS/truncated PNGs non-opaque', () => {
+    expect(readPngHeader(makePngWithChunks(100, 80, 0, [{ type: 'IDAT', len: 4 }]))).toEqual({
+      width: 100,
+      height: 80,
+      colorType: 0,
+      opaque: true,
+    });
+    expect(
+      readPngHeader(
+        makePngWithChunks(100, 80, 2, [
+          { type: 'gAMA', len: 4 },
+          { type: 'IDAT', len: 8 },
+        ]),
+      ),
+    ).toEqual({
+      width: 100,
+      height: 80,
+      colorType: 2,
+      opaque: true,
+    });
+    // colorType 2 with tRNS -> opaque: false
+    expect(
+      readPngHeader(
+        makePngWithChunks(100, 80, 2, [
+          { type: 'tRNS', len: 6 },
+          { type: 'IDAT', len: 4 },
+        ]),
+      )?.opaque,
+    ).toBe(false);
+    // colorTypes 3 (palette), 4 (gray+alpha), 6 (RGBA) -> opaque: false
+    for (const ct of [3, 4, 6]) {
+      expect(
+        readPngHeader(makePngWithChunks(100, 80, ct, [{ type: 'IDAT', len: 4 }]))?.opaque,
+      ).toBe(false);
+    }
+    // Truncated before IDAT -> opaque: false
+    expect(readPngHeader(makePngHeader(100, 80))?.opaque).toBe(false);
+    // Truncated IDAT payload -> opaque: false
+    const truncIdat = makePngWithChunks(100, 80, 2, [{ type: 'IDAT', len: 20 }]).subarray(0, 45);
+    expect(readPngHeader(truncIdat)?.opaque).toBe(false);
+  });
+
+  it('detects WebP opacity across VP8, VP8X (alpha & animation flags), and VP8L (alpha_is_used bit 28)', () => {
+    // VP8 lossy -> opaque: true
+    const vp8 = new Uint8Array(30);
+    vp8.set([0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+    vp8.set([0x56, 0x50, 0x38, 0x20], 12);
+    vp8.set([0x30, 0x6b, 0x0e, 0x9d, 0x01, 0x2a, 100, 0, 80, 0], 20);
+    expect(readWebpHeader(vp8)).toEqual({ width: 100, height: 80, animated: false, opaque: true });
+
+    // VP8X flags=0x00 -> opaque: true; 0x10 (alpha) -> false; 0x02 (animated) -> false
+    const mkVp8x = (flags: number) => {
+      const b = new Uint8Array(30);
+      b.set([0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+      b.set([0x56, 0x50, 0x38, 0x58, 0x0a, 0, 0, 0], 12);
+      b[20] = flags;
+      b[24] = 99;
+      b[27] = 79;
+      return b;
+    };
+    expect(readWebpHeader(mkVp8x(0x00))).toEqual({
+      width: 100,
+      height: 80,
+      animated: false,
+      opaque: true,
+    });
+    expect(readWebpHeader(mkVp8x(0x10))).toEqual({
+      width: 100,
+      height: 80,
+      animated: false,
+      opaque: false,
+    });
+    expect(readWebpHeader(mkVp8x(0x02))).toEqual({
+      width: 100,
+      height: 80,
+      animated: true,
+      opaque: false,
+    });
+
+    // VP8L alpha_is_used bit 28
+    const mkVp8l = (alphaUsed: boolean) => {
+      const b = new Uint8Array(30);
+      b.set([0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+      b.set([0x56, 0x50, 0x38, 0x4c], 12);
+      b[20] = 0x2f;
+      const bits = (99 | (79 << 14) | (alphaUsed ? 1 << 28 : 0)) >>> 0;
+      b[21] = bits & 0xff;
+      b[22] = (bits >>> 8) & 0xff;
+      b[23] = (bits >>> 16) & 0xff;
+      b[24] = (bits >>> 24) & 0xff;
+      return b;
+    };
+    expect(readWebpHeader(mkVp8l(false))).toEqual({
+      width: 100,
+      height: 80,
+      animated: false,
+      opaque: true,
+    });
+    expect(readWebpHeader(mkVp8l(true))).toEqual({
+      width: 100,
+      height: 80,
+      animated: false,
+      opaque: false,
+    });
   });
 });
 
@@ -431,21 +564,25 @@ describe('image-resize-worker header preflight', () => {
       width: 800,
       height: 600,
       animated: false,
+      opaque: true,
     });
     expect(readWebpHeader(makeVp8lWebp(640, 480))).toEqual({
       width: 640,
       height: 480,
       animated: false,
+      opaque: true,
     });
     expect(readWebpHeader(makeVp8xWebp(800, 600, 0x10))).toEqual({
       width: 800,
       height: 600,
       animated: false,
+      opaque: false,
     });
     expect(readWebpHeader(makeVp8xWebp(800, 600, 0x02))).toEqual({
       width: 800,
       height: 600,
       animated: true,
+      opaque: false,
     });
   });
 
@@ -521,7 +658,7 @@ describe('image-resize-worker header preflight', () => {
     expect(mockEncodeWebp).not.toHaveBeenCalled();
   });
 
-  it('does NOT passthrough animated WebP or static WebP with explicit q / lossless / crop / resize', async () => {
+  it('passes through animated WebP by default with X-Resize-Skipped: animated-webp, and decodes frame 1 when page=0 or frame=1', async () => {
     mockDecodeWebp.mockResolvedValue({
       width: 800,
       height: 600,
@@ -532,10 +669,10 @@ describe('image-resize-worker header preflight', () => {
         new Uint8Array(opts.toWidth * opts.toHeight * 4),
     );
 
-    // Animated VP8X WebP must still decode & encode first frame
+    // Animated VP8X WebP without opt-in passes through original bytes with 0 decode calls
     const animWebp = makeVp8xWebp(800, 600, 0x02);
-    const animRes = await resizeWorkerApp.request(
-      'http://localhost/resize?w=1200',
+    const animPassRes = await resizeWorkerApp.request(
+      'http://localhost/resize?w=300',
       {
         method: 'POST',
         headers: {
@@ -546,9 +683,45 @@ describe('image-resize-worker header preflight', () => {
       },
       TEST_ENV,
     );
-    expect(animRes.status).toBe(200);
-    expect(mockDecodeWebp).toHaveBeenCalledTimes(1);
-    expect(mockEncodeWebp).toHaveBeenCalledTimes(1);
+    expect(animPassRes.status).toBe(200);
+    expect(animPassRes.headers.get('X-Resize-Skipped')).toBe('animated-webp');
+    expect(new Uint8Array(await animPassRes.arrayBuffer())).toEqual(animWebp);
+    expect(mockDecodeWebp).not.toHaveBeenCalled();
+    expect(mockEncodeWebp).not.toHaveBeenCalled();
+
+    // Animated VP8X WebP with page=0 or frame=1 decodes frame 1 and encodes static WebP
+    for (const query of ['?w=300&page=0', '?w=300&frame=1']) {
+      vi.clearAllMocks();
+      mockDecodeWebp.mockResolvedValueOnce({
+        width: 800,
+        height: 600,
+        data: new Uint8Array(800 * 600 * 4),
+      });
+      mockResize.mockImplementationOnce(
+        (opts: { toWidth: number; toHeight: number }) =>
+          new Uint8Array(opts.toWidth * opts.toHeight * 4),
+      );
+      mockEncodeWebp.mockResolvedValueOnce(
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]),
+      );
+
+      const animStaticRes = await resizeWorkerApp.request(
+        `http://localhost/resize${query}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+          },
+          body: animWebp,
+        },
+        TEST_ENV,
+      );
+      expect(animStaticRes.status).toBe(200);
+      expect(animStaticRes.headers.get('X-Resize-Skipped')).toBeNull();
+      expect(mockDecodeWebp).toHaveBeenCalledTimes(1);
+      expect(mockEncodeWebp).toHaveBeenCalledTimes(1);
+    }
 
     // Static WebP with explicit ?q=80 or ?lossless=1 or downscale must decode & encode
     const staticWebp = makeVp8Webp(800, 600);

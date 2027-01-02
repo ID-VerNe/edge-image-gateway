@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  readJpegHeader,
   readJpegOrientation,
   applyExifOrientation,
+  mapUprightCropToRaw,
+  computeTarget,
 } from '../../workers/image-resize-worker/src/utils';
+import { ALLOWED_GRAVITIES } from '../../workers/image-resize-worker/src/types';
+import { resizeCore } from '../../workers/image-resize-worker/src/resize/core';
 import { createResizeApp } from '../../workers/image-resize-worker/src/app';
 
 /** Build a synthetic JPEG APP1 EXIF segment with the given orientation and endianness. */
@@ -152,6 +157,55 @@ describe('readJpegOrientation', () => {
   });
 });
 
+describe('readJpegHeader', () => {
+  it('parses both SOF dimensions and EXIF orientation in a single pass regardless of segment order', () => {
+    // APP1 before SOF
+    expect(readJpegHeader(makeJpegWithExif(1200, 800, 6, 'II'))).toEqual({
+      dimensions: { width: 1200, height: 800 },
+      orientation: 6,
+    });
+
+    // APP1 after SOF
+    const app1 = makeExifApp1(8, 'MM');
+    const sof = new Uint8Array([
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x90, 0x02, 0x58, 0x01, 0x01, 0x11, 0x00,
+    ]); // 600x400
+    const sofFirst = new Uint8Array(2 + sof.length + app1.length + 2);
+    sofFirst[0] = 0xff;
+    sofFirst[1] = 0xd8;
+    sofFirst.set(sof, 2);
+    sofFirst.set(app1, 2 + sof.length);
+    sofFirst[sofFirst.length - 2] = 0xff;
+    sofFirst[sofFirst.length - 1] = 0xd9;
+    expect(readJpegHeader(sofFirst)).toEqual({
+      dimensions: { width: 600, height: 400 },
+      orientation: 8,
+    });
+
+    // Invalid SOF (0x0 dims) followed by valid APP1 keeps dimensions: null and still parses orientation
+    const badSof = new Uint8Array([
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    const badSofThenApp1 = new Uint8Array(2 + badSof.length + app1.length + 2);
+    badSofThenApp1[0] = 0xff;
+    badSofThenApp1[1] = 0xd8;
+    badSofThenApp1.set(badSof, 2);
+    badSofThenApp1.set(app1, 2 + badSof.length);
+    badSofThenApp1[badSofThenApp1.length - 2] = 0xff;
+    badSofThenApp1[badSofThenApp1.length - 1] = 0xd9;
+    expect(readJpegHeader(badSofThenApp1)).toEqual({
+      dimensions: null,
+      orientation: 8,
+    });
+
+    // Truncated stream
+    expect(readJpegHeader(new Uint8Array([0xff, 0xd8, 0xff]))).toEqual({
+      dimensions: null,
+      orientation: 1,
+    });
+  });
+});
+
 describe('applyExifOrientation', () => {
   it('matches reference pixel mapping for all orientations 1–8 on rectangular and square frames', () => {
     for (const [w, h] of [
@@ -214,7 +268,7 @@ describe('createResizeApp EXIF auto-orient integration', () => {
     );
   });
 
-  it('rotates orientation=6 JPEG pixels, swaps X-Resize-Source dims, and applies fit=cover on upright dims', async () => {
+  it('defers orientation=6 JPEG rotation until after raw crop/downscale while reporting upright headers', async () => {
     // Raw sensor JPEG is 12x8 with orientation=6 (90° CW -> upright 8x12 portrait)
     const rawPixels = makeTaggedImage(12, 8);
     mockDecodeJpeg.mockResolvedValueOnce({
@@ -241,17 +295,173 @@ describe('createResizeApp EXIF auto-orient integration', () => {
     expect(res.headers.get('X-Resize-Source')).toBe('8x12');
     expect(res.headers.get('X-Resize-Target')).toBe('4x4');
 
-    // Portrait 8x12 -> 4x4 cover crops vertically: x=0, y=2, w=8, h=8
+    // Upright crop {x:0, y:2, w:8, h:8} maps to raw sensor crop {x:2, y:0, w:8, h:8}
     expect(mockResize).toHaveBeenCalledTimes(1);
     const resizeArg = mockResize.mock.calls[0][0];
     expect(resizeArg.width).toBe(8);
     expect(resizeArg.height).toBe(8);
-    expect(resizeArg.srcStrideBytes).toBe(8 * 4);
-    expect(resizeArg.srcByteOffset).toBe(2 * 8 * 4);
+    expect(resizeArg.toWidth).toBe(4);
+    expect(resizeArg.toHeight).toBe(4);
+    expect(resizeArg.srcStrideBytes).toBe(12 * 4);
+    expect(resizeArg.srcByteOffset).toBe(2 * 4);
+    // Raw pixels remain un-transposed when passed to resize
+    expect(Array.from(resizeArg.src)).toEqual(Array.from(rawPixels));
+    // Encoded frame has final upright target dimensions
+    expect(mockEncodeWebp).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 4, height: 4 }),
+      expect.anything(),
+    );
+  });
 
-    // Verify pixels passed to resize are actually rotated upright
+  it('orients smaller source buffer BEFORE resize when enlarge=true upscales beyond raw pixels', async () => {
+    // Raw 12x8 (96 px) orientation=6 -> upright 8x12, requested w=16&h=24&enlarge=1 (384 px > 96 px)
+    const rawPixels = makeTaggedImage(12, 8);
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 12,
+      height: 8,
+      data: new Uint8Array(rawPixels),
+    });
+
+    const res = await app.request(
+      'http://localhost/resize?w=16&h=24&fit=cover&enlarge=1',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: makeJpegWithExif(12, 8, 6, 'II'),
+      },
+      TEST_ENV,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Resize-Source')).toBe('8x12');
+    expect(res.headers.get('X-Resize-Target')).toBe('16x24');
+    const resizeArg = mockResize.mock.calls[0][0];
     const expectedUpright = referenceOrient(rawPixels, 12, 8, 6);
+    expect(resizeArg.srcStrideBytes).toBe(8 * 4);
     expect(Array.from(resizeArg.src)).toEqual(Array.from(expectedUpright.data));
+  });
+
+  it('crops raw sensor window first and orients only the cropped region on crop-only requests', async () => {
+    // Raw 12x8 orientation=6 -> upright 8x12; request w=8&h=8&fit=cover&g=so -> upright crop {0,4,8,8}, no scaling
+    const rawPixels = makeTaggedImage(12, 8);
+    mockDecodeJpeg.mockResolvedValueOnce({
+      width: 12,
+      height: 8,
+      data: new Uint8Array(rawPixels),
+    });
+
+    const res = await app.request(
+      'http://localhost/resize?w=8&h=8&fit=cover&g=so',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+        },
+        body: makeJpegWithExif(12, 8, 6, 'II'),
+      },
+      TEST_ENV,
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockResize).not.toHaveBeenCalled();
+    const encodedImg = mockEncodeWebp.mock.calls[0][0];
+    expect(encodedImg.width).toBe(8);
+    expect(encodedImg.height).toBe(8);
+
+    // Compare against orient-first then crop {x:0, y:4, w:8, h:8}
+    const upright = referenceOrient(rawPixels, 12, 8, 6);
+    const expected = upright.data.subarray(4 * 8 * 4, 12 * 8 * 4);
+    expect(Array.from(encodedImg.data)).toEqual(Array.from(expected));
+  });
+
+  it('matches orient-before-downscale reference across all 72 combinations of 8 orientations × 9 gravities', async () => {
+    const rawW = 36;
+    const rawH = 24;
+    // Smooth gradient so separable symmetric downscale matches within <= 1 LSB
+    const rawPixels = new Uint8Array(rawW * rawH * 4);
+    for (let y = 0; y < rawH; y++) {
+      for (let x = 0; x < rawW; x++) {
+        const i = (y * rawW + x) * 4;
+        rawPixels[i] = Math.round((x / (rawW - 1)) * 240);
+        rawPixels[i + 1] = Math.round((y / (rawH - 1)) * 240);
+        rawPixels[i + 2] = Math.round(((x + y) / (rawW + rawH - 2)) * 240);
+        rawPixels[i + 3] = 255;
+      }
+    }
+
+    let capturedEncoded: { data: Uint8Array; width: number; height: number } | null = null;
+    const realResizeApp = createResizeApp({
+      decodeJpegImage: async () => ({
+        width: rawW,
+        height: rawH,
+        data: new Uint8Array(rawPixels),
+      }),
+      decodePngImage: mockDecodePng,
+      decodeWebpImage: mockDecodeWebp,
+      resize: (opts) => resizeCore(opts),
+      encodeWebpImage: async (img) => {
+        capturedEncoded = img;
+        return FAKE_WEBP;
+      },
+    });
+
+    for (let orientation = 1; orientation <= 8; orientation++) {
+      const uprightRef = referenceOrient(rawPixels, rawW, rawH, orientation);
+      for (const gravity of ALLOWED_GRAVITIES) {
+        capturedEncoded = null;
+        const res = await realResizeApp.request(
+          `http://localhost/resize?w=12&h=10&fit=cover&g=${gravity}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+            },
+            body: makeJpegWithExif(rawW, rawH, orientation, 'MM'),
+          },
+          TEST_ENV,
+        );
+        expect(res.status).toBe(200);
+        expect(capturedEncoded).not.toBeNull();
+
+        // Compute orient-before-downscale reference output
+        const target = computeTarget(uprightRef.width, uprightRef.height, 12, 10, 'cover', {
+          gravity,
+        });
+        const expectedData = resizeCore({
+          src: uprightRef.data,
+          width: target.crop.w,
+          height: target.crop.h,
+          toWidth: target.w,
+          toHeight: target.h,
+          filter: 'lanczos3',
+          opaque: true,
+          srcStrideBytes: uprightRef.width * 4,
+          srcByteOffset: (target.crop.y * uprightRef.width + target.crop.x) * 4,
+        });
+
+        expect(capturedEncoded!.width).toBe(target.w);
+        expect(capturedEncoded!.height).toBe(target.h);
+        let maxDiff = 0;
+        for (let i = 0; i < expectedData.length; i++) {
+          const d = Math.abs(capturedEncoded!.data[i] - expectedData[i]);
+          if (d > maxDiff) maxDiff = d;
+        }
+        expect(maxDiff).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // Direct sanity check on mapUprightCropToRaw identity for orientation 1
+    expect(mapUprightCropToRaw({ x: 2, y: 3, w: 10, h: 8 }, 20, 16, 1)).toEqual({
+      x: 2,
+      y: 3,
+      w: 10,
+      h: 8,
+    });
   });
 
   it('accounts for EXIF orientation 5–8 dimension swap during pre-decode 422 validation', async () => {

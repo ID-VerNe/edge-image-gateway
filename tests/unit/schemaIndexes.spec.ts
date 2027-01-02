@@ -76,6 +76,15 @@ describe('D1 secondary indexes (EXPLAIN QUERY PLAN)', () => {
     expect(plan).not.toContain('SCAN');
   });
 
+  it('auth_tokens WHERE token_hash = ? (DELETE) uses idx_auth_tokens_token_hash via SEARCH', async () => {
+    const plan = await getQueryPlanDetails(db, 'DELETE FROM auth_tokens WHERE token_hash = ?', [
+      'a'.repeat(64),
+    ]);
+    expect(plan).toContain('SEARCH');
+    expect(plan).toContain('idx_auth_tokens_token_hash');
+    expect(plan).not.toContain('SCAN');
+  });
+
   it('001_add_missing_indexes.sql is idempotent when re-executed on an indexed schema', async () => {
     await expect(runSqlFile(db, migrationSql)).resolves.toBeUndefined();
     await expect(runSqlFile(db, migrationSql)).resolves.toBeUndefined();

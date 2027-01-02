@@ -142,10 +142,21 @@ const getFallbackRepo = (env: Bindings): ResolvedRepo => {
   };
 };
 
+export const ALLOWED_TOKEN_SECRET_NAME_REGEX = /^GITHUB_TOKEN(?:_[A-Z0-9_]+)?$/;
+
 export const getTokenFromEnv = (env: Bindings, tokenSecretName: string): string => {
-  // Use index signature to get the token dynamically
-  const token = (env as unknown as Record<string, string>)[tokenSecretName];
-  return token || env.GITHUB_TOKEN; // fallback to default token
+  if (
+    typeof tokenSecretName !== 'string' ||
+    !ALLOWED_TOKEN_SECRET_NAME_REGEX.test(tokenSecretName)
+  ) {
+    return env.GITHUB_TOKEN;
+  }
+  const envRecord = env as unknown as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(envRecord, tokenSecretName)) {
+    return env.GITHUB_TOKEN;
+  }
+  const token = envRecord[tokenSecretName];
+  return typeof token === 'string' && token.length > 0 ? token : env.GITHUB_TOKEN;
 };
 
 export const invalidateRepoCache = () => {

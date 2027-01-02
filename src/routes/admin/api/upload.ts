@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../types/env';
 import { resolveForWrite, resolveForRead } from '../../../services/repoRouter';
@@ -7,9 +6,10 @@ import { sha256 } from '../../../utils/hash';
 import { stripMetadata } from '../../../utils/imageProcessor';
 import { githubService } from '../../../services/github';
 import { logger } from '../../../utils/logger';
-import { dbService } from '../../../services/database';
+import { buildDeletePathStatement, dbService } from '../../../services/database';
 import { normalizePath } from '../../../utils/path';
 import { checkPathPrefix } from '../../../middleware/adminAuth';
+import { mapGitHubUploadError, type StructuredUploadError } from '../../../utils/githubError';
 
 const uploadApi = new Hono<AppEnvironment>();
 
@@ -128,137 +128,6 @@ export const detectMimeFromBytes = (buffer: ArrayBuffer): string | null => {
   if (isSvgHeader(bytes)) return 'image/svg+xml';
 
   return null;
-};
-
-interface StructuredUploadError {
-  status: ContentfulStatusCode;
-  body: {
-    error: string;
-    code: string;
-    retryable: boolean;
-  };
-}
-
-const sanitizeUpstreamMessage = (raw: unknown): string => {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .split(/\r?\n/)[0]
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+/g, '[REDACTED]')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
-};
-
-const mapGitHubUploadError = async (githubRes: Response): Promise<StructuredUploadError> => {
-  let upstreamMessage = '';
-  try {
-    const parsed = (await githubRes.json()) as { message?: unknown };
-    upstreamMessage = sanitizeUpstreamMessage(parsed?.message);
-  } catch {
-    // Ignore non-JSON upstream error bodies
-  }
-
-  const status = githubRes.status;
-  if (status === 401) {
-    return {
-      status: 401,
-      body: {
-        error: upstreamMessage || 'Storage authentication failed',
-        code: 'STORAGE_AUTH_ERROR',
-        retryable: false,
-      },
-    };
-  }
-
-  if (status === 403) {
-    const remaining = githubRes.headers.get('X-RateLimit-Remaining');
-    const hasRetryAfter = githubRes.headers.has('Retry-After');
-    const isRateLimited =
-      remaining === '0' || hasRetryAfter || /rate limit|abuse/i.test(upstreamMessage);
-    if (isRateLimited) {
-      return {
-        status: 429,
-        body: {
-          error: upstreamMessage || 'Storage rate limit exceeded',
-          code: 'STORAGE_RATE_LIMITED',
-          retryable: true,
-        },
-      };
-    }
-    return {
-      status: 403,
-      body: {
-        error: upstreamMessage || 'Storage permission denied',
-        code: 'STORAGE_FORBIDDEN',
-        retryable: false,
-      },
-    };
-  }
-
-  if (status === 404) {
-    return {
-      status: 404,
-      body: {
-        error: upstreamMessage || 'Storage repository or branch not found',
-        code: 'STORAGE_NOT_FOUND',
-        retryable: false,
-      },
-    };
-  }
-
-  if (status === 409) {
-    return {
-      status: 409,
-      body: {
-        error: upstreamMessage || 'Storage conflict while uploading file',
-        code: 'STORAGE_CONFLICT',
-        retryable: true,
-      },
-    };
-  }
-
-  if (status === 422) {
-    return {
-      status: 422,
-      body: {
-        error: upstreamMessage || 'Storage rejected upload payload',
-        code: 'STORAGE_UNPROCESSABLE',
-        retryable: false,
-      },
-    };
-  }
-
-  if (status === 429) {
-    return {
-      status: 429,
-      body: {
-        error: upstreamMessage || 'Storage rate limit exceeded',
-        code: 'STORAGE_RATE_LIMITED',
-        retryable: true,
-      },
-    };
-  }
-
-  if (status >= 500) {
-    return {
-      status: 502,
-      body: {
-        error: upstreamMessage || 'Upstream storage service error',
-        code: 'STORAGE_UPSTREAM_ERROR',
-        retryable: true,
-      },
-    };
-  }
-
-  return {
-    status: 502,
-    body: {
-      error: upstreamMessage || `Upstream storage error (HTTP ${status})`,
-      code: 'STORAGE_UPLOAD_FAILED',
-      retryable: false,
-    },
-  };
 };
 
 const classifyCaughtUploadError = (err: unknown): StructuredUploadError => {
@@ -457,7 +326,7 @@ uploadApi.post('/', async (c) => {
               deduplicated: true,
             });
           } else {
-            await c.env.DB.prepare(`DELETE FROM paths WHERE path = ?`).bind(existing.path).run();
+            await buildDeletePathStatement(c.env.DB, existing.path).run();
           }
         }
       } catch (e) {

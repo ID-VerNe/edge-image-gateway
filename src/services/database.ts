@@ -37,18 +37,92 @@ export const buildUpsertTaskStatement = (db: D1Database, task: any) => {
     );
 };
 
+export interface UpsertPathOptions {
+  hash?: string | null;
+  includeHash?: boolean;
+}
+
 /**
- * Service for interacting with Cloudflare D1 SQL database.
- * Supports transactions and relative updates for consistency.
+ * Build a prepared D1 statement to increment repository usage counters.
  */
-// @lat: [[database]]
-export const dbService = {
-  /**
-   * Upsert a repository record (Idempotent for dual-write/backfill).
-   */
-  upsertRepo: async (db: D1Database, repo: RepoMeta) => {
-    return await db
+export const buildIncrementRepoUsageStatement = (
+  db: D1Database,
+  repoId: string,
+  sizeBytes: number,
+  fileCountDelta: number = 1,
+) => {
+  return db
+    .prepare(
+      `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + ? WHERE id = ?`,
+    )
+    .bind(sizeBytes, fileCountDelta, repoId);
+};
+
+/**
+ * Build a prepared D1 statement to decrement repository usage counters with zero clamping.
+ */
+export const buildDecrementRepoUsageStatement = (
+  db: D1Database,
+  repoId: string,
+  sizeBytes: number,
+  fileCountDelta: number = 1,
+) => {
+  return db
+    .prepare(
+      `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`,
+    )
+    .bind(sizeBytes, fileCountDelta, repoId);
+};
+
+/**
+ * Build a prepared D1 statement to upsert a path mapping row.
+ * When `options.includeHash` is true or `options.hash !== undefined`, writes the 4-column form
+ * including `hash`; otherwise writes the 3-column form so existing `hash` values are preserved.
+ */
+export const buildUpsertPathStatement = (
+  db: D1Database,
+  path: string,
+  repoId: string,
+  sizeBytes: number,
+  options?: UpsertPathOptions,
+) => {
+  const withHash = Boolean(options?.includeHash) || options?.hash !== undefined;
+  if (withHash) {
+    return db
       .prepare(`
+        INSERT INTO paths (path, repo_id, size_bytes, hash)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET
+          repo_id = excluded.repo_id,
+          size_bytes = excluded.size_bytes,
+          hash = excluded.hash
+      `)
+      .bind(path, repoId, sizeBytes, options?.hash || null);
+  }
+  return db
+    .prepare(`
+      INSERT INTO paths (path, repo_id, size_bytes)
+      VALUES (?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET
+        repo_id = excluded.repo_id,
+        size_bytes = excluded.size_bytes
+    `)
+    .bind(path, repoId, sizeBytes);
+};
+
+/**
+ * Build a prepared D1 statement to delete a path mapping row by exact path.
+ */
+export const buildDeletePathStatement = (db: D1Database, path: string) => {
+  return db.prepare(`DELETE FROM paths WHERE path = ?`).bind(path);
+};
+
+/**
+ * Build a prepared D1 statement to upsert a repository metadata record.
+ */
+export const buildUpsertRepoStatement = (db: D1Database, repo: RepoMeta) => {
+  return db
+    .prepare(`
       INSERT INTO repos (id, owner, name, branch, status, capacity_limit_bytes, used_bytes, file_count, token_secret_name)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -61,18 +135,45 @@ export const dbService = {
         file_count = excluded.file_count,
         token_secret_name = excluded.token_secret_name
     `)
-      .bind(
-        repo.id,
-        repo.owner,
-        repo.name,
-        repo.branch,
-        repo.status,
-        repo.capacityLimitBytes,
-        repo.sizeBytes,
-        repo.fileCount,
-        repo.tokenSecretName,
-      )
-      .run();
+    .bind(
+      repo.id,
+      repo.owner,
+      repo.name,
+      repo.branch,
+      repo.status,
+      repo.capacityLimitBytes,
+      repo.sizeBytes,
+      repo.fileCount,
+      repo.tokenSecretName,
+    );
+};
+
+/**
+ * Build a prepared D1 statement to upsert a system_config entry.
+ */
+export const buildSetConfigStatement = (db: D1Database, key: string, value: string) => {
+  return db
+    .prepare(`
+      INSERT INTO system_config (key, value, updated_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = CURRENT_TIMESTAMP
+    `)
+    .bind(key, value);
+};
+
+/**
+ * Service for interacting with Cloudflare D1 SQL database.
+ * Supports transactions and relative updates for consistency.
+ */
+// @lat: [[database]]
+export const dbService = {
+  /**
+   * Upsert a repository record (Idempotent for dual-write/backfill).
+   */
+  upsertRepo: async (db: D1Database, repo: RepoMeta) => {
+    return await buildUpsertRepoStatement(db, repo).run();
   },
 
   /**
@@ -87,26 +188,11 @@ export const dbService = {
     hash?: string,
   ) => {
     const batch = [
-      // 1. Update repo stats (Relative update to prevent race conditions)
-      db
-        .prepare(`
-        UPDATE repos 
-        SET used_bytes = used_bytes + ?, file_count = file_count + 1 
-        WHERE id = ?
-      `)
-        .bind(sizeBytes, repoId),
-
-      // 2. Insert path mapping
-      db
-        .prepare(`
-        INSERT INTO paths (path, repo_id, size_bytes, hash)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(path) DO UPDATE SET
-          repo_id = excluded.repo_id,
-          size_bytes = excluded.size_bytes,
-          hash = excluded.hash
-      `)
-        .bind(path, repoId, sizeBytes, hash || null),
+      buildIncrementRepoUsageStatement(db, repoId, sizeBytes, 1),
+      buildUpsertPathStatement(db, path, repoId, sizeBytes, {
+        includeHash: true,
+        hash: hash || null,
+      }),
     ];
     return await db.batch(batch);
   },
@@ -117,14 +203,8 @@ export const dbService = {
   // @lat: [[database#Atomic File Deletion]]
   recordFileDeletion: async (db: D1Database, path: string, repoId: string, sizeBytes: number) => {
     const batch = [
-      db
-        .prepare(`
-        UPDATE repos 
-        SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - 1) 
-        WHERE id = ?
-      `)
-        .bind(sizeBytes, repoId),
-      db.prepare(`DELETE FROM paths WHERE path = ?`).bind(path),
+      buildDecrementRepoUsageStatement(db, repoId, sizeBytes, 1),
+      buildDeletePathStatement(db, path),
     ];
     return await db.batch(batch);
   },
@@ -146,16 +226,7 @@ export const dbService = {
    * Record system config.
    */
   setConfig: async (db: D1Database, key: string, value: string) => {
-    return await db
-      .prepare(`
-      INSERT INTO system_config (key, value, updated_at)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value,
-        updated_at = CURRENT_TIMESTAMP
-    `)
-      .bind(key, value)
-      .run();
+    return await buildSetConfigStatement(db, key, value).run();
   },
 
   /**
@@ -202,12 +273,14 @@ export const dbService = {
     permissions: string[] = ['read', 'write', 'delete'],
     pathPrefix?: string,
     expiresAt?: string,
+    tokenHash?: string,
   ) => {
     return await db
       .prepare(`
-      INSERT INTO auth_tokens (token, name, permissions, path_prefix, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO auth_tokens (token, token_hash, name, permissions, path_prefix, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(token) DO UPDATE SET
+        token_hash = COALESCE(excluded.token_hash, auth_tokens.token_hash),
         name = excluded.name,
         permissions = excluded.permissions,
         path_prefix = excluded.path_prefix,
@@ -215,6 +288,7 @@ export const dbService = {
     `)
       .bind(
         token,
+        tokenHash ? tokenHash.toLowerCase() : null,
         name,
         JSON.stringify(permissions),
         pathPrefix || null,
