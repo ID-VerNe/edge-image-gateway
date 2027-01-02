@@ -63,8 +63,11 @@ function pickFreePort(): int {
     return (int)end($parts);
 }
 
-function startPhpServer(string $docRoot, int $port, ?string $apiKey): array {
+function startPhpServer(string $docRoot, int $port, ?string $apiKey, ?string $routerScript = null): array {
     $cmd = [PHP_BINARY, '-d', 'post_max_size=32M', '-d', 'memory_limit=64M', '-S', "127.0.0.1:{$port}", '-t', $docRoot];
+    if ($routerScript !== null) {
+        $cmd[] = $routerScript;
+    }
     $env = getenv();
     if ($apiKey === null) {
         unset($env['RESIZE_API_KEY']);
@@ -135,6 +138,36 @@ function httpPost(int $port, string $path, string $body, array $headers = []): a
         'contentType' => $contentType,
         'body' => $respBody === false ? '' : $respBody,
         'elapsedMs' => $elapsedMs,
+    ];
+}
+
+function httpGet(int $port, string $path, array $headers = []): array {
+    $headerLines = [];
+    foreach ($headers as $k => $v) {
+        $headerLines[] = "{$k}: {$v}";
+    }
+    $ctx = stream_context_create([
+        'http' => [
+            'method' => 'GET',
+            'header' => implode("\r\n", $headerLines),
+            'ignore_errors' => true,
+            'timeout' => 10,
+        ],
+    ]);
+    $respBody = @file_get_contents("http://127.0.0.1:{$port}{$path}", false, $ctx);
+    $status = 0;
+    $contentType = '';
+    foreach ($http_response_header ?? [] as $line) {
+        if (preg_match('/^HTTP\/\S+\s+(\d+)/', $line, $m)) {
+            $status = (int)$m[1];
+        } elseif (stripos($line, 'Content-Type:') === 0) {
+            $contentType = trim(substr($line, strlen('Content-Type:')));
+        }
+    }
+    return [
+        'status' => $status,
+        'contentType' => $contentType,
+        'body' => $respBody === false ? '' : $respBody,
     ];
 }
 
@@ -625,6 +658,73 @@ try {
     assertTrue($pngIccOk, 'PNG with iCCP produces decodable extended WebP with VP8X ICC flag and ICCP chunk');
 } finally {
     stopPhpServer($proc, $pipes);
+}
+
+// ─── 5. server.php router security tests (dotfile blocking & route allowlist) ─
+
+$serverPhpPath = realpath(__DIR__ . '/../php/server.php');
+assertTrue($serverPhpPath !== false, 'server.php exists');
+
+if ($serverPhpPath !== false) {
+    $tmpDir = sys_get_temp_dir() . '/resize-php-router-test-' . bin2hex(random_bytes(6));
+    mkdir($tmpDir, 0700, true);
+    $canaryKey = 'canary-router-secret-2026';
+    copy($resizePhpPath, $tmpDir . '/resize.php');
+    copy($serverPhpPath, $tmpDir . '/server.php');
+    file_put_contents($tmpDir . '/.env', "RESIZE_API_KEY={$canaryKey}\n");
+    file_put_contents($tmpDir . '/secret.txt', "should-not-be-served\n");
+
+    $portRouter = pickFreePort();
+    [$procRouter, $pipesRouter] = startPhpServer($tmpDir, $portRouter, null, $tmpDir . '/server.php');
+    try {
+        // 5a. Confirm .env is loaded by resize.php (unauthenticated POST returns 401, not 500)
+        $r = httpPost($portRouter, '/resize.php?w=2', $validPng, [
+            'Content-Type' => 'application/octet-stream',
+        ]);
+        assertTrue(
+            $r['status'] === 401,
+            "server.php loads .env via resize.php (unauthenticated POST /resize.php -> 401, got {$r['status']})"
+        );
+
+        // 5b. Confirm /.env, encoded variants, double-slash, and non-allowed files are blocked with 404
+        $blockedPaths = [
+            '/.env',
+            '/%2eenv',
+            '/%252eenv',
+            '//.env',
+            '/.env/',
+            '/server.php',
+            '/secret.txt',
+            '/nonexistent',
+        ];
+        foreach ($blockedPaths as $blockedPath) {
+            $r = httpGet($portRouter, $blockedPath);
+            $leaked = str_contains($r['body'], $canaryKey) || str_contains($r['body'], 'RESIZE_API_KEY') || str_contains($r['body'], 'should-not-be-served');
+            assertTrue(
+                $r['status'] === 404 && !$leaked,
+                "server.php blocks GET {$blockedPath} with HTTP 404 and no secret leak (got {$r['status']})"
+            );
+        }
+
+        // 5c. Confirm authenticated POST /resize.php, /resize, and / all resize normally
+        foreach (['/resize.php?w=2', '/resize?w=2', '/?w=2'] as $allowedRoute) {
+            $r = httpPost($portRouter, $allowedRoute, $validPng, [
+                'Content-Type' => 'application/octet-stream',
+                'X-Api-Key' => $canaryKey,
+            ]);
+            assertTrue(
+                $r['status'] === 200 && str_contains($r['contentType'], 'image/webp'),
+                "server.php routes authenticated POST {$allowedRoute} to resize.php (got {$r['status']}, {$r['contentType']})"
+            );
+        }
+    } finally {
+        stopPhpServer($procRouter, $pipesRouter);
+        @unlink($tmpDir . '/.env');
+        @unlink($tmpDir . '/secret.txt');
+        @unlink($tmpDir . '/resize.php');
+        @unlink($tmpDir . '/server.php');
+        @rmdir($tmpDir);
+    }
 }
 
 if ($failures > 0) {

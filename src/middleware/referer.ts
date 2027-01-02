@@ -6,6 +6,7 @@ import {
   parseAllowedDomains,
   matchAllowedReferer,
   isStrictSignedPath,
+  isAdminRoutePath,
 } from '../utils/accessControl';
 
 /**
@@ -28,7 +29,7 @@ export const refererGuard = async (c: Context<AppEnvironment>, next: Next) => {
   if (
     path === '/healthz' ||
     path === '/' ||
-    path.startsWith('/admin') ||
+    isAdminRoutePath(path) ||
     isStrictSignedPath(path) ||
     (sig && exp)
   ) {

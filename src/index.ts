@@ -11,6 +11,8 @@ import { logger } from './utils/logger';
 import { alertThrottled } from './utils/notifications';
 
 import { checkConfig } from './utils/configCheck';
+import { normalizePath } from './utils/path';
+import { isAdminRoutePath } from './utils/accessControl';
 
 import { FAVICON_PNG_BASE64, FAVICON_ICO_BASE64 } from './utils/favicon';
 
@@ -46,7 +48,8 @@ app.use('/*', async (c, next) => {
   // - X-Frame-Options 仅对 HTML 设置，避免误伤 iframe/object 方式嵌入的图片消费场景
   const contentType = c.res.headers.get('content-type') || '';
   const isHtml = contentType.includes('text/html');
-  const isAdminPage = isHtml && c.req.path.startsWith('/admin');
+  const normalizedPath = normalizePath(c.req.path);
+  const isAdminPage = isHtml && normalizedPath !== null && isAdminRoutePath(normalizedPath);
 
   if (isHtml) {
     c.header('X-Frame-Options', 'DENY');

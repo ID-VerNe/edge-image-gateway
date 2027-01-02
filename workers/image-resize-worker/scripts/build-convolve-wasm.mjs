@@ -15,11 +15,11 @@
  * strip-tiled calls reuse fixed scratch offsets without unbounded heap growth.
  *
  * Usage:
- *   node scripts/build-convolve-wasm.mjs
+ *   node scripts/build-convolve-wasm.mjs [--check]
  *
  * License: MIT.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -1097,7 +1097,28 @@ for (const name of [
 
 const here = dirname(fileURLToPath(import.meta.url));
 const outPath = resolve(here, '../src/resize/convolve_simd.wasm');
-writeFileSync(outPath, wasmBytes);
-console.log(
-  `Built ${outPath} (${wasmBytes.byteLength} bytes, exports: ${exported.join(', ')})`,
-);
+const isCheckMode = process.argv.includes('--check');
+
+if (isCheckMode) {
+  if (!existsSync(outPath)) {
+    console.error(
+      `ERROR: ${outPath} is missing. Run \`pnpm build:wasm\` in workers/image-resize-worker to generate it.`,
+    );
+    process.exit(1);
+  }
+  const actual = readFileSync(outPath);
+  if (!Buffer.from(wasmBytes).equals(actual)) {
+    console.error(
+      `ERROR: ${outPath} is out of date with scripts/build-convolve-wasm.mjs. Run \`pnpm build:wasm\` in workers/image-resize-worker and commit the updated file.`,
+    );
+    process.exit(1);
+  }
+  console.log(
+    `OK: ${outPath} is up to date (${wasmBytes.byteLength} bytes, exports: ${exported.join(', ')})`,
+  );
+} else {
+  writeFileSync(outPath, wasmBytes);
+  console.log(
+    `Built ${outPath} (${wasmBytes.byteLength} bytes, exports: ${exported.join(', ')})`,
+  );
+}

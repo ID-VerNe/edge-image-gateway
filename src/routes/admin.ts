@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { AppEnvironment } from '../types/env';
 import { adminAuthGuard } from '../middleware/adminAuth';
+import { adminCsrfGuard } from '../middleware/adminCsrf';
 
 // Import UI Components
 import { PARTIALS } from './admin/partials';
@@ -50,6 +51,9 @@ adminApp.use('/api/*', async (c, next) => {
   c.header('Pragma', 'no-cache');
   c.header('Expires', '0');
 });
+
+// Enforce CSRF protection on cookie-authenticated Admin API mutations
+adminApp.use('/api/*', adminCsrfGuard);
 
 // Mount API Sub-Routers
 adminApp.route('/api/repos', repoApi);

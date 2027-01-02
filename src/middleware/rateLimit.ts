@@ -2,6 +2,8 @@ import { Context, Next } from 'hono';
 import { AppEnvironment } from '../types/env';
 import { logger } from '../utils/logger';
 import { DEFAULT_RATE_LIMIT_PER_MIN } from '../utils/configCheck';
+import { normalizePath } from '../utils/path';
+import { isAdminApiRoutePath, isAdminRoutePath } from '../utils/accessControl';
 
 // 本地内存缓存（per-isolate）：作为 KV 的前置快速路径
 const localCache = new Map<string, { count: number; expires: number }>();
@@ -69,16 +71,16 @@ export const getLocalBanCacheSize = () => localBans.size;
 // @lat: [[rateLimit]]
 export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => {
   const ip = c.req.header('CF-Connecting-IP') || 'unknown';
-  const path = c.req.path;
+  const normalizedPath = normalizePath(c.req.path);
 
   // 健康检查不限流
-  if (path === '/healthz') {
+  if (normalizedPath === '/healthz') {
     return await next();
   }
 
   // 管理 API 与管理页面使用更严格的独立限额（默认 120/min，防止批量上传被误杀）
-  const isAdminPath = path.startsWith('/admin');
-  const isAdminApiPath = path.startsWith('/admin/api/');
+  const isAdminPath = normalizedPath !== null && isAdminRoutePath(normalizedPath);
+  const isAdminApiPath = normalizedPath !== null && isAdminApiRoutePath(normalizedPath);
   const rateLimit = isAdminPath
     ? parseInt(c.env.ADMIN_RATE_LIMIT_PER_MIN || '120', 10)
     : parseInt(c.env.RATE_LIMIT_PER_MIN || String(DEFAULT_RATE_LIMIT_PER_MIN), 10);

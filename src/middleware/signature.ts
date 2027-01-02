@@ -7,6 +7,7 @@ import {
   parseAllowedDomains,
   matchAllowedReferer,
   isStrictSignedPath,
+  isAdminRoutePath,
 } from '../utils/accessControl';
 
 /**
@@ -25,12 +26,7 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
   }
 
   // 1. Skip for OPTIONS preflight, health check, root, or admin paths
-  if (
-    c.req.method === 'OPTIONS' ||
-    path === '/healthz' ||
-    path === '/' ||
-    path.startsWith('/admin')
-  ) {
+  if (c.req.method === 'OPTIONS' || path === '/healthz' || path === '/' || isAdminRoutePath(path)) {
     return await next();
   }
 

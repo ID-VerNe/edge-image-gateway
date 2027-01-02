@@ -3,6 +3,8 @@ import {
   parseAllowedDomains,
   matchAllowedReferer,
   isStrictSignedPath,
+  isAdminRoutePath,
+  isAdminApiRoutePath,
 } from '../../src/utils/accessControl';
 
 describe('accessControl helpers', () => {
@@ -61,6 +63,37 @@ describe('accessControl helpers', () => {
       expect(isStrictSignedPath('/private-docs/a.png')).toBe(false);
       expect(isStrictSignedPath('/drafts/a.png')).toBe(false);
       expect(isStrictSignedPath('/rawdata/a.png')).toBe(false);
+    });
+  });
+
+  describe('isAdminRoutePath', () => {
+    it('matches exact /admin and /admin/* paths', () => {
+      expect(isAdminRoutePath('/admin')).toBe(true);
+      expect(isAdminRoutePath('/admin/')).toBe(true);
+      expect(isAdminRoutePath('/admin/assets/app.js')).toBe(true);
+      expect(isAdminRoutePath('/admin/api/stats')).toBe(true);
+    });
+
+    it('rejects non-admin paths sharing the /admin prefix', () => {
+      expect(isAdminRoutePath('/admin-probe.png')).toBe(false);
+      expect(isAdminRoutePath('/admin_backup/secret.png')).toBe(false);
+      expect(isAdminRoutePath('/administrator')).toBe(false);
+      expect(isAdminRoutePath('/public/admin')).toBe(false);
+    });
+  });
+
+  describe('isAdminApiRoutePath', () => {
+    it('matches exact /admin/api and /admin/api/* paths', () => {
+      expect(isAdminApiRoutePath('/admin/api')).toBe(true);
+      expect(isAdminApiRoutePath('/admin/api/')).toBe(true);
+      expect(isAdminApiRoutePath('/admin/api/stats')).toBe(true);
+    });
+
+    it('rejects non-API admin paths or prefix lookalikes', () => {
+      expect(isAdminApiRoutePath('/admin')).toBe(false);
+      expect(isAdminApiRoutePath('/admin/assets/app.js')).toBe(false);
+      expect(isAdminApiRoutePath('/admin/api-docs')).toBe(false);
+      expect(isAdminApiRoutePath('/admin-api/stats')).toBe(false);
     });
   });
 });

@@ -82,16 +82,32 @@ export function checkConfig(env: Bindings) {
     : result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
   const warnings: string[] = [];
 
+  const environment = result.success
+    ? result.data.ENVIRONMENT
+    : env?.ENVIRONMENT === 'development'
+      ? 'development'
+      : 'production';
+
   const adminEmails =
     typeof env?.ADMIN_EMAILS === 'string'
       ? env.ADMIN_EMAILS.split(',')
           .map((e) => e.trim())
           .filter(Boolean)
       : [];
+  const hasPlaceholderAdminEmail = adminEmails.some((email) => {
+    const normalized = email.toLowerCase();
+    return normalized === 'admin@example.com' || normalized === '__admin_emails__';
+  });
   const hasAccessDomain =
     typeof env?.CF_ACCESS_TEAM_DOMAIN === 'string' && env.CF_ACCESS_TEAM_DOMAIN.trim().length > 0;
   const hasAccessAud =
     typeof env?.CF_ACCESS_AUD === 'string' && env.CF_ACCESS_AUD.trim().length > 0;
+
+  if (environment === 'production' && hasPlaceholderAdminEmail) {
+    issues.push(
+      'ADMIN_EMAILS: contains a placeholder value in production (configure real admin email addresses)',
+    );
+  }
 
   if (adminEmails.length === 0) {
     warnings.push('ADMIN_EMAILS: not configured (admin panel login disabled)');

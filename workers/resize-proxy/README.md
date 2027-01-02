@@ -73,6 +73,8 @@ pnpm typecheck
 # Dry-run bundle check (matches CI)
 pnpm check:bundle
 
-# Deploy to Cloudflare Workers
+# Deploy manually to Cloudflare Workers
 pnpm deploy
 ```
+
+In production, `.github/workflows/deploy.yml` automatically deploys `resize-proxy` right after `img-resize-worker` using `wrangler deploy --config wrangler.ci.toml --keep-vars` (preserving production secrets/vars and binding the `resize-proxy.yuuverne.site` custom domain), and verifies `GET https://resize-proxy.yuuverne.site/health` returns `200 ok` before deploying the root `img-proxy` gateway.
