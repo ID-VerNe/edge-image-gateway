@@ -29,6 +29,10 @@ export interface Bindings {
   // RESIZE_API_KEY secret.
   RESIZE_API_KEY?: string;
 
+  // Optional timeout (ms) for resize backend requests (RESIZE_PHP_URL and IMAGE_RESIZE_WORKER).
+  // Defaults to 20000 ms when unset or invalid.
+  RESIZE_TIMEOUT_MS?: string;
+
   // Fallback / Default Repo Config (used if KV is not setup or empty)
   GITHUB_USER: string;
   GITHUB_REPO: string;
@@ -38,6 +42,10 @@ export interface Bindings {
   ENVIRONMENT: string;
 
   ALLOWED_REFERERS: string;
+  // Optional CORS policy for image delivery: '*', comma-separated allowlist, 'none', or unset (follows ALLOWED_REFERERS).
+  CORS_ALLOW_ORIGIN?: string;
+  // Optional toggle to strip ICC color profiles during upload metadata stripping ('true' to strip, default preserves).
+  STRIP_COLOR_PROFILE?: string;
   CACHE_TTL_SECONDS: string;
   ENABLE_SIGNATURE: string;
   RATE_LIMIT_PER_MIN: string;

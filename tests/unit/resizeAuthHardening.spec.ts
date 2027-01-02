@@ -111,10 +111,28 @@ describe('image-resize-worker API key hardening', () => {
 describe('resize-proxy API key hardening', () => {
   const SECRET = 'proxy-secret-resize-key-2026';
 
-  it('keeps /health accessible without credentials', async () => {
-    const res = await resizeProxyApp.request('http://localhost/health', {}, {});
-    expect(res.status).toBe(200);
-    expect(await res.text()).toBe('ok');
+  it('keeps /health accessible without credentials and reports 200 when configured, 503 when misconfigured', async () => {
+    const misconfigured = await resizeProxyApp.request('http://localhost/health', {}, {});
+    expect(misconfigured.status).toBe(503);
+    const misJson = (await misconfigured.json()) as { ok: boolean; missing: string[] };
+    expect(misJson.ok).toBe(false);
+    expect(misJson.missing).toEqual(['RESIZE_PHP_BACKEND', 'RESIZE_API_KEY']);
+
+    const ready = await resizeProxyApp.request(
+      'http://localhost/health',
+      {},
+      { RESIZE_PHP_BACKEND: 'https://php.example.com', RESIZE_API_KEY: SECRET },
+    );
+    expect(ready.status).toBe(200);
+    const readyJson = (await ready.json()) as { ok: boolean; status: string };
+    expect(readyJson).toEqual({ ok: true, status: 'ok' });
+
+    const devReady = await resizeProxyApp.request(
+      'http://localhost/health',
+      {},
+      { RESIZE_PHP_BACKEND: 'https://php.example.com', ALLOW_UNAUTHENTICATED_DEV: 'true' },
+    );
+    expect(devReady.status).toBe(200);
   });
 
   it('fails closed with HTTP 500 when RESIZE_API_KEY is unset and dev bypass is disabled', async () => {

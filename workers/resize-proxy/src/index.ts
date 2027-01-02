@@ -127,11 +127,37 @@ function extractCiphertext(html: string): string | null {
   return match?.[1] ?? null;
 }
 
+function resolvePhpBackend(backend: string): { phpUrl: URL; origin: string } {
+  const parsed = new URL(backend.trim());
+  const origin = parsed.origin;
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  const endpointPath = /\.php$/i.test(trimmedPath)
+    ? trimmedPath
+    : `${trimmedPath}/resize/resize.php`;
+  const phpUrl = new URL(endpointPath, origin);
+  return { phpUrl, origin };
+}
+
+function normalizeChallengeDomain(raw: string | undefined): {
+  host: string;
+  origin: string;
+} | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    const parsed = new URL(trimmed);
+    return { host: parsed.host, origin: parsed.origin };
+  }
+  const host = trimmed.replace(/^\/+|\/+$/g, '').split('/')[0];
+  if (!host) return null;
+  return { host, origin: `https://${host}` };
+}
+
 async function solveChallengeLocally(
-  backendBase: string,
+  challengeOrigin: string,
   timeoutMs: number,
 ): Promise<string | null> {
-  const challengeUrl = `${backendBase.replace(/\/+$/, '')}/api/api.php`;
+  const challengeUrl = `${challengeOrigin.replace(/\/+$/, '')}/api/api.php`;
 
   const resp = await fetch(challengeUrl, {
     headers: {
@@ -157,6 +183,7 @@ async function refreshCookie(env: Env): Promise<CookieEntry> {
     DEFAULT_COOKIE_BRIDGE_TIMEOUT_MS,
   );
   const challengeTimeoutMs = parseTimeoutMs(env.CHALLENGE_TIMEOUT_MS, DEFAULT_CHALLENGE_TIMEOUT_MS);
+  const challengeDomain = normalizeChallengeDomain(env.RESIZE_CHALLENGE_DOMAIN);
 
   // 1. Try cookie-bridge first (if configured in environment)
   const bridgeUrl = env.COOKIE_BRIDGE_URL;
@@ -164,9 +191,15 @@ async function refreshCookie(env: Env): Promise<CookieEntry> {
 
   if (bridgeUrl && bridgeKey) {
     try {
-      const bridgeResp = await fetch(bridgeUrl, {
+      let targetBridgeUrl = bridgeUrl;
+      if (challengeDomain) {
+        const parsedBridge = new URL(bridgeUrl);
+        parsedBridge.searchParams.set('domain', challengeDomain.host);
+        targetBridgeUrl = parsedBridge.toString();
+      }
+      const bridgeResp = await fetch(targetBridgeUrl, {
         headers: {
-          'X-Api-Key': bridgeKey,
+          'X-Bridge-Key': bridgeKey,
           'User-Agent': CHROME_UA,
         },
         signal: AbortSignal.timeout(bridgeTimeoutMs),
@@ -195,11 +228,15 @@ async function refreshCookie(env: Env): Promise<CookieEntry> {
 
   // 2. Fallback to local JS challenge solver
   const backend = env.RESIZE_PHP_BACKEND;
-  if (!backend) {
+  if (!backend && !challengeDomain) {
     throw new Error('RESIZE_PHP_BACKEND is not configured');
   }
 
-  const localCookie = await solveChallengeLocally(backend, challengeTimeoutMs);
+  const challengeOrigin = challengeDomain
+    ? challengeDomain.origin
+    : resolvePhpBackend(backend!).origin;
+
+  const localCookie = await solveChallengeLocally(challengeOrigin, challengeTimeoutMs);
   if (localCookie) {
     const refreshedAt = Date.now();
     cachedCookie = localCookie;
@@ -276,19 +313,34 @@ app.use('/resize', async (c, next) => {
 
 // ─── Health ───────────────────────────────────────────────────────────────────
 
-app.get('/health', (c) => c.text('ok'));
+app.get('/health', (c) => {
+  const missing: string[] = [];
+  if (!c.env?.RESIZE_PHP_BACKEND?.trim()) {
+    missing.push('RESIZE_PHP_BACKEND');
+  }
+  const hasApiKey = Boolean(c.env?.RESIZE_API_KEY?.trim());
+  const allowDev =
+    c.env?.ALLOW_UNAUTHENTICATED_DEV === 'true' || c.env?.ALLOW_UNAUTHENTICATED_DEV === '1';
+  if (!hasApiKey && !allowDev) {
+    missing.push('RESIZE_API_KEY');
+  }
+  if (missing.length > 0) {
+    return c.json({ ok: false, status: 'misconfigured', missing }, 503 as any);
+  }
+  return c.json({ ok: true, status: 'ok' }, 200 as any);
+});
 
 // ─── Resize proxy helpers ─────────────────────────────────────────────────────
 
 function postToPhp(
   phpUrl: URL,
-  backendBase: string,
+  backendOrigin: string,
   cookie: string,
   apiKey: string | undefined,
   imageBytes: ArrayBuffer,
   timeoutMs: number,
 ): Promise<Response> {
-  const normalizedBase = backendBase.replace(/\/+$/, '');
+  const normalizedOrigin = backendOrigin.replace(/\/+$/, '');
   const cookieStr = `__test=${cookie}; CONSENT=YES+`;
   return fetch(phpUrl.toString(), {
     method: 'POST',
@@ -296,8 +348,8 @@ function postToPhp(
       'Content-Type': 'application/octet-stream',
       'User-Agent': CHROME_UA,
       Cookie: cookieStr,
-      Referer: `${normalizedBase}/?i=2`,
-      Origin: normalizedBase,
+      Referer: `${normalizedOrigin}/?i=2`,
+      Origin: normalizedOrigin,
       ...(apiKey ? { 'X-Api-Key': apiKey } : {}),
     },
     body: imageBytes,
@@ -363,7 +415,13 @@ app.post('/resize', async (c) => {
     return c.json({ error: 'RESIZE_PHP_BACKEND is not configured' }, 500 as any);
   }
 
-  const phpUrl = new URL(`${backend.replace(/\/+$/, '')}/resize/resize.php`);
+  let phpUrl: URL;
+  let backendOrigin: string;
+  try {
+    ({ phpUrl, origin: backendOrigin } = resolvePhpBackend(backend));
+  } catch {
+    return c.json({ error: 'RESIZE_PHP_BACKEND is invalid' }, 500 as any);
+  }
 
   // Forward query params
   const q = c.req.query.bind(c.req);
@@ -402,7 +460,7 @@ app.post('/resize', async (c) => {
   try {
     const phpResp = await postToPhp(
       phpUrl,
-      backend,
+      backendOrigin,
       cookieEntry.cookie,
       c.env.RESIZE_API_KEY,
       imageBytes,
@@ -427,7 +485,7 @@ app.post('/resize', async (c) => {
           });
           const retryResp = await postToPhp(
             phpUrl,
-            backend,
+            backendOrigin,
             freshEntry.cookie,
             c.env.RESIZE_API_KEY,
             imageBytes,

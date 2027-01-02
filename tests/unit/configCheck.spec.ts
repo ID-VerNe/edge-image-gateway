@@ -237,6 +237,34 @@ describe('checkConfig (Admin, Access, Resize & D1 Diagnostics)', () => {
     expect(JSON.stringify(validResize)).not.toContain('super-secret-resize-key');
   });
 
+  it('配置了 RESIZE_PHP_URL 但未绑定 IMAGE_RESIZE_WORKER 时返回 ok: true 并给出非致命告警', () => {
+    const res = checkConfig({
+      ...validCoreEnv,
+      RESIZE_PHP_URL: 'https://resize.example.com/resize',
+      RESIZE_API_KEY: 'super-secret-resize-key',
+      ADMIN_EMAILS: 'owner@example.com',
+      CF_ACCESS_TEAM_DOMAIN: 'myteam.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-value-123',
+      DB: {} as any,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toHaveLength(1);
+    expect(res.warnings[0]).toContain('RESIZE_PHP_URL');
+    expect(res.warnings[0]).toContain('IMAGE_RESIZE_WORKER');
+    expect(JSON.stringify(res)).not.toContain('super-secret-resize-key');
+  });
+
+  it('接受可选的 CORS_ALLOW_ORIGIN 配置项', () => {
+    const res = envSchema.safeParse({
+      ...validCoreEnv,
+      CORS_ALLOW_ORIGIN: 'https://blog.example.com,https://docs.example.com',
+    });
+    expect(res.success).toBe(true);
+    if (res.success) {
+      expect(res.data.CORS_ALLOW_ORIGIN).toBe('https://blog.example.com,https://docs.example.com');
+    }
+  });
+
   it('生产环境 ADMIN_EMAILS 包含占位符 admin@example.com 或 __ADMIN_EMAILS__ 时返回 ok: false 且不泄露邮箱值', () => {
     const placeholderDefault = checkConfig({
       ...validCoreEnv,

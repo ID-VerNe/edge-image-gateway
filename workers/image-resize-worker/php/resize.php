@@ -34,6 +34,7 @@
 define('MAX_INPUT_PIXELS', 24_000_000);  // 24MP (e.g. 4000×6000)
 define('MAX_DIM', 8000);                 // Long edge cap
 define('UNSHARP_MAX_PX', 8_000_000);     // Unsharp only for ≤8MP target
+define('MAX_ICC_PROFILE_BYTES', 1_048_576); // 1MB ICC profile safety cap
 
 // Load RESIZE_API_KEY from environment. Fails closed if unset/empty.
 $envApiKey = getenv('RESIZE_API_KEY');
@@ -396,6 +397,12 @@ if ($fmt === 'jpeg') {
     imagealphablending($src, true);
     imagesavealpha($src, true);
 }
+$iccProfile = null;
+if ($fmt === 'jpeg') {
+    $iccProfile = extractJpegIccProfile($imageBytes);
+} elseif ($fmt === 'png') {
+    $iccProfile = extractPngIccProfile($imageBytes);
+}
 unset($imageBytes);
 
 $rawW = imagesx($src);
@@ -639,6 +646,177 @@ imagedestroy($dst);
 
 if (!$encoded || $webpBytes === false) {
     jsonError('webp encode failed', 500);
+}
+
+// ─── ICC Profile Extraction & WebP VP8X+ICCP Muxing ─────────────────────────
+
+function extractJpegIccProfile(string $raw): ?string {
+    $len = strlen($raw);
+    if ($len < 4 || ord($raw[0]) !== 0xFF || ord($raw[1]) !== 0xD8) {
+        return null;
+    }
+
+    $chunks = [];
+    $expectedTotal = null;
+    $totalSize = 0;
+    $i = 2;
+
+    while ($i < $len) {
+        if (ord($raw[$i]) !== 0xFF) break;
+        while ($i < $len && ord($raw[$i]) === 0xFF) $i++;
+        if ($i >= $len) break;
+
+        $marker = ord($raw[$i++]);
+        if ($marker === 0x01 || ($marker >= 0xD0 && $marker <= 0xD8)) continue;
+        if ($marker === 0x00 || $marker === 0xD9 || $marker === 0xDA) break;
+
+        if ($i + 2 > $len) break;
+        $segLen = (ord($raw[$i]) << 8) | ord($raw[$i + 1]);
+        if ($segLen < 2 || $i + $segLen > $len) break;
+
+        $payloadStart = $i + 2;
+        $payloadLen = $segLen - 2;
+
+        if ($marker === 0xE2 && $payloadLen > 14 && substr($raw, $payloadStart, 12) === "ICC_PROFILE\0") {
+            $seqNum = ord($raw[$payloadStart + 12]);
+            $totalChunks = ord($raw[$payloadStart + 13]);
+            if ($seqNum < 1 || $totalChunks < 1 || $seqNum > $totalChunks) {
+                return null;
+            }
+            if ($expectedTotal === null) {
+                $expectedTotal = $totalChunks;
+            } elseif ($expectedTotal !== $totalChunks) {
+                return null;
+            }
+            if (isset($chunks[$seqNum])) {
+                return null;
+            }
+            $chunkData = substr($raw, $payloadStart + 14, $payloadLen - 14);
+            $totalSize += strlen($chunkData);
+            if ($totalSize > MAX_ICC_PROFILE_BYTES) {
+                return null;
+            }
+            $chunks[$seqNum] = $chunkData;
+        }
+
+        $i += $segLen;
+    }
+
+    if ($expectedTotal === null || count($chunks) !== $expectedTotal || $totalSize === 0) {
+        return null;
+    }
+
+    $out = '';
+    for ($seq = 1; $seq <= $expectedTotal; $seq++) {
+        if (!isset($chunks[$seq])) return null;
+        $out .= $chunks[$seq];
+    }
+    return $out;
+}
+
+function extractPngIccProfile(string $raw): ?string {
+    $len = strlen($raw);
+    if ($len < 8 || substr($raw, 0, 8) !== "\x89PNG\r\n\x1a\n") {
+        return null;
+    }
+
+    $i = 8;
+    while ($i + 12 <= $len) {
+        $unpacked = unpack('Nlen', substr($raw, $i, 4));
+        if (!$unpacked) break;
+        $chunkLen = $unpacked['len'];
+        if ($chunkLen > 0x7FFFFFFF || $chunkLen > $len - $i - 12) break;
+
+        $type = substr($raw, $i + 4, 4);
+        if ($type === 'iCCP') {
+            $payload = substr($raw, $i + 8, $chunkLen);
+            $nulPos = strpos($payload, "\0");
+            if ($nulPos === false || $nulPos < 1 || $nulPos > 79 || $nulPos + 2 >= $chunkLen) {
+                return null;
+            }
+            if (ord($payload[$nulPos + 1]) !== 0) {
+                return null;
+            }
+            $compressed = substr($payload, $nulPos + 2);
+            if ($compressed === '' || !function_exists('gzuncompress')) {
+                return null;
+            }
+            $inflated = @gzuncompress($compressed, MAX_ICC_PROFILE_BYTES);
+            if ($inflated === false || $inflated === '') {
+                return null;
+            }
+            return $inflated;
+        }
+
+        if ($type === 'IEND' || $type === 'IDAT') break;
+        $i += $chunkLen + 12;
+    }
+    return null;
+}
+
+function muxWebpIccProfile(string $webpBytes, string $iccProfile, int $width, int $height): string {
+    $iccLen = strlen($iccProfile);
+    if ($iccLen === 0 || $iccLen > MAX_ICC_PROFILE_BYTES || $width < 1 || $height < 1 || $width > 0x1000000 || $height > 0x1000000) {
+        return $webpBytes;
+    }
+    $len = strlen($webpBytes);
+    if ($len < 12 || substr($webpBytes, 0, 4) !== 'RIFF' || substr($webpBytes, 8, 4) !== 'WEBP') {
+        return $webpBytes;
+    }
+
+    $preserved = '';
+    $vp8xFlags = 0;
+    $hasAlpha = false;
+    $pos = 12;
+
+    while ($pos + 8 <= $len) {
+        $fourcc = substr($webpBytes, $pos, 4);
+        $sizeArr = unpack('Vsize', substr($webpBytes, $pos + 4, 4));
+        if (!$sizeArr) return $webpBytes;
+        $chunkSize = $sizeArr['size'];
+        $paddedEnd = $pos + 8 + $chunkSize + ($chunkSize & 1);
+        if ($paddedEnd > $len) return $webpBytes;
+
+        if ($fourcc === 'VP8X') {
+            if ($chunkSize >= 10) {
+                $vp8xFlags = ord($webpBytes[$pos + 8]);
+            }
+        } elseif ($fourcc === 'ICCP') {
+            // Skip existing ICCP chunk
+        } else {
+            if ($fourcc === 'ALPH') {
+                $hasAlpha = true;
+            } elseif ($fourcc === 'VP8L' && $chunkSize >= 5 && ord($webpBytes[$pos + 8]) === 0x2F) {
+                if ((ord($webpBytes[$pos + 8 + 4]) & 0x10) !== 0) {
+                    $hasAlpha = true;
+                }
+            }
+            $preserved .= substr($webpBytes, $pos, $paddedEnd - $pos);
+        }
+
+        $pos = $paddedEnd;
+    }
+
+    if ($preserved === '') {
+        return $webpBytes;
+    }
+
+    $flags = $vp8xFlags | 0x20 | ($hasAlpha ? 0x10 : 0);
+    $wMinus1 = $width - 1;
+    $hMinus1 = $height - 1;
+    $vp8xPayload = chr($flags)
+        . "\x00\x00\x00"
+        . chr($wMinus1 & 0xFF) . chr(($wMinus1 >> 8) & 0xFF) . chr(($wMinus1 >> 16) & 0xFF)
+        . chr($hMinus1 & 0xFF) . chr(($hMinus1 >> 8) & 0xFF) . chr(($hMinus1 >> 16) & 0xFF);
+    $vp8xChunk = 'VP8X' . pack('V', 10) . $vp8xPayload;
+
+    $iccpChunk = 'ICCP' . pack('V', $iccLen) . $iccProfile . (($iccLen & 1) ? "\x00" : '');
+    $body = 'WEBP' . $vp8xChunk . $iccpChunk . $preserved;
+    return 'RIFF' . pack('V', strlen($body)) . $body;
+}
+
+if ($iccProfile !== null && $iccProfile !== '') {
+    $webpBytes = muxWebpIccProfile($webpBytes, $iccProfile, $tW, $tH);
 }
 
 header('Content-Type: image/webp');

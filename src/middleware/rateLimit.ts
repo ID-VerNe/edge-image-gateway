@@ -9,6 +9,7 @@ import { isAdminApiRoutePath, isAdminRoutePath } from '../utils/accessControl';
 const localCache = new Map<string, { count: number; expires: number }>();
 const localBans = new Map<string, number>();
 const localBanMisses = new Map<string, number>();
+const inflightBanLookups = new Map<string, Promise<string | null>>();
 
 const NEGATIVE_BAN_TTL_MS = 60 * 1000;
 const NEGATIVE_BAN_MAX_ENTRIES = 1000;
@@ -120,13 +121,34 @@ export const rateLimitGuard = async (c: Context<AppEnvironment>, next: Next) => 
         localBanMisses.delete(ip);
       }
       try {
-        const kvBan = await kv.get(`ban::${ip}`, { cacheTtl: 60 });
+        let lookupPromise = inflightBanLookups.get(ip);
+        if (!lookupPromise) {
+          const created = (async () => {
+            const kvBan = await kv.get(`ban::${ip}`, { cacheTtl: 60 });
+            const resolvedAt = Date.now();
+            if (kvBan) {
+              localBanMisses.delete(ip);
+              setLocalBan(ip, resolvedAt + 300000);
+              return kvBan;
+            }
+            // Do not overwrite an active local ban written concurrently during the KV lookup
+            const activeLocalBan = localBans.get(ip);
+            if (!(activeLocalBan && activeLocalBan > resolvedAt)) {
+              setNegativeBanMiss(ip, resolvedAt + NEGATIVE_BAN_TTL_MS);
+            }
+            return null;
+          })();
+          lookupPromise = created.finally(() => {
+            if (inflightBanLookups.get(ip) === lookupPromise) {
+              inflightBanLookups.delete(ip);
+            }
+          });
+          inflightBanLookups.set(ip, lookupPromise);
+        }
+        const kvBan = await lookupPromise;
         if (kvBan) {
-          localBanMisses.delete(ip);
-          setLocalBan(ip, now + 300000);
           return respondBlocked(403, 'Forbidden: Temporarily banned.');
         }
-        setNegativeBanMiss(ip, now + NEGATIVE_BAN_TTL_MS);
       } catch {
         /* KV 不可用时降级为纯内存限流，不缓存错误 */
       }

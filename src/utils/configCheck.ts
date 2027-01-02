@@ -26,6 +26,7 @@ export const envSchema = z
     CF_ACCESS_AUD: z.string().optional(),
     RESIZE_PHP_URL: z.string().optional(),
     RESIZE_API_KEY: z.string().optional(),
+    CORS_ALLOW_ORIGIN: z.string().optional(),
   })
   .superRefine((env, ctx) => {
     // Paired configuration validation
@@ -131,6 +132,12 @@ export function checkConfig(env: Bindings) {
   if ((hasResizePhpUrl || hasResizeWorker) && !hasResizeApiKey) {
     issues.push(
       'RESIZE_API_KEY: RESIZE_API_KEY is required when RESIZE_PHP_URL or IMAGE_RESIZE_WORKER is configured',
+    );
+  }
+
+  if (hasResizePhpUrl && !hasResizeWorker) {
+    warnings.push(
+      'IMAGE_RESIZE_WORKER: not configured alongside RESIZE_PHP_URL (WebP resize requests will skip resizing and return original images)',
     );
   }
 

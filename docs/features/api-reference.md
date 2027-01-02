@@ -34,7 +34,7 @@ GET /{path}
 | `h` | number | 原图高度 | 目标高度（像素），允许范围 `16`–`4096`（越界自动收敛，非数字丢弃） |
 | `q` | number | `80` | WebP 输出质量（`1`–`100`，越界自动收敛）。支持仅传 `q`（如 `?q=80`）进行无缩放 WebP 重编码 |
 | `fit` | string | `cover` | 缩放模式，仅支持 `cover`（同时指定 `w` 和 `h` 时裁剪填充目标宽高）、`contain`、`inside`、`fill`。仅在指定 `w` 或 `h` 时生效，无尺寸或不支持的值会被自动丢弃 |
-| `g` / `gravity` | string | `ce` | 9 点方向裁剪锚点（`ce` / `no` / `so` / `ea` / `we` / `noea` / `nowe` / `soea` / `sowe`），网关归一化为 `g`（默认 `ce` 省略）。仅在指定尺寸且 `fit=cover` 时生效 |
+| `g` / `gravity` | string | `ce` | 9 点方向裁剪锚点（`ce` / `no` / `so` / `ea` / `we` / `noea` / `nowe` / `soea` / `sowe`），网关归一化为 `g`（默认 `ce` 省略）。仅在同时指定 `w` 和 `h` 且 `fit` 省略或为 `cover` 时生效 |
 | `dpr` | number | `1` | 设备像素比缩放倍数（允许范围 `1`–`4`，越界自动收敛），网关在 `[16, 4096]` 收敛前将其乘入 `w`/`h`。无尺寸时自动丢弃 |
 | `enlarge` | boolean | `false` | 是否允许放大超过原图尺寸（`1` / `true` 启用）。默认禁止放大（`cover` 在原图小于目标框时按目标宽高比等比缩小输出框后再裁剪）；无尺寸时会被自动丢弃 |
 | `page` / `frame` | number | — | 动图 WebP 首帧静图提取开关：规范参数 `page=0`（支持别名 `frame=1`，归一化为 `page=0`）。未传入时，动图 WebP 默认原样透传并返回 `X-Resize-Skipped: animated-webp`（不写入 R2，边缘缓存 1 天）；传入后提取首帧并按目标参数缩放与缓存。非法值或无变换参数时会被自动丢弃 |

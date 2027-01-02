@@ -13,6 +13,7 @@ import {
 
 import { escapeHtml } from '../utils/escape';
 import { sha256 } from '../utils/hash';
+import { matchesIfNoneMatch } from '../utils/conditionalCache';
 import { logger } from '../utils/logger';
 
 // Import Sub-Routers
@@ -112,17 +113,6 @@ adminApp.post('/api/cache/purge', async (c) => {
 // JSON 值内联进 <script> 时转义 < 为 \u003c，
 // 防止值中包含 </script> 提前闭合标签导致页面破坏/XSS
 const jsonForScript = (v: unknown): string => JSON.stringify(v ?? '').replace(/</g, '\\u003c');
-
-const matchesIfNoneMatch = (ifNoneMatch: string | undefined, etag: string): boolean => {
-  if (!ifNoneMatch) return false;
-  const trimmed = ifNoneMatch.trim();
-  if (trimmed === '*') return true;
-  const normalizedTarget = etag.replace(/^W\//, '');
-  return trimmed.split(',').some((candidate) => {
-    const token = candidate.trim().replace(/^W\//, '');
-    return token === normalizedTarget;
-  });
-};
 
 adminApp.get('/', async (c) => {
   const user = c.get('user') as any;

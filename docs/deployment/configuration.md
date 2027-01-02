@@ -32,6 +32,8 @@ Edge Image Gateway 的配置分为三个层次：
 | 变量 / Secret / 绑定 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `ALLOWED_REFERERS` | 明文 | 无（禁用校验） | 防盗链白名单，多个域名以逗号分隔（如 `example.com,blog.example.com`）。**设为空字符串时禁用 Referer 校验**（所有请求直接跳过防盗链检查） |
+| `CORS_ALLOW_ORIGIN` | 明文 | 跟随 `ALLOWED_REFERERS` | 图片响应与 `OPTIONS` 预检的 CORS 策略：支持 `*`（通配符）、逗号分隔的来源/域名白名单、`none`（禁用 CORS）；留空时若 `ALLOWED_REFERERS` 非空则回显匹配的 `Origin` 并附带 `Vary: Origin`，两者皆空则默认返回 `*` |
+| `STRIP_COLOR_PROFILE` | 明文 | `false` | 上传图片脱敏时是否剥离 ICC 色彩配置文件（JPEG `APP2` `ICC_PROFILE` / `APP14` `Adobe`、PNG `iCCP`）。默认 `false` 保留广色域色彩配置，设为 `true` 可强制剥离以追求最小体积 |
 | `CACHE_TTL_SECONDS` | 明文 | `604800` | CDN 边缘及浏览器成功响应的缓存时间（秒），默认 7 天 |
 | `ENABLE_SIGNATURE` | 明文 | `false` | 是否全局强制启用图片读取 HMAC 签名认证。设为 `true` 后，非可信来源的图片读取请求必须携带有效 `sig` 与 `exp` 参数（否则返回 HTTP 403）；跳过 `/admin/*`、`/healthz` 与 `/` |
 | `RATE_LIMIT_PER_MIN` | 明文 | `600` | 公共图片访问流量的 IP 速率限制（每分钟每 IP 最大请求数） |

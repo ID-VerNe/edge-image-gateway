@@ -4,6 +4,7 @@ import { refererGuard } from './middleware/referer';
 import { rateLimitGuard } from './middleware/rateLimit';
 import { signatureGuard } from './middleware/signature';
 import { handleImageRequest } from './routes/image';
+import { handleImageCorsPreflight } from './utils/cors';
 import adminApp from './routes/admin';
 import { syncCapacity } from './services/cron';
 import { logger } from './utils/logger';
@@ -144,6 +145,7 @@ app.use('/admin/api/*', async (c, next) => {
 });
 app.route('/admin', adminApp);
 
+app.options('/*', handleImageCorsPreflight);
 app.get('/*', handleImageRequest);
 
 // @lat: [[index#Scheduled Tasks]]

@@ -285,3 +285,180 @@ describe('stripMetadata JPEG EXIF orientation preservation', () => {
     expect(listJpegAppMarkers(strippedMalformed)).toEqual([]);
   });
 });
+
+function buildJpegSegment(marker: number, payload: Uint8Array): Uint8Array {
+  const seg = new Uint8Array(4 + payload.length);
+  seg[0] = 0xff;
+  seg[1] = marker;
+  new DataView(seg.buffer).setUint16(2, payload.length + 2, false);
+  seg.set(payload, 4);
+  return seg;
+}
+
+function buildIccApp2Segment(seq: number, total: number, data: Uint8Array): Uint8Array {
+  const prefix = new TextEncoder().encode('ICC_PROFILE\0');
+  const payload = new Uint8Array(prefix.length + 2 + data.length);
+  payload.set(prefix, 0);
+  payload[12] = seq;
+  payload[13] = total;
+  payload.set(data, 14);
+  return buildJpegSegment(0xe2, payload);
+}
+
+describe('stripMetadata ICC color profile preservation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('preserves single/multi-chunk JPEG APP2 ICC_PROFILE and APP14 Adobe by default while stripping EXIF and non-ICC APP2', async () => {
+    const iccChunk1 = buildIccApp2Segment(1, 2, new Uint8Array([0x01, 0x02, 0x03]));
+    const iccChunk2 = buildIccApp2Segment(2, 2, new Uint8Array([0x04, 0x05, 0x06]));
+    const nonIccApp2 = buildJpegSegment(0xe2, new TextEncoder().encode('FPXR\0non-icc-data'));
+    const adobeApp14 = buildJpegSegment(
+      0xee,
+      concatBytes(
+        new TextEncoder().encode('Adobe'),
+        new Uint8Array([0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x01]),
+      ),
+    );
+    const exifSeg = buildJpegApp1ExifWithPrivacyData(1, 'MM');
+
+    const jpeg = buildJpegWithSegments([exifSeg, iccChunk1, nonIccApp2, iccChunk2, adobeApp14]);
+    const stripped = await stripMetadata(toArrayBuffer(jpeg), 'image/jpeg');
+    const apps = listJpegAppMarkers(stripped);
+
+    expect(apps.map((a) => a.marker)).toEqual([0xe2, 0xe2, 0xee]);
+    expect(new TextDecoder('latin1').decode(apps[0].payload.subarray(0, 12))).toBe('ICC_PROFILE\0');
+    expect(apps[0].payload[12]).toBe(1);
+    expect(apps[1].payload[12]).toBe(2);
+    expect(new TextDecoder('latin1').decode(apps[2].payload.subarray(0, 5))).toBe('Adobe');
+    expect(new TextDecoder('latin1').decode(new Uint8Array(stripped))).not.toContain('SecretCam');
+    expect(new TextDecoder('latin1').decode(new Uint8Array(stripped))).not.toContain('FPXR');
+
+    // Explicit opt-out strips APP2 ICC_PROFILE and APP14 Adobe
+    const strippedNoIcc = await stripMetadata(toArrayBuffer(jpeg), 'image/jpeg', {
+      preserveColorProfile: false,
+    });
+    expect(listJpegAppMarkers(strippedNoIcc)).toEqual([]);
+  });
+
+  it('preserves PNG iCCP, sRGB, cHRM, gAMA by default and strips iCCP when preserveColorProfile=false', async () => {
+    const ihdr = buildPngChunk('IHDR', new Uint8Array(13));
+    const iccp = buildPngChunk(
+      'iCCP',
+      new TextEncoder().encode('Display P3\0\0\x78\x9c\x03\x00\x00\x00'),
+    );
+    const srgb = buildPngChunk('sRGB', new Uint8Array([0x00]));
+    const chrm = buildPngChunk('cHRM', new Uint8Array(32));
+    const gama = buildPngChunk('gAMA', new Uint8Array([0x00, 0x00, 0xb1, 0x8f]));
+    const text = buildPngChunk('tEXt', new TextEncoder().encode('Author\0secret'));
+    const exif = buildPngChunk('eXIf', new Uint8Array([0x4d, 0x4d, 0x00, 0x2a]));
+    const idat = buildPngChunk('IDAT', new Uint8Array([0x78, 0x9c, 0x03, 0x00, 0x00, 0x00]));
+    const iend = buildPngChunk('IEND', new Uint8Array(0));
+
+    const png = concatBytes(
+      new Uint8Array(PNG_SIGNATURE),
+      ihdr,
+      iccp,
+      srgb,
+      chrm,
+      gama,
+      text,
+      exif,
+      idat,
+      iend,
+    );
+
+    const preserved = await stripMetadata(toArrayBuffer(png), 'image/png');
+    expect(extractChunkTypes(preserved)).toEqual([
+      'IHDR',
+      'iCCP',
+      'sRGB',
+      'cHRM',
+      'gAMA',
+      'IDAT',
+      'IEND',
+    ]);
+
+    const strippedIcc = await stripMetadata(toArrayBuffer(png), 'image/png', {
+      preserveColorProfile: false,
+    });
+    expect(extractChunkTypes(strippedIcc)).toEqual([
+      'IHDR',
+      'sRGB',
+      'cHRM',
+      'gAMA',
+      'IDAT',
+      'IEND',
+    ]);
+  });
+
+  it('POST /admin/api/upload honors STRIP_COLOR_PROFILE=true and stripColorProfile=true form opt-out', async () => {
+    const uploadedPayloads: Uint8Array[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+      if (body.content) {
+        const bin = atob(body.content);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        uploadedPayloads.push(bytes);
+      }
+      return new Response(JSON.stringify({ content: { path: 'uploads/p3.png' } }), {
+        status: 201,
+      });
+    });
+
+    const ihdr = buildPngChunk('IHDR', new Uint8Array(13));
+    const iccp = buildPngChunk('iCCP', new TextEncoder().encode('P3\0\0\x78\x9c\x03\x00\x00\x00'));
+    const idat = buildPngChunk('IDAT', new Uint8Array([0x78, 0x9c, 0x03, 0x00, 0x00, 0x00]));
+    const iend = buildPngChunk('IEND', new Uint8Array(0));
+    const pngWithIcc = concatBytes(new Uint8Array(PNG_SIGNATURE), ihdr, iccp, idat, iend);
+
+    const app = new Hono<AppEnvironment>();
+    app.route('/admin/api/upload', uploadApi);
+    const baseEnv = {
+      GITHUB_USER: 'owner',
+      GITHUB_REPO: 'repo',
+      GITHUB_BRANCH: 'main',
+      GITHUB_TOKEN: 'ghp_test',
+      APP_URL: 'https://img.example.com',
+    } as any;
+
+    // 1. Default preserves iCCP
+    const formDefault = new FormData();
+    formDefault.append('file', new File([pngWithIcc], 'p3.png', { type: 'image/png' }));
+    formDefault.append('targetDir', 'uploads');
+    const res1 = await app.fetch(
+      new Request('http://localhost/admin/api/upload', { method: 'POST', body: formDefault }),
+      baseEnv,
+      { waitUntil: () => {} } as any,
+    );
+    expect(res1.status).toBe(200);
+    expect(extractChunkTypes(toArrayBuffer(uploadedPayloads[0]))).toContain('iCCP');
+
+    // 2. Form field stripColorProfile=true strips iCCP
+    const formOptOut = new FormData();
+    formOptOut.append('file', new File([pngWithIcc], 'p3.png', { type: 'image/png' }));
+    formOptOut.append('targetDir', 'uploads');
+    formOptOut.append('stripColorProfile', 'true');
+    const res2 = await app.fetch(
+      new Request('http://localhost/admin/api/upload', { method: 'POST', body: formOptOut }),
+      baseEnv,
+      { waitUntil: () => {} } as any,
+    );
+    expect(res2.status).toBe(200);
+    expect(extractChunkTypes(toArrayBuffer(uploadedPayloads[1]))).not.toContain('iCCP');
+
+    // 3. Env var STRIP_COLOR_PROFILE='true' strips iCCP
+    const formEnvOptOut = new FormData();
+    formEnvOptOut.append('file', new File([pngWithIcc], 'p3.png', { type: 'image/png' }));
+    formEnvOptOut.append('targetDir', 'uploads');
+    const res3 = await app.fetch(
+      new Request('http://localhost/admin/api/upload', { method: 'POST', body: formEnvOptOut }),
+      { ...baseEnv, STRIP_COLOR_PROFILE: 'true' },
+      { waitUntil: () => {} } as any,
+    );
+    expect(res3.status).toBe(200);
+    expect(extractChunkTypes(toArrayBuffer(uploadedPayloads[2]))).not.toContain('iCCP');
+  });
+});

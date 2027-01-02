@@ -277,7 +277,20 @@ uploadApi.post('/', async (c) => {
       );
     }
 
-    arrayBuffer = await stripMetadata(arrayBuffer, expectedMime);
+    const rawStripColorProfile =
+      typeof body['stripColorProfile'] === 'string'
+        ? body['stripColorProfile'].trim().toLowerCase()
+        : '';
+    const stripColorProfile =
+      rawStripColorProfile === 'true' || rawStripColorProfile === '1'
+        ? true
+        : rawStripColorProfile === 'false' || rawStripColorProfile === '0'
+          ? false
+          : c.env.STRIP_COLOR_PROFILE === 'true';
+
+    arrayBuffer = await stripMetadata(arrayBuffer, expectedMime, {
+      preserveColorProfile: !stripColorProfile,
+    });
 
     const hash = await sha256(arrayBuffer);
 

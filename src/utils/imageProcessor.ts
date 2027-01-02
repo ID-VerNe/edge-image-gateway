@@ -4,15 +4,38 @@
  * Supports JPEG and PNG.
  */
 
+export interface StripMetadataOptions {
+  /** Preserve ICC color profiles (JPEG APP2 ICC_PROFILE / APP14 Adobe, PNG iCCP). Defaults to true. */
+  preserveColorProfile?: boolean;
+}
+
+// 12-byte JPEG APP2 ICC profile signature: "ICC_PROFILE\0"
+const JPEG_ICC_SIGNATURE = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00];
+// 5-byte JPEG APP14 Adobe marker signature: "Adobe"
+const JPEG_ADOBE_SIGNATURE = [0x41, 0x64, 0x6f, 0x62, 0x65];
+
+function hasPrefixAt(data: Uint8Array, start: number, available: number, sig: number[]): boolean {
+  if (available < sig.length || start + sig.length > data.length) return false;
+  for (let idx = 0; idx < sig.length; idx++) {
+    if (data[start + idx] !== sig[idx]) return false;
+  }
+  return true;
+}
+
 // @lat: [[imageProcessor]]
-export async function stripMetadata(buffer: ArrayBuffer, mimeType: string): Promise<ArrayBuffer> {
+export async function stripMetadata(
+  buffer: ArrayBuffer,
+  mimeType: string,
+  options?: StripMetadataOptions,
+): Promise<ArrayBuffer> {
   const uint8 = new Uint8Array(buffer);
+  const preserveColorProfile = options?.preserveColorProfile !== false;
 
   try {
     if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') {
-      return stripJpegMetadata(uint8);
+      return stripJpegMetadata(uint8, preserveColorProfile);
     } else if (mimeType === 'image/png') {
-      return stripPngMetadata(uint8);
+      return stripPngMetadata(uint8, preserveColorProfile);
     }
   } catch (e) {
     console.error('Metadata stripping failed, returning original buffer:', e);
@@ -171,7 +194,7 @@ function buildMinimalExifOrientationSegment(orientation: number): Uint8Array {
  * Orientation tag so portrait/rotated JPEGs still display upright without
  * leaking privacy-sensitive metadata or re-encoding pixels.
  */
-function stripJpegMetadata(data: Uint8Array): ArrayBuffer {
+function stripJpegMetadata(data: Uint8Array, preserveColorProfile: boolean): ArrayBuffer {
   // JPEG must start with FF D8
   if (data.length < 2 || data[0] !== 0xff || data[1] !== 0xd8) {
     return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
@@ -236,8 +259,15 @@ function stripJpegMetadata(data: Uint8Array): ArrayBuffer {
     const length = (data[lenPos] << 8) | data[lenPos + 1];
     if (length < 2) break;
 
-    // Check if it's an APP metadata segment (E1-EF). We keep E0 (JFIF).
-    const isMetadataSegment = marker >= 0xe1 && marker <= 0xef;
+    // Check if it's an APP metadata segment (E1-EF). We keep E0 (JFIF),
+    // and when preserveColorProfile is enabled we also keep APP2 (ICC_PROFILE\0) and APP14 (Adobe).
+    const payloadStart = lenPos + 2;
+    const payloadLen = length - 2;
+    const isPreservedColorSegment =
+      preserveColorProfile &&
+      ((marker === 0xe2 && hasPrefixAt(data, payloadStart, payloadLen, JPEG_ICC_SIGNATURE)) ||
+        (marker === 0xee && hasPrefixAt(data, payloadStart, payloadLen, JPEG_ADOBE_SIGNATURE)));
+    const isMetadataSegment = marker >= 0xe1 && marker <= 0xef && !isPreservedColorSegment;
 
     if (!isMetadataSegment) {
       // Keep APP0 (JFIF) right after SOI; insert minimal APP1 right before the first non-APP0 segment
@@ -272,7 +302,7 @@ function stripJpegMetadata(data: Uint8Array): ArrayBuffer {
 /**
  * Strips ancillary chunks (tEXt, zTXt, iTXt, pHYs) from PNG.
  */
-function stripPngMetadata(data: Uint8Array): ArrayBuffer {
+function stripPngMetadata(data: Uint8Array, preserveColorProfile: boolean): ArrayBuffer {
   // PNG Signature: 89 50 4E 47 0D 0A 1A 0A
   const signature = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   for (let i = 0; i < 8; i++) {
@@ -282,7 +312,11 @@ function stripPngMetadata(data: Uint8Array): ArrayBuffer {
   const result = new Uint8Array(data.length);
   result.set(signature, 0);
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const chunksToStrip = new Set(['tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME', 'iCCP', 'eXIf']);
+  const chunksToStrip = new Set(
+    preserveColorProfile
+      ? ['tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME', 'eXIf']
+      : ['tEXt', 'zTXt', 'iTXt', 'pHYs', 'tIME', 'iCCP', 'eXIf'],
+  );
   let offset = 8;
   let i = 8;
 

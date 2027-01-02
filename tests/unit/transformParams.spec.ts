@@ -248,7 +248,7 @@ describe('9-point directional gravity (g / gravity) & gateway-normalized DPR', (
     expect(precedence.params).toEqual({ w: 300, h: 300, fit: 'cover', g: 'no' });
   });
 
-  it('drops unknown gravity codes and drops g when dims are absent or fit is not cover', () => {
+  it('accepts gravity when fit is omitted with both w and h, drops unknown/single-dim/non-cover gravity', () => {
     const unknown = normMeta('w=300&h=300&fit=cover&g=sm');
     expect(unknown.params).toEqual({ w: 300, h: 300, fit: 'cover' });
     expect(unknown.adjustments).toEqual(['g:dropped']);
@@ -257,15 +257,35 @@ describe('9-point directional gravity (g / gravity) & gateway-normalized DPR', (
     expect(noDims.params).toEqual({});
     expect(noDims.adjustments).toEqual(['g:dropped(no-dims)']);
 
+    // Single-dimension requests never crop, so gravity is dropped to avoid cache splits
+    const singleW = normMeta('w=400&g=no');
+    expect(singleW.params).toEqual({ w: 400 });
+    expect(singleW.adjustments).toEqual(['g:dropped(no-dims)']);
+
+    const singleHWithCover = normMeta('h=400&fit=cover&g=no');
+    expect(singleHWithCover.params).toEqual({ h: 400, fit: 'cover' });
+    expect(singleHWithCover.adjustments).toEqual(['g:dropped(no-dims)']);
+
+    // Omitted fit defaults to cover on both backends, so gravity is preserved when both w & h are set
     const omittedFit = normMeta('w=300&h=300&g=no');
-    expect(omittedFit.params).toEqual({ w: 300, h: 300 });
-    expect(omittedFit.adjustments).toEqual(['g:dropped(fit)']);
+    expect(omittedFit.params).toEqual({ w: 300, h: 300, g: 'no' });
+    expect(omittedFit.adjustments).toEqual([]);
+
+    const omittedFitDefaultGravity = normMeta('w=300&h=300&g=ce');
+    expect(omittedFitDefaultGravity.params).toEqual({ w: 300, h: 300 });
+    expect(omittedFitDefaultGravity.adjustments).toEqual([]);
 
     for (const nonCoverFit of ['contain', 'inside', 'fill'] as const) {
       const res = normMeta(`w=300&h=300&fit=${nonCoverFit}&g=no`);
       expect(res.params).toEqual({ w: 300, h: 300, fit: nonCoverFit });
       expect(res.adjustments).toEqual(['g:dropped(fit)']);
     }
+
+    // buildVariantUrl normalizes non-canonical paths to match purgeFileCache
+    const nonCanonical = new URL('https://img.example.com//images//photo.jpg?w=400&h=400&g=no');
+    expect(buildVariantUrl(nonCanonical, normalizeTransformParams(nonCanonical.searchParams))).toBe(
+      'https://img.example.com/images/photo.jpg?w=400&h=400&g=no',
+    );
   });
 
   it('scales w and h by dpr before clamping to [16, 4096], clamps dpr to [1, 4], and omits dpr=1', () => {
