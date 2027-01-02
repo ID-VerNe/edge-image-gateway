@@ -541,4 +541,98 @@ describe('resize-proxy query forwarding, header preservation, and retry contract
     expect(phpUrls[2].searchParams.has('dpr')).toBe(false);
     expect(phpUrls[2].searchParams.has('enlarge')).toBe(false);
   });
+
+  it('preserves full .php URL in RESIZE_PHP_BACKEND without appending /resize/resize.php', async () => {
+    const phpUrls: string[] = [];
+    const customEnv: Env = {
+      ...BASE_ENV,
+      RESIZE_PHP_BACKEND: 'https://php.example.com/custom/path/resize.php',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = extractUrl(input);
+      if (url === customEnv.COOKIE_BRIDGE_URL) {
+        return new Response(
+          JSON.stringify({ cookie: 'valid-cookie', expires: Date.now() + 3600_000 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('https://php.example.com/custom/path/resize.php')) {
+        phpUrls.push(url);
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const res = await resizeProxyApp.request(makeResizeRequest('w=300'), undefined, customEnv);
+    expect(res.status).toBe(200);
+    expect(phpUrls).toHaveLength(1);
+    expect(new URL(phpUrls[0]).pathname).toBe('/custom/path/resize.php');
+  });
+
+  it('forwards RESIZE_CHALLENGE_DOMAIN as ?domain= with X-Bridge-Key to COOKIE_BRIDGE_URL', async () => {
+    let bridgeUrlSeen: string | null = null;
+    let bridgeKeySeen: string | null = null;
+    const domainEnv: Env = {
+      ...BASE_ENV,
+      RESIZE_CHALLENGE_DOMAIN: 'challenge.example.com',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = extractUrl(input);
+      if (url.startsWith(domainEnv.COOKIE_BRIDGE_URL!)) {
+        bridgeUrlSeen = url;
+        bridgeKeySeen = getHeader(init, 'X-Bridge-Key');
+        return new Response(
+          JSON.stringify({ cookie: 'domain-cookie', expires: Date.now() + 3600_000 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/resize/resize.php')) {
+        return new Response(WEBP_BYTES, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const res = await resizeProxyApp.request(makeResizeRequest('w=300'), undefined, domainEnv);
+    expect(res.status).toBe(200);
+    expect(bridgeUrlSeen).toBe('https://bridge.example.com/cookie?domain=challenge.example.com');
+    expect(bridgeKeySeen).toBe('bridge-secret');
+  });
+
+  it('uses RESIZE_CHALLENGE_DOMAIN as challenge origin when COOKIE_BRIDGE_URL is unset', async () => {
+    const requestedUrls: string[] = [];
+    const localChallengeEnv: Env = {
+      RESIZE_API_KEY: 'test-proxy-key',
+      RESIZE_PHP_BACKEND: 'https://php.example.com',
+      RESIZE_CHALLENGE_DOMAIN: 'challenge-only.example.com',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = extractUrl(input);
+      requestedUrls.push(url);
+      if (url.startsWith('https://challenge-only.example.com/')) {
+        // Return a non-challenge HTML so solveChallenge fails gracefully with a predictable error
+        return new Response('<html>no challenge</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const res = await resizeProxyApp.request(
+      makeResizeRequest('w=300'),
+      undefined,
+      localChallengeEnv,
+    );
+    expect(res.status).toBe(502);
+    expect(requestedUrls[0]).toBe('https://challenge-only.example.com/api/api.php');
+  });
 });

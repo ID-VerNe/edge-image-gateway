@@ -103,14 +103,19 @@ export class GitHubService {
     cfOptions?: RequestInitCfProperties,
     env?: any,
     ctx?: any,
+    ifNoneMatch?: string,
   ): Promise<Response> {
     const url = this.contentsUrl(path, repo, true);
+    const headers: Record<string, string> = { Accept: 'application/vnd.github.v3.raw' };
+    if (ifNoneMatch) {
+      headers['If-None-Match'] = ifNoneMatch;
+    }
     return this.request(
       url,
       repo,
       {
         method: 'GET',
-        headers: { Accept: 'application/vnd.github.v3.raw' },
+        headers,
         cf: cfOptions,
       },
       env,
@@ -453,6 +458,7 @@ export const fetchFromGitHub = async (
   cfOptions?: RequestInitCfProperties,
   env?: any,
   ctx?: any,
+  ifNoneMatch?: string,
 ) => {
-  return githubService.fetchRaw(path, repo, cfOptions, env, ctx);
+  return githubService.fetchRaw(path, repo, cfOptions, env, ctx, ifNoneMatch);
 };

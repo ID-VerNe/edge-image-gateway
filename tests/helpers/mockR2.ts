@@ -31,12 +31,20 @@ export interface MockR2Bucket {
 const MAX_LIST_LIMIT = 1000;
 
 export function createMockR2Bucket(initialKeys: string[] = []): MockR2Bucket {
-  const store = new Map<string, { body: unknown; contentType: string }>();
+  const store = new Map<
+    string,
+    {
+      body: unknown;
+      contentType: string;
+      httpEtag: string;
+      customMetadata?: Record<string, string>;
+    }
+  >();
   const listCalls: MockR2ListCall[] = [];
   const deleteCalls: string[][] = [];
 
   for (const key of initialKeys) {
-    store.set(key, { body: 'seed', contentType: 'image/jpeg' });
+    store.set(key, { body: 'seed', contentType: 'image/jpeg', httpEtag: `"r2-${key}"` });
   }
 
   const bucket: MockR2Bucket = {
@@ -44,6 +52,8 @@ export function createMockR2Bucket(initialKeys: string[] = []): MockR2Bucket {
       store.set(key, {
         body: value,
         contentType: options?.httpMetadata?.contentType ?? 'application/octet-stream',
+        httpEtag: `"r2-${key}"`,
+        customMetadata: options?.customMetadata,
       });
     },
 
@@ -53,6 +63,11 @@ export function createMockR2Bucket(initialKeys: string[] = []): MockR2Bucket {
       return {
         key,
         body: hit.body,
+        httpEtag: hit.httpEtag,
+        customMetadata: hit.customMetadata,
+        writeHttpMetadata(headers: Headers) {
+          headers.set('Content-Type', hit.contentType);
+        },
         async text() {
           return typeof hit.body === 'string' ? hit.body : '';
         },

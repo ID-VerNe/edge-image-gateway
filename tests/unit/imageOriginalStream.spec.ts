@@ -31,7 +31,7 @@ vi.mock('../../src/services/github', () => ({
   fetchFromGitHub: (...args: any[]) => m.fetchFromGitHub(...args),
 }));
 
-import { handleImageRequest } from '../../src/routes/image';
+import { handleImageRequest, resetInflightResizesForTests } from '../../src/routes/image';
 
 const ORIGIN_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
 const RESIZED_BYTES = new Uint8Array([1, 1, 1, 1, 9, 9]);
@@ -83,6 +83,7 @@ const request = async (url: string, env: any) => {
 describe('原图直出保持流式、不写 R2 (issue #10)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetInflightResizesForTests();
     m.r2Get.mockResolvedValue(null);
     m.resolveForRead.mockResolvedValue({
       meta: {
@@ -140,14 +141,20 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(RESIZED_BYTES);
   });
 
-  it('缩放后端故障走 fallback：不写 R2，返回 60s 短缓存 + 降级标记', async () => {
+  it('缩放后端故障走 fallback：worker 分支复用 originBytesCache（仅拉源一次），不写 R2，返回 60s 短缓存 + 降级标记', async () => {
     const origins: any[] = [];
     m.fetchFromGitHub.mockImplementation(async () => {
       const o = originResponse();
       origins.push(o);
       return o;
     });
-    const workerFetch = vi.fn(async () => new Response('boom', { status: 500 }));
+    const workerFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'decode failed', detail: 'corrupt header' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
 
     const res = await request('http://localhost/images/c.jpg?w=100', baseEnv(workerFetch));
 
@@ -155,9 +162,104 @@ describe('原图直出保持流式、不写 R2 (issue #10)', () => {
     expect(m.r2Put).not.toHaveBeenCalled();
     expect(res.headers.get('X-Resize-Fallback')).toBe('backend');
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
-    // 降级回源的原图同样流式转发，不整块入内存（首次源响应仍需完整字节喂给后端）
-    const refetched = origins[origins.length - 1];
-    expect(refetched.arrayBuffer).not.toHaveBeenCalled();
+    // worker 分支已缓冲 originBytesCache，降级直接复用，不再二次拉取 GitHub
+    expect(m.fetchFromGitHub).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+  });
+
+  it('PHP 缩放后端故障走 fallback：流式重拉一次 GitHub，不调用 arrayBuffer()', async () => {
+    const origins: any[] = [];
+    m.fetchFromGitHub.mockImplementation(async () => {
+      const o = originResponse();
+      origins.push(o);
+      return o;
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'php resize failed: 502', detail: 'upstream down' }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    try {
+      const envPhp = {
+        ...baseEnv(),
+        RESIZE_PHP_URL: 'https://resize.example.com/resize',
+        RESIZE_API_KEY: 'test-key',
+      };
+      const res = await request('http://localhost/images/php-fail.jpg?w=100', envPhp);
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Resize-Fallback')).toBe('backend');
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+      expect(m.fetchFromGitHub).toHaveBeenCalledTimes(2);
+      expect(origins[0].arrayBuffer).not.toHaveBeenCalled();
+      expect(origins[1].arrayBuffer).not.toHaveBeenCalled();
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('stalled IMAGE_RESIZE_WORKER aborts at RESIZE_TIMEOUT_MS and falls back with cached origin bytes', async () => {
+    m.fetchFromGitHub.mockImplementation(async () => originResponse());
+    const workerFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(
+              init.signal?.reason ?? new DOMException('The operation was aborted', 'TimeoutError'),
+            );
+          });
+        }),
+    );
+
+    const env = { ...baseEnv(workerFetch), RESIZE_TIMEOUT_MS: '50' };
+    const start = Date.now();
+    const res = await request('http://localhost/images/timeout-worker.jpg?w=100', env);
+    const elapsed = Date.now() - start;
+
+    expect(res.status).toBe(200);
+    expect(elapsed).toBeLessThan(1500);
+    expect(res.headers.get('X-Resize-Fallback')).toBe('network');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(m.fetchFromGitHub).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+  });
+
+  it('stalled RESIZE_PHP_URL aborts at RESIZE_TIMEOUT_MS and falls back with network header', async () => {
+    m.fetchFromGitHub.mockImplementation(async () => originResponse());
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(
+              init.signal?.reason ?? new DOMException('The operation was aborted', 'TimeoutError'),
+            );
+          });
+        }),
+    );
+
+    try {
+      const env = {
+        ...baseEnv(),
+        RESIZE_PHP_URL: 'https://resize.example.com/resize',
+        RESIZE_API_KEY: 'test-key',
+        RESIZE_TIMEOUT_MS: '50',
+      };
+      const start = Date.now();
+      const res = await request('http://localhost/images/timeout-php.jpg?w=100', env);
+      const elapsed = Date.now() - start;
+
+      expect(res.status).toBe(200);
+      expect(elapsed).toBeLessThan(1500);
+      expect(res.headers.get('X-Resize-Fallback')).toBe('network');
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+      expect(m.fetchFromGitHub).toHaveBeenCalledTimes(2);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(ORIGIN_BYTES);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('后端返回 415（格式不支持）：回原图、不写 R2、1 天缓存', async () => {

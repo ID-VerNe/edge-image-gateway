@@ -568,6 +568,61 @@ try {
         'X-Api-Key' => $testKey,
     ]);
     assertTrue($r['status'] === 422, "DPR exceeding MAX_DIM with enlarge=1 returns HTTP 422 (got {$r['status']})");
+
+    // 4o. ICC color profile preservation for JPEG (APP2) and PNG (iCCP) -> extended WebP (VP8X + ICCP)
+    $parseWebpChunks = static function (string $webp): array {
+        $chunks = [];
+        $len = strlen($webp);
+        if ($len < 12 || substr($webp, 0, 4) !== 'RIFF' || substr($webp, 8, 4) !== 'WEBP') {
+            return $chunks;
+        }
+        $off = 12;
+        while ($off + 8 <= $len) {
+            $fourcc = substr($webp, $off, 4);
+            $size = unpack('V', substr($webp, $off + 4, 4))[1];
+            $start = $off + 8;
+            if ($start + $size > $len) break;
+            $chunks[$fourcc] = substr($webp, $start, $size);
+            $off = $start + $size + ($size % 2);
+        }
+        return $chunks;
+    };
+
+    $syntheticIcc = "DISPLAY-P3-PHP-TEST-ICC-PROFILE-PAYLOAD";
+    // Inject APP2 ICC_PROFILE into real JPEG
+    $iccApp2Payload = "ICC_PROFILE\x00\x01\x01" . $syntheticIcc;
+    $iccApp2Seg = "\xFF\xE2" . pack('n', strlen($iccApp2Payload) + 2) . $iccApp2Payload;
+    $jpegWithIcc = substr($validJpeg, 0, 2) . $iccApp2Seg . substr($validJpeg, 2);
+
+    $r = httpPost($port, '/resize.php?w=2', $jpegWithIcc, [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $jpegChunks = $parseWebpChunks($r['body']);
+    $jpegIccOk = $r['status'] === 200
+        && isset($jpegChunks['VP8X'], $jpegChunks['ICCP'])
+        && ((ord($jpegChunks['VP8X'][0]) & 0x20) !== 0)
+        && $jpegChunks['ICCP'] === $syntheticIcc
+        && (@imagecreatefromstring($r['body']) !== false);
+    assertTrue($jpegIccOk, 'JPEG with APP2 ICC_PROFILE produces decodable extended WebP with VP8X ICC flag and ICCP chunk');
+
+    // Inject iCCP chunk into real PNG right after IHDR
+    $iccpPayload = "Display P3\x00\x00" . gzcompress($syntheticIcc);
+    $iccpChunk = pack('N', strlen($iccpPayload)) . 'iCCP' . $iccpPayload . pack('N', crc32('iCCP' . $iccpPayload));
+    // PNG sig (8) + IHDR chunk (4 len + 4 type + 13 data + 4 crc = 25) = 33
+    $pngWithIcc = substr($validPng, 0, 33) . $iccpChunk . substr($validPng, 33);
+
+    $r = httpPost($port, '/resize.php?w=2', $pngWithIcc, [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $pngChunks = $parseWebpChunks($r['body']);
+    $pngIccOk = $r['status'] === 200
+        && isset($pngChunks['VP8X'], $pngChunks['ICCP'])
+        && ((ord($pngChunks['VP8X'][0]) & 0x20) !== 0)
+        && $pngChunks['ICCP'] === $syntheticIcc
+        && (@imagecreatefromstring($r['body']) !== false);
+    assertTrue($pngIccOk, 'PNG with iCCP produces decodable extended WebP with VP8X ICC flag and ICCP chunk');
 } finally {
     stopPhpServer($proc, $pipes);
 }

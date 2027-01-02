@@ -45,8 +45,9 @@
 ### 1. 纯 JS 零依赖元数据脱敏
 
 当图片上传时，网关会自动在边缘执行纯 JS 元数据清洗（[`stripMetadata`](src/utils/imageProcessor.ts)）：
-- **JPEG**: 自动识别并剥离包含拍摄器材、GPS 地理坐标等隐私信息的 `APP1`~`APP15`（EXIF）段，仅保留 `APP0` (JFIF) 和图像内容。
-- **PNG**: 自动过滤 `tEXt`、`zTXt`、`iTXt`、`pHYs`、`tIME`、`iCCP`、`eXIf` 等注释与辅助 Chunks。
+- **JPEG**: 自动识别并剥离包含拍摄器材、GPS 地理坐标、XMP、IPTC 等隐私信息的 `APP1`~`APP15` 段，仅保留 `APP0` (JFIF)、最小化方向标签（Orientation 2–8）以及色彩空间标记（`APP2` `ICC_PROFILE` 与 `APP14` `Adobe`）和图像内容。
+- **PNG**: 自动过滤 `tEXt`、`zTXt`、`iTXt`、`pHYs`、`tIME`、`eXIf` 等隐私与注释 Chunks，默认保留 `iCCP`、`sRGB`、`cHRM`、`gAMA` 等色彩配置 Chunks 以避免广色域图片（Display P3 / Adobe RGB）失真。
+- **可选强制剥离色彩配置**: 如需极致压缩体积，可在环境变量中设置 `STRIP_COLOR_PROFILE="true"`，或在单次 `POST /admin/api/upload` 请求中传入表单字段 `stripColorProfile=true` 以剥离 `APP2` `ICC_PROFILE`、`APP14` 与 PNG `iCCP`。
 - 全程在 Workers 内存中快速完成，零外部依赖且不损失画质。
 
 ### 2. 通过管理面板上传

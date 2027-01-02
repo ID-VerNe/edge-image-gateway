@@ -93,6 +93,7 @@ export const r2Cache = {
     body: ReadableStream | ArrayBuffer | string,
     contentType: string,
     ctx?: WaitUntilCtx,
+    customMetadata?: Record<string, string>,
   ) {
     if (!env.CACHE_BUCKET) return;
     try {
@@ -101,6 +102,7 @@ export const r2Cache = {
           contentType: contentType,
           cacheControl: 'public, max-age=604800, immutable',
         },
+        ...(customMetadata ? { customMetadata } : {}),
       });
     } catch (e) {
       console.error('R2 Cache Put Error:', e);

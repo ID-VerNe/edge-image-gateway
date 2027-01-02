@@ -23,6 +23,7 @@ import {
   timingSafeEqual,
   ResizeValidationError,
 } from './utils';
+import { extractIccProfile, muxWebpIccProfile } from './icc';
 
 export interface ResizeAppDeps {
   decodeJpegImage: (bytes: Uint8Array) => Promise<DecodedImage>;
@@ -201,7 +202,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
         headers: {
           'Content-Type': 'image/webp',
           'Cache-Control': 'no-store',
-          'X-Resize-Filter': filter,
+          'X-Resize-Filter': 'passthrough',
           'X-Resize-Source': `${preSrcW}x${preSrcH}`,
           'X-Resize-Target': `${preTarget.w}x${preTarget.h}`,
           ...(unsharpAmount === undefined && req.unsharpAmount != null
@@ -301,6 +302,16 @@ export function createResizeApp(deps: ResizeAppDeps) {
       });
     } catch (e: any) {
       return c.json({ error: `webp encode failed: ${e?.message || String(e)}` }, 500 as any);
+    }
+
+    // 7. Preserve source ICC color profile in extended WebP (VP8X + ICCP) with safe fallback
+    try {
+      const iccProfile = await extractIccProfile(bytes, fmt);
+      if (iccProfile && iccProfile.byteLength > 0) {
+        webpBytes = muxWebpIccProfile(webpBytes, iccProfile, target.w, target.h);
+      }
+    } catch (e: any) {
+      console.warn('ICC profile preservation failed, returning standard WebP:', e?.message || e);
     }
 
     return new Response(webpBytes, {

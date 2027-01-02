@@ -332,4 +332,127 @@ describe('rateLimitGuard', () => {
 
     entriesSpy.mockRestore();
   });
+
+  it('并发 20 次未封禁 IP 请求 → 合并为 1 次 kv.get 调用并全部放行', async () => {
+    let resolveKv!: (val: string | null) => void;
+    const kvMock = {
+      get: vi.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            resolveKv = resolve;
+          }),
+      ),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.9.0.1';
+
+    const promises = Array.from({ length: 20 }, (_, i) => {
+      const c = createMockContext(ip, `/concurrent-ok-${i}.jpg`, kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      return rateLimitGuard(c, next);
+    });
+
+    resolveKv(null);
+    const results = await Promise.all(promises);
+
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+    expect(kvMock.get).toHaveBeenCalledWith(`ban::${ip}`, { cacheTtl: 60 });
+    for (const res of results) {
+      expect(res).toBeUndefined();
+    }
+  });
+
+  it('并发 20 次已封禁 IP 请求 → 合并为 1 次 kv.get 调用并全部返回 403', async () => {
+    let resolveKv!: (val: string | null) => void;
+    const kvMock = {
+      get: vi.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            resolveKv = resolve;
+          }),
+      ),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.9.0.2';
+
+    const promises = Array.from({ length: 20 }, (_, i) => {
+      const c = createMockContext(ip, `/concurrent-ban-${i}.jpg`, kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      return rateLimitGuard(c, next);
+    });
+
+    resolveKv('1');
+    const results = (await Promise.all(promises)) as any[];
+
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+    for (const res of results) {
+      expect(res.status).toBe(403);
+      expect(res.msg).toContain('Temporarily banned');
+    }
+  });
+
+  it('负缓存 60s 过期后再次并发 20 次请求 → 仅触发 1 次新的 kv.get 调用', async () => {
+    const kvMock = {
+      get: vi.fn(async () => null),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.9.0.3';
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => {
+        const c = createMockContext(ip, `/burst1-${i}.jpg`, kvMock);
+        c.env.RATE_LIMIT_PER_MIN = '100';
+        return rateLimitGuard(c, next);
+      }),
+    );
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(61000);
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => {
+        const c = createMockContext(ip, `/burst2-${i}.jpg`, kvMock);
+        c.env.RATE_LIMIT_PER_MIN = '100';
+        return rateLimitGuard(c, next);
+      }),
+    );
+    expect(kvMock.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('并发突发期间 KV 瞬时异常 → 仅调用 1 次 kv.get、全部 fail-open 且后续请求重试 KV', async () => {
+    let rejectKv!: (err: Error) => void;
+    const kvMock = {
+      get: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<string | null>((_resolve, reject) => {
+              rejectKv = reject;
+            }),
+        )
+        .mockResolvedValueOnce('1'),
+      put: vi.fn(async () => undefined),
+    };
+    const ip = '10.9.0.4';
+
+    const promises = Array.from({ length: 20 }, (_, i) => {
+      const c = createMockContext(ip, `/err-${i}.jpg`, kvMock);
+      c.env.RATE_LIMIT_PER_MIN = '100';
+      return rateLimitGuard(c, next);
+    });
+
+    rejectKv(new Error('KV timeout'));
+    const results = await Promise.all(promises);
+    expect(kvMock.get).toHaveBeenCalledTimes(1);
+    for (const res of results) {
+      expect(res).toBeUndefined();
+    }
+
+    // Subsequent request should re-query KV because transient error was not cached
+    const retryCtx = createMockContext(ip, '/after-err.jpg', kvMock);
+    retryCtx.env.RATE_LIMIT_PER_MIN = '100';
+    const retryRes = (await rateLimitGuard(retryCtx, next)) as any;
+    expect(kvMock.get).toHaveBeenCalledTimes(2);
+    expect(retryRes.status).toBe(403);
+  });
 });

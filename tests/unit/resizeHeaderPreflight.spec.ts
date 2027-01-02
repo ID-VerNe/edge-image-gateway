@@ -510,7 +510,7 @@ describe('image-resize-worker header preflight', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('Content-Type')).toBe('image/webp');
       expect(res.headers.get('Cache-Control')).toBe('no-store');
-      expect(res.headers.get('X-Resize-Filter')).toBe('lanczos3');
+      expect(res.headers.get('X-Resize-Filter')).toBe('passthrough');
       expect(res.headers.get('X-Resize-Source')).toBe('800x600');
       expect(res.headers.get('X-Resize-Target')).toBe('800x600');
       expect(new Uint8Array(await res.arrayBuffer())).toEqual(staticWebp);

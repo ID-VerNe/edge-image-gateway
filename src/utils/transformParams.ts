@@ -13,6 +13,8 @@
  * normalized numbers (otherwise a key would describe content it does not hold).
  */
 
+import { normalizePath } from './path';
+
 /** Smallest useful rendered dimension: below this a variant has no display value. */
 export const MIN_DIM = 16;
 /** 4096 covers 4K@1x / 2K@2x. Deliberately below the backend's MAX_DIM (8000). */
@@ -151,6 +153,7 @@ export const normalizeTransformParamsWithMeta = (
   }
 
   const hasDims = parsedW !== null || parsedH !== null;
+  const hasBothDims = parsedW !== null && parsedH !== null;
 
   let dpr = 1;
   let dprAdjustment: string | null = null;
@@ -191,14 +194,15 @@ export const normalizeTransformParamsWithMeta = (
     }
   }
 
+  const effectiveFit: FitMode = out.fit ?? 'cover';
   const rawGravity = params.get('g') !== null ? params.get('g') : params.get('gravity');
   if (rawGravity !== null) {
     const gravity = rawGravity.trim().toLowerCase();
     if (!(ALLOWED_GRAVITIES as readonly string[]).includes(gravity)) {
       adjustments.push('g:dropped');
-    } else if (!hasDims) {
+    } else if (!hasBothDims) {
       adjustments.push('g:dropped(no-dims)');
-    } else if (out.fit !== 'cover') {
+    } else if (effectiveFit !== 'cover') {
       adjustments.push('g:dropped(fit)');
     } else if (gravity !== 'ce') {
       out.g = gravity as Gravity;
@@ -263,7 +267,8 @@ export const hasTransformParams = (transform: TransformParams): boolean =>
  * Built from the same normalized values as the R2 key, so the two never diverge.
  */
 export const buildVariantUrl = (reqUrl: URL, transform: TransformParams): string => {
-  const url = new URL(reqUrl.pathname, reqUrl.origin);
+  const canonicalPath = normalizePath(reqUrl.pathname) || reqUrl.pathname;
+  const url = new URL(canonicalPath, reqUrl.origin);
   for (const [k, v] of toSearchParams(transform)) url.searchParams.set(k, v);
   return url.toString();
 };

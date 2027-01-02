@@ -24,7 +24,11 @@ APP_DESCRIPTION = "Ready to serve images from private storage."
 EMERGENCY_LOCKDOWN = "false"
 
 # 安全与性能
-ALLOWED_REFERERS = "" 
+ALLOWED_REFERERS = ""
+# 可选：图片响应 CORS 策略（"*"、逗号分隔允许列表、"none" 禁用；留空时默认跟随 ALLOWED_REFERERS）
+# CORS_ALLOW_ORIGIN = "*"
+# 可选：上传脱敏时是否剥离 ICC 色彩配置文件（默认 "false" 保留色彩配置）
+# STRIP_COLOR_PROFILE = "false"
 CACHE_TTL_SECONDS = "604800"
 ENABLE_SIGNATURE = "false"
 RATE_LIMIT_PER_MIN = "600"

@@ -24,8 +24,13 @@ export const signatureGuard = async (c: Context<AppEnvironment>, next: Next) => 
     return c.text('Bad Request', 400);
   }
 
-  // 1. Skip for health check, root, or admin paths
-  if (path === '/healthz' || path === '/' || path.startsWith('/admin')) {
+  // 1. Skip for OPTIONS preflight, health check, root, or admin paths
+  if (
+    c.req.method === 'OPTIONS' ||
+    path === '/healthz' ||
+    path === '/' ||
+    path.startsWith('/admin')
+  ) {
     return await next();
   }
 
