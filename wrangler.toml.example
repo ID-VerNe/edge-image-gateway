@@ -50,6 +50,7 @@ id = "YOUR_KV_NAMESPACE_ID"
 binding = "DB"
 database_name = "YOUR_DATABASE_NAME"
 database_id = "YOUR_DATABASE_ID"
+migrations_dir = "scripts/migrations"
 
 # 可选：R2 存储桶（用于 L2 缩放变体缓存）
 [[r2_buckets]]
@@ -74,7 +75,7 @@ kv_namespaces = [
   { binding = "REPO_REGISTRY", id = "YOUR_PRODUCTION_KV_ID" }
 ]
 d1_databases = [
-  { binding = "DB", database_name = "YOUR_PRODUCTION_DB_NAME", database_id = "YOUR_PRODUCTION_DB_ID" }
+  { binding = "DB", database_name = "YOUR_PRODUCTION_DB_NAME", database_id = "YOUR_PRODUCTION_DB_ID", migrations_dir = "scripts/migrations" }
 ]
 r2_buckets = [
   { binding = "CACHE_BUCKET", bucket_name = "your-production-r2-bucket" }

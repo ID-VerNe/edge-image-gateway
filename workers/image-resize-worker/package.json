@@ -9,6 +9,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "build:wasm": "node scripts/build-convolve-wasm.mjs",
+    "check:wasm": "node scripts/build-convolve-wasm.mjs --check",
     "typecheck": "tsc --noEmit",
     "check:bundle": "wrangler deploy --config wrangler.ci.toml --dry-run",
     "test:php": "php test/resize_php_test.php"

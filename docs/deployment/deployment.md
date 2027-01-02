@@ -122,15 +122,25 @@ pnpm exec wrangler d1 execute img-host --file=scripts/schema.sql --env productio
 
 该脚本将自动初始化 `repos`、`paths`、`providers`、`path_providers`、`migration_tasks`、`cache_variants`、`auth_tokens`、`audit_logs` 和 `system_config` 等核心表。
 
-若是从旧版本升级已有 D1 数据库，在部署新版 Worker 之前请按顺序执行增量迁移脚本：
+若是从旧版本升级已有 D1 数据库，仓库已在 `wrangler.ci.toml` 和 `wrangler.toml.example` 的 `[[d1_databases]]` / `[env.production]` 中配置 `migrations_dir = "scripts/migrations"`，推荐使用 Wrangler 跟踪迁移命令：
 
 ```bash
-# 1. 幂等补充缺失索引
-pnpm exec wrangler d1 execute img-host --file=scripts/migrations/001_add_missing_indexes.sql --env production
+# 查看待执行的 D1 迁移
+pnpm exec wrangler d1 migrations list img-host --remote --env production
 
-# 2. 为 migration_tasks 补充累计进度字段（total_files / migrated_files / failed_files，仅需执行一次）
-pnpm exec wrangler d1 execute img-host --file=scripts/migrations/002_add_migration_task_progress.sql --env production
+# 按顺序执行未应用的增量迁移
+pnpm exec wrangler d1 migrations apply img-host --remote --env production
 ```
+
+> [!IMPORTANT]
+> **存量生产库一次性基线登记（Baseline Procedure）**：如果你的生产库此前已通过 `wrangler d1 execute --file=...` 手动执行过 `001_add_missing_indexes.sql` 和 `002_add_migration_task_progress.sql`，在首次启用自动化跟踪迁移之前，请先将这两个文件登记到 `d1_migrations` 表，避免 `002` 的 `ALTER TABLE ... ADD COLUMN` 重复执行报错：
+>
+> ```bash
+> pnpm exec wrangler d1 execute img-host --remote --env production --command \
+>   "CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL); INSERT OR IGNORE INTO d1_migrations (name) VALUES ('001_add_missing_indexes.sql'), ('002_add_migration_task_progress.sql');"
+> ```
+>
+> 登记完成后，执行 `pnpm exec wrangler d1 migrations list img-host --remote --env production` 应显示无待应用迁移；此后每次新增 `scripts/migrations/*.sql` 文件都会在 CI 中校验，并在 `master` 部署前自动应用一次。
 
 ### 5. 部署到生产环境
 
@@ -146,10 +156,23 @@ pnpm exec wrangler deploy --env production
 
 ### 6. 验证部署与 GitHub Actions 自动化发布
 
-推送至 `master` 分支并配置完部署 Secrets（可存放在 `production` 环境 Secrets 或仓库 Secrets 中）后，[`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml) 会自动执行生产部署：
+推送至 `master` 分支并配置完部署 Secrets（可存放在 `production` 环境 Secrets 或仓库 Secrets 中）后，[`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml) 会自动执行统一的多 Worker 生产发布流程：
 
-1. **GitHub `production` 环境门禁与密钥校验**：`deploy` 任务绑定了 `production` 环境（关联线上地址 `https://img.yuuverne.site`），可在 GitHub 仓库的 **Settings → Environments → production** 中配置部署 Secrets、审批人（Required reviewers）或等待计时器，并保留完整的部署历史记录；也兼容 **Settings → Secrets and variables → Actions** 中的仓库 Secrets。
-2. **自动化 `/healthz` 探针**：在 `wrangler deploy --env production` 完成后，CI 会对 `https://img.yuuverne.site/healthz` 执行带有限次重试与退避的 HTTP GET 探测，严格要求返回 **HTTP 200 且 JSON 响应体中 `ok === true`**。若返回 `ok: false`（如缺失绑定或密钥导致 `status: "config_error"`）、非 200 状态码或超时，部署任务会输出不含敏感值的 `status` 与 `issues` 诊断信息并置为失败。
+1. **GitHub `production` 环境门禁与密钥校验**：`deploy` 任务绑定了 `production` 环境（关联线上地址 `https://img.yuuverne.site`），可在 GitHub 仓库的 **Settings → Environments → production** 中配置部署 Secrets、审批人（Required reviewers）或等待计时器，并保留完整的部署历史记录；也兼容 **Settings → Secrets and variables → Actions** 中的仓库 Secrets。必需的 4 项部署 Secrets 为：
+   - `CLOUDFLARE_API_TOKEN`：最小权限的 Cloudflare API Token（需具备 Worker 部署与 D1 迁移权限）。
+   - `CLOUDFLARE_ACCOUNT_ID`：目标 Cloudflare 账号 ID。
+   - `RESIZE_API_KEY`：图片缩放共享密钥；CI 不再将其写入磁盘上的 `wrangler.toml`，而是在根 Worker 部署后通过 `wrangler secret put RESIZE_API_KEY --env production` 同步为加密 Worker Secret。
+   - `ADMIN_EMAILS`：逗号分隔的生产管理员邮箱白名单（如 `owner@site.com`），CI 会校验非空、无 TOML 非法字符且不含占位符 `admin@example.com` / `__ADMIN_EMAILS__`，再注入 `wrangler.toml` 的 `[env.production.vars]`。
+   - 任意一项缺失时，`deploy` 任务会安全跳过并在 Actions 摘要中提示缺失项。
+2. **多 Worker 依赖顺序发布与伴生健康探针**：
+   - 先安装根仓库与两个伴生 Worker（`workers/image-resize-worker`、`workers/resize-proxy`）依赖。
+   - 部署 `img-resize-worker`（`--config wrangler.ci.toml --keep-vars`），保留线上既有 Secrets 与变量。
+   - 部署 `resize-proxy`（`--config wrangler.ci.toml --keep-vars`，绑定自定义域名 `resize-proxy.yuuverne.site`），随后带退避重试探测 `https://resize-proxy.yuuverne.site/health`，严格要求返回 **HTTP 200 且响应体为 `ok`**，失败则立即中止，阻止根网关发布。
+3. **自动 D1 迁移与根网关发布**：
+   - 从 `wrangler.ci.toml` 生成 `wrangler.toml`（仅替换经校验的 `ADMIN_EMAILS`）。
+   - 在发布根 Worker 前执行 `wrangler d1 migrations apply img-host --remote --env production`，迁移失败立即中止部署。
+   - 执行 `wrangler deploy --env production` 发布根网关 `img-proxy`，随后通过 `wrangler secret put RESIZE_API_KEY --env production` 同步加密缩放密钥。
+4. **自动化 `/healthz` 探针**：在根网关发布与密钥同步完成后，CI 会对 `https://img.yuuverne.site/healthz` 执行带有限次重试与退避的 HTTP GET 探测，严格要求返回 **HTTP 200 且 JSON 响应体中 `ok === true`**。若返回 `ok: false`（如缺失绑定、密钥或生产环境残留占位 `ADMIN_EMAILS` 导致 `status: "config_error"`）、非 200 状态码或超时，部署任务会输出不含敏感值的 `status` 与 `issues` 诊断信息并置为失败。
 
 手动验证时也可执行：
 

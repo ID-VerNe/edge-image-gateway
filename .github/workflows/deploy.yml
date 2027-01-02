@@ -47,6 +47,9 @@ jobs:
       - name: Lint & Format
         run: pnpm check
 
+      - name: Admin assets freshness
+        run: pnpm check:admin-assets
+
       # vitest 的 @cloudflare/vitest-pool-workers 需要仓库根部的 wrangler 配置
       - name: Provide wrangler config for tests
         run: cp wrangler.ci.toml wrangler.toml
@@ -104,6 +107,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: WASM artifact freshness
+        if: matrix.worker == 'image-resize-worker'
+        run: pnpm check:wasm
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -132,10 +139,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
+          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
         run: |
           set -uo pipefail
           missing=()
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID RESIZE_API_KEY; do
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID RESIZE_API_KEY ADMIN_EMAILS; do
             value="${!name:-}"
             if [ -z "$value" ]; then missing+=("$name"); fi
           done
@@ -168,44 +176,131 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - name: Install dependencies
+      - name: Install dependencies (root & companion workers)
         if: steps.check.outputs.ready == 'true'
-        run: pnpm install --frozen-lockfile
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --dir workers/image-resize-worker install --frozen-lockfile
+          pnpm --dir workers/resize-proxy install --frozen-lockfile
 
-      # 模板里的 __RESIZE_API_KEY__ 必须被真实值替换，否则部署上去会让缩放后端 401
+      - name: Deploy img-resize-worker
+        if: steps.check.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/image-resize-worker
+          command: deploy --config wrangler.ci.toml --keep-vars
+
+      - name: Deploy resize-proxy
+        if: steps.check.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/resize-proxy
+          command: deploy --config wrangler.ci.toml --keep-vars
+
+      - name: Verify resize-proxy health
+        if: steps.check.outputs.ready == 'true'
+        env:
+          RESIZE_PROXY_HEALTH_URL: https://resize-proxy.yuuverne.site/health
+        run: |
+          set -uo pipefail
+          max_attempts=6
+          backoffs=(5 10 15 20 20)
+          body_file=$(mktemp)
+          trap 'rm -f "$body_file"' EXIT
+
+          last_http_code="000"
+          last_body=""
+
+          for attempt in $(seq 1 "$max_attempts"); do
+            http_code=$(curl -sS --connect-timeout 10 --max-time 15 -o "$body_file" -w '%{http_code}' "$RESIZE_PROXY_HEALTH_URL" 2>/dev/null) || http_code="000"
+            last_http_code="$http_code"
+            body=$(tr -d '\r\n' < "$body_file" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            last_body="$body"
+
+            if [ "$http_code" = "200" ] && [ "$body" = "ok" ]; then
+              echo "OK: ${RESIZE_PROXY_HEALTH_URL} returned HTTP 200 with body 'ok' on attempt ${attempt}/${max_attempts}."
+              exit 0
+            fi
+
+            echo "Attempt ${attempt}/${max_attempts} failed: HTTP ${http_code} (expected HTTP 200 with body 'ok')"
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              delay="${backoffs[$((attempt - 1))]}"
+              echo "Retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+          {
+            echo "### Companion Worker (resize-proxy) Health Verification Failed"
+            echo ""
+            echo "- **URL**: \`${RESIZE_PROXY_HEALTH_URL}\`"
+            echo "- **HTTP Status**: \`${last_http_code}\`"
+            echo "- **Body Length**: \`${#last_body}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::resize-proxy /health probe failed after ${max_attempts} attempts (HTTP ${last_http_code}); halting before root img-proxy deploy"
+          exit 1
+
+      # 仅替换模板 [env.production.vars] 中的 __ADMIN_EMAILS__ 占位符；
+      # RESIZE_API_KEY 不写入磁盘上的 wrangler.toml，而是通过后续 wrangler secret put 同步。
       - name: Generate wrangler.toml from template
         if: steps.check.outputs.ready == 'true'
         env:
-          RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
+          ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
         run: |
           set -euo pipefail
-          if [ -z "${RESIZE_API_KEY:-}" ]; then
-            echo "::error::RESIZE_API_KEY secret is not configured"
-            exit 1
-          fi
-          # 密钥最终要写进 TOML 基本字符串（双引号内），含引号/反斜杠会造出非法配置，
-          # 那时报错会指向“配置解析失败”而不是“密钥格式不对”，所以提前拦。
-          if printf '%s' "$RESIZE_API_KEY" | grep -qE '[^A-Za-z0-9._~+/=:-]'; then
-            echo "::error::RESIZE_API_KEY contains characters unsafe in a TOML basic string (allowed: A-Za-z0-9._~+/=:-)"
-            exit 1
-          fi
-          # 模板必须正好有两处赋值（顶层 [vars] 与 [env.production.vars]）；
-          # 少一处时 sed 不会报错，兜底 grep 也找不到占位符，会静默部署出没有 key 的配置。
-          assign_lines=$(grep -cE '^[[:space:]]*RESIZE_API_KEY[[:space:]]*=' wrangler.ci.toml || true)
-          if [ "${assign_lines:-0}" -ne 2 ]; then
-            echo "::error::wrangler.ci.toml should have exactly 2 RESIZE_API_KEY assignment lines, found ${assign_lines:-0}"
-            exit 1
-          fi
-          # 只替换赋值行，避免动到模板注释里的示例；并转义 sed 替换端的 & | \
-          ESCAPED=$(printf '%s' "$RESIZE_API_KEY" | sed 's/[&|\\]/\\&/g')
-          sed -E "s|^[[:space:]]*RESIZE_API_KEY = \".*\"[[:space:]]*\$|RESIZE_API_KEY = \"${ESCAPED}\"|" \
-            wrangler.ci.toml > wrangler.toml
-          # 兜底检查不依赖行首锚点：模板只要还残留占位符就失败，
-          # 避免缩进/行尾注释漂移时 sed 与 guard 一起静默失效、占位符被部署上线。
-          if grep -q '__RESIZE_API_KEY__' wrangler.toml; then
-            echo "::error::placeholder __RESIZE_API_KEY__ still present after injection"
-            exit 1
-          fi
+          node -e '
+            const fs = require("node:fs");
+            const raw = process.env.ADMIN_EMAILS ?? "";
+            if (!raw.trim()) {
+              console.error("::error::ADMIN_EMAILS secret is not configured");
+              process.exit(1);
+            }
+            if (/["\\\r\n\u0000-\u001f\u007f]/.test(raw)) {
+              console.error("::error::ADMIN_EMAILS contains characters unsafe in a TOML basic string");
+              process.exit(1);
+            }
+            const entries = raw.split(",").map((s) => s.trim());
+            if (entries.length === 0 || entries.some((e) => e.length === 0)) {
+              console.error("::error::ADMIN_EMAILS must be a non-empty comma-separated list of email addresses");
+              process.exit(1);
+            }
+            for (const entry of entries) {
+              const lower = entry.toLowerCase();
+              if (lower === "admin@example.com" || lower === "__admin_emails__") {
+                console.error("::error::ADMIN_EMAILS contains a forbidden placeholder value");
+                process.exit(1);
+              }
+            }
+            const normalized = entries.join(",");
+            const template = fs.readFileSync("wrangler.ci.toml", "utf8");
+            const lineRe = /^[ \t]*ADMIN_EMAILS = "__ADMIN_EMAILS__"[ \t]*$/gm;
+            const matches = template.match(lineRe) || [];
+            if (matches.length !== 1) {
+              console.error(`::error::wrangler.ci.toml must contain exactly 1 production ADMIN_EMAILS placeholder line, found ${matches.length}`);
+              process.exit(1);
+            }
+            const rendered = template.replace(lineRe, `ADMIN_EMAILS = "${normalized}"`);
+            if (rendered.includes("__ADMIN_EMAILS__")) {
+              console.error("::error::placeholder __ADMIN_EMAILS__ still present after injection");
+              process.exit(1);
+            }
+            fs.writeFileSync("wrangler.toml", rendered, "utf8");
+            console.log(`Generated wrangler.toml with ${entries.length} validated production admin email(s).`);
+          '
+
+      - name: Apply D1 migrations
+        if: steps.check.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 migrations apply img-host --remote --env production
 
       - name: Deploy to production
         if: steps.check.outputs.ready == 'true'
@@ -214,6 +309,20 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy --env production
+
+      - name: Sync RESIZE_API_KEY secret
+        if: steps.check.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESIZE_API_KEY: ${{ secrets.RESIZE_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RESIZE_API_KEY:-}" ]; then
+            echo "::error::RESIZE_API_KEY secret is not configured"
+            exit 1
+          fi
+          printf '%s' "$RESIZE_API_KEY" | pnpm exec wrangler secret put RESIZE_API_KEY --env production
 
       - name: Verify production healthz
         if: steps.check.outputs.ready == 'true'

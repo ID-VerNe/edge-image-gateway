@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const rootDir = resolve(__dirname, '..');
+const isCheckMode = process.argv.includes('--check');
+
+function toSingleQuotedLiteral(str) {
+  return `'${JSON.stringify(str).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
+}
 
 async function loadEsbuild() {
   try {
@@ -71,11 +76,13 @@ async function main() {
 
 export const ADMIN_CSS_HASH = '${cssHash}';
 export const ADMIN_CSS_FILENAME = '${cssFilename}';
-export const ADMIN_CSS_CONTENT = ${JSON.stringify(minCss)};
+export const ADMIN_CSS_CONTENT =
+  ${toSingleQuotedLiteral(minCss)};
 
 export const ADMIN_JS_HASH = '${jsHash}';
 export const ADMIN_JS_FILENAME = '${jsFilename}';
-export const ADMIN_JS_CONTENT = ${JSON.stringify(minJs)};
+export const ADMIN_JS_CONTENT =
+  ${toSingleQuotedLiteral(minJs)};
 
 export interface AdminStaticAsset {
   readonly content: string;
@@ -95,6 +102,27 @@ export const ADMIN_STATIC_ASSETS: Readonly<Record<string, AdminStaticAsset>> = {
 `;
 
   const outPath = resolve(rootDir, 'src/routes/admin/assets.generated.ts');
+
+  if (isCheckMode) {
+    if (!existsSync(outPath)) {
+      console.error(
+        'ERROR: src/routes/admin/assets.generated.ts is missing. Run `pnpm build:admin-assets` to generate it.',
+      );
+      process.exit(1);
+    }
+    const existing = readFileSync(outPath, 'utf8');
+    if (Buffer.compare(Buffer.from(existing, 'utf8'), Buffer.from(generated, 'utf8')) !== 0) {
+      console.error(
+        'ERROR: src/routes/admin/assets.generated.ts is out of date with src/routes/admin/styles.ts or src/routes/admin/scripts/*. Run `pnpm build:admin-assets` and commit the updated file.',
+      );
+      process.exit(1);
+    }
+    console.log(
+      `OK: src/routes/admin/assets.generated.ts is up to date (${cssFilename}, ${jsFilename})`,
+    );
+    return;
+  }
+
   writeFileSync(outPath, generated, 'utf8');
 
   console.log(

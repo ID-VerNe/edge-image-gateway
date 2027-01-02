@@ -236,4 +236,63 @@ describe('checkConfig (Admin, Access, Resize & D1 Diagnostics)', () => {
     expect(validResize.warnings).toEqual([]);
     expect(JSON.stringify(validResize)).not.toContain('super-secret-resize-key');
   });
+
+  it('生产环境 ADMIN_EMAILS 包含占位符 admin@example.com 或 __ADMIN_EMAILS__ 时返回 ok: false 且不泄露邮箱值', () => {
+    const placeholderDefault = checkConfig({
+      ...validCoreEnv,
+      ENVIRONMENT: 'production',
+      ADMIN_EMAILS: 'admin@example.com',
+      CF_ACCESS_TEAM_DOMAIN: 'myteam.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-value-123',
+      DB: {} as any,
+    });
+    expect(placeholderDefault.ok).toBe(false);
+    if (!placeholderDefault.ok) {
+      expect(placeholderDefault.issues.some((i) => i.includes('ADMIN_EMAILS'))).toBe(true);
+      expect(JSON.stringify(placeholderDefault)).not.toContain('admin@example.com');
+    }
+
+    const mixedList = checkConfig({
+      ...validCoreEnv,
+      ENVIRONMENT: 'production',
+      ADMIN_EMAILS: 'owner@site.com, Admin@Example.com ',
+      CF_ACCESS_TEAM_DOMAIN: 'myteam.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-value-123',
+      DB: {} as any,
+    });
+    expect(mixedList.ok).toBe(false);
+    if (!mixedList.ok) {
+      expect(mixedList.issues.some((i) => i.includes('ADMIN_EMAILS'))).toBe(true);
+      const serialized = JSON.stringify(mixedList);
+      expect(serialized).not.toContain('owner@site.com');
+      expect(serialized).not.toContain('Admin@Example.com');
+    }
+
+    const templatePlaceholder = checkConfig({
+      ...validCoreEnv,
+      ENVIRONMENT: 'production',
+      ADMIN_EMAILS: '__ADMIN_EMAILS__',
+      CF_ACCESS_TEAM_DOMAIN: 'myteam.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-value-123',
+      DB: {} as any,
+    });
+    expect(templatePlaceholder.ok).toBe(false);
+    if (!templatePlaceholder.ok) {
+      expect(templatePlaceholder.issues.some((i) => i.includes('ADMIN_EMAILS'))).toBe(true);
+      expect(JSON.stringify(templatePlaceholder)).not.toContain('__ADMIN_EMAILS__');
+    }
+  });
+
+  it('开发环境允许使用 admin@example.com 占位管理员邮箱', () => {
+    const devRes = checkConfig({
+      ...validCoreEnv,
+      ENVIRONMENT: 'development',
+      ADMIN_EMAILS: 'admin@example.com',
+      CF_ACCESS_TEAM_DOMAIN: 'myteam.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-value-123',
+      DB: {} as any,
+    });
+    expect(devRes.ok).toBe(true);
+    expect(devRes.warnings).toEqual([]);
+  });
 });
