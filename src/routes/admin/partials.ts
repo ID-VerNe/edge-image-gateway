@@ -82,16 +82,31 @@ export const PARTIALS = {
       </div>
     </aside>
   `,
+  sessionExpiredBanner: `
+    <div id="session-expired-banner" class="session-expired-banner" role="alert" hidden>
+      <div class="session-expired-banner-body">
+        <span id="session-expired-message">Your admin session has expired. Sign in again to continue.</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-mini" id="btn-session-reload" data-action="reload-session">Sign in again</button>
+    </div>
+  `,
   mainFiles: `
     <section class="admin-view" id="main-files" aria-labelledby="files-view-heading">
       <h1 id="files-view-heading" class="sr-only" tabindex="-1">Files</h1>
       <div class="sticky-toolbar-stack">
         <div class="toolbar">
-          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
+          <div class="toolbar-nav-group">
+            <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
+            <div class="repo-selector-wrap" id="repo-selector-wrap" hidden>
+              <label for="repo-selector" class="repo-selector-label">Repository</label>
+              <select id="repo-selector" class="repo-selector" aria-label="Select repository"></select>
+            </div>
+          </div>
           <div class="search-box">
             <label for="file-search" class="sr-only">Search files</label>
             <span class="search-icon">${renderIcon('search', 16)}</span>
-            <input type="text" class="search-input" id="file-search" placeholder="Search files..." oninput="filterFiles(this.value)">
+            <input type="text" class="search-input" id="file-search" placeholder="Filter this folder...">
+            <button type="button" class="search-clear-btn" id="btn-clear-search" aria-label="Clear search" title="Clear search" hidden>&times;</button>
           </div>
           <div class="actions">
             <button type="button" class="btn" onclick="toggleViewMode()" id="toggle-view-btn">
@@ -120,6 +135,8 @@ export const PARTIALS = {
         </div>
       </div>
       <div class="content-area">
+        <div id="repo-readonly-banner" class="inline-notice-banner" role="status" hidden></div>
+        <div id="dedupe-notice" class="dedupe-notice-banner" role="status" aria-live="polite" hidden></div>
         <div id="file-container"></div>
       </div>
     </section>
@@ -249,6 +266,7 @@ export const PARTIALS = {
       <div class="lightbox-header">
         <div class="lightbox-header-meta">
           <div id="lightbox-filename" class="truncate" style="font-weight:600; font-size: 1.125rem;">image.jpg</div>
+          <span id="lightbox-protected-badge" class="protected-badge" hidden>${renderIcon('lock', 12)} Protected</span>
           <span id="lightbox-counter" class="lightbox-counter" aria-live="polite"></span>
         </div>
         <div class="lightbox-header-actions">
@@ -280,7 +298,7 @@ export const PARTIALS = {
           })}
           <div id="lightbox-loading" class="lightbox-loading" hidden>Loading image...</div>
           <div id="lightbox-error" class="lightbox-error" hidden>
-            <div class="lightbox-error-msg">Failed to load image preview.</div>
+            <div id="lightbox-error-msg" class="lightbox-error-msg">Failed to load image preview.</div>
             <button type="button" class="btn btn-mini" id="btn-lightbox-retry" onclick="retryLightboxImage()">Retry</button>
           </div>
           <img id="lightbox-img" class="lightbox-img" src="" alt="">
@@ -301,6 +319,12 @@ export const PARTIALS = {
         </div>
         <div class="lightbox-sidebar">
           <div class="exif-hint"><span aria-hidden="true">✨</span> <b>Privacy Guard</b>: Metadata stripped automatically.</div>
+          <div id="lightbox-protected-banner" class="lightbox-protected-banner" role="status" hidden>
+            <div class="lightbox-protected-banner-text">
+              <span id="lightbox-protected-banner-msg">Protected asset — unsigned public links return 403.</span>
+            </div>
+            <button type="button" class="btn btn-mini btn-primary" id="btn-lightbox-use-signed" data-action="use-signed-links">Use Signed Links</button>
+          </div>
 
           ${renderFieldsetGroup({
             id: 'lightbox-resize-builder',

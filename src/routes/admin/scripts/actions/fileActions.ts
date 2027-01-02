@@ -70,12 +70,22 @@ export const FILE_ACTIONS = `
     }
   }
 
+  function appendRepoIdQuery(baseUrl, repoId) {
+    if (!repoId) return baseUrl;
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return baseUrl + sep + 'repoId=' + encodeURIComponent(repoId);
+  }
+
   async function deleteItem(p, type) {
     p = safeDecode(p);
     const label = type === 'dir' ? 'folder' : 'file';
+    const activeRepo = selectedRepoId || (currentRepoMeta && !currentRepoMeta.isWriteTarget ? currentRepoMeta.repoId : '');
+    const repoSuffix = activeRepo && currentRepoMeta && !currentRepoMeta.isWriteTarget
+      ? (' in repository "' + activeRepo + '"')
+      : '';
     const confirmed = await showConfirm({
       title: 'Delete ' + label,
-      message: \`Permanently delete this \${label}? (\${p})\`,
+      message: \`Permanently delete this \${label}\${repoSuffix}? (\${p})\`,
       confirmText: 'Delete',
       danger: true,
     });
@@ -84,7 +94,8 @@ export const FILE_ACTIONS = `
     const container = document.getElementById('file-container');
     const run = async () => {
       // 目录删除后端强制要求 confirm=true，缺失时返回 400
-      const url = '/admin/api/files/' + encodeURIComponent(p) + (type === 'dir' ? '?type=dir&confirm=true' : '');
+      let url = '/admin/api/files/' + encodeURIComponent(p) + (type === 'dir' ? '?type=dir&confirm=true' : '');
+      url = appendRepoIdQuery(url, selectedRepoId);
       await apiRequest(url, {
         method: 'DELETE',
         loaderText: 'Deleting...',
@@ -111,9 +122,13 @@ export const FILE_ACTIONS = `
   async function bulkDelete() {
     if (selectedFiles.size === 0) return;
     const count = selectedFiles.size;
+    const activeRepo = selectedRepoId || (currentRepoMeta && !currentRepoMeta.isWriteTarget ? currentRepoMeta.repoId : '');
+    const repoSuffix = activeRepo && currentRepoMeta && !currentRepoMeta.isWriteTarget
+      ? (' from repository "' + activeRepo + '"')
+      : '';
     const confirmed = await showConfirm({
       title: 'Delete selected items',
-      message: \`Permanently delete \${count} selected \${count === 1 ? 'item' : 'items'}?\`,
+      message: \`Permanently delete \${count} selected \${count === 1 ? 'item' : 'items'}\${repoSuffix}?\`,
       confirmText: 'Delete All',
       danger: true,
     });
@@ -121,19 +136,99 @@ export const FILE_ACTIONS = `
 
     const container = document.getElementById('file-container');
     const run = async () => {
-      await runBulkFileOp({
-        loaderText: 'Deleting...',
-        progressVerb: 'Deleting',
-        failureLabel: 'Bulk delete',
-        successVerb: 'Deleted',
-        task: async (p) => {
-          // 选中集合只存路径，类型从 allFiles 反查；目录删除需 type=dir&confirm=true
-          const isDir = (allFiles || []).some(f => f.path === p && f.type === 'dir');
-          const url = '/admin/api/files/' + encodeURIComponent(p) + (isDir ? '?type=dir&confirm=true' : '');
-          await apiFetch(url, { method: 'DELETE' });
-          return true;
-        },
-      });
+      const { files, dirs } = getSelectedFilesAndDirs();
+      const totalItems = files.length + dirs.length;
+      if (totalItems === 0) return;
+
+      showLoader('Deleting...');
+      showProgress(true);
+      let completed = 0;
+      let successCount = 0;
+      const failedItems = [];
+      let abortedBySession = false;
+
+      const MAX_BATCH = 50;
+      try {
+        for (let offset = 0; offset < files.length; offset += MAX_BATCH) {
+          const chunk = files.slice(offset, offset + MAX_BATCH);
+          const batchEnd = Math.min(files.length, offset + chunk.length);
+          updateProgress(
+            (completed / totalItems) * 100,
+            \`Deleting files \${offset + 1}-\${batchEnd} of \${files.length}...\`
+          );
+          try {
+            const payload = { paths: chunk };
+            if (selectedRepoId) payload.repoId = selectedRepoId;
+            const res = await apiFetch('/admin/api/files/batch-delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const deletedList = Array.isArray(res && res.deleted) ? res.deleted : [];
+            const failedList = Array.isArray(res && res.failed) ? res.failed : [];
+            deletedList.forEach(p => {
+              selectedFiles.delete(p);
+              successCount++;
+            });
+            failedList.forEach(item => {
+              const failedPath = (item && item.path) || '';
+              const reason = (item && item.error) || 'Failed';
+              failedItems.push((failedPath ? failedPath.split('/').pop() : 'file') + ' (' + reason + ')');
+            });
+          } catch (e) {
+            if (e && e.isSessionExpired) {
+              abortedBySession = true;
+              break;
+            }
+            chunk.forEach(p => {
+              failedItems.push((p.split('/').pop() || p) + ' (' + ((e && e.message) || 'Failed') + ')');
+            });
+          }
+          completed += chunk.length;
+        }
+
+        if (!abortedBySession) {
+          for (let i = 0; i < dirs.length; i++) {
+            const dirPath = dirs[i];
+            updateProgress(
+              (completed / totalItems) * 100,
+              \`Deleting folder \${i + 1}/\${dirs.length}: \${dirPath.split('/').pop() || dirPath}\`
+            );
+            try {
+              const url = appendRepoIdQuery(
+                '/admin/api/files/' + encodeURIComponent(dirPath) + '?type=dir&confirm=true',
+                selectedRepoId
+              );
+              await apiFetch(url, { method: 'DELETE' });
+              selectedFiles.delete(dirPath);
+              successCount++;
+            } catch (e) {
+              if (e && e.isSessionExpired) {
+                abortedBySession = true;
+                break;
+              }
+              failedItems.push((dirPath.split('/').pop() || dirPath) + ' (' + ((e && e.message) || 'Failed') + ')');
+            }
+            completed++;
+          }
+        }
+      } finally {
+        showProgress(false);
+        hideLoader();
+        if (typeof updateBulkToolbar === 'function') updateBulkToolbar({ silent: true });
+      }
+
+      if (abortedBySession) return;
+
+      if (failedItems.length > 0) {
+        const prefix = successCount > 0 ? \`Deleted \${successCount}; \` : '';
+        const preview = failedItems.slice(0, 3).join(', ') + (failedItems.length > 3 ? \` and \${failedItems.length - 3} more\` : '');
+        showToast(\`\${prefix}\${failedItems.length} failed: \${preview}\`, 'error');
+      } else if (successCount > 0) {
+        showToast(\`Deleted \${successCount} \${successCount === 1 ? 'item' : 'items'}\`, 'success');
+      }
+
+      await loadFiles(currentPath, { preserveSelection: selectedFiles.size > 0 });
       if (typeof loadStats === 'function') loadStats();
     };
 
@@ -349,8 +444,23 @@ export const FILE_ACTIONS = `
     const name = currentLightboxPath.split('/').pop() || currentLightboxPath;
     const opts = getLightboxResizeOptions();
     syncResizePresetButtons(opts);
-    const baseDirectUrl = window.location.origin + currentLightboxUrl;
-    const directUrl = buildResizedImageUrl(baseDirectUrl, opts);
+    let directUrl;
+    if (typeof lightboxSignedUrl === 'string' && lightboxSignedUrl) {
+      const signedParts = lightboxSignedUrl.split('?');
+      const signedBase = signedParts[0];
+      const existingQs = new URLSearchParams(signedParts[1] || '');
+      const resized = buildResizedImageUrl(signedBase, opts);
+      const resizedQIdx = resized.indexOf('?');
+      if (resizedQIdx !== -1) {
+        const resizeParams = new URLSearchParams(resized.slice(resizedQIdx + 1));
+        resizeParams.forEach((v, k) => existingQs.set(k, v));
+      }
+      const mergedQs = existingQs.toString();
+      directUrl = mergedQs ? (signedBase + '?' + mergedQs) : signedBase;
+    } else {
+      const baseDirectUrl = window.location.origin + currentLightboxUrl;
+      directUrl = buildResizedImageUrl(baseDirectUrl, opts);
+    }
     const mdEl = document.getElementById('copy-markdown');
     const rawEl = document.getElementById('copy-raw');
     const htmlEl = document.getElementById('copy-html');
@@ -449,7 +559,49 @@ export const FILE_ACTIONS = `
     }
   }
 
-  function openLightbox(encodedP, url) {
+  async function inspectLightboxPreviewError(previewUrl, activePath) {
+    const errorMsgEl = document.getElementById('lightbox-error-msg');
+    const retryBtn = document.getElementById('btn-lightbox-retry');
+    let msg = 'Failed to load image preview.';
+    let isExpired = false;
+
+    try {
+      const res = await fetch(previewUrl, { method: 'GET', credentials: 'same-origin' });
+      if (currentLightboxPath !== activePath) return;
+      const contentType = res.headers ? (res.headers.get('content-type') || '') : '';
+      let bodyText = '';
+      if (!res.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+        bodyText = await res.text().catch(() => '');
+      }
+      if (typeof classifySessionExpiry === 'function' && classifySessionExpiry({
+        status: res.status,
+        contentType,
+        redirected: Boolean(res.redirected),
+        responseURL: res.url || '',
+        rawText: bodyText,
+      })) {
+        isExpired = true;
+        msg = 'Your admin session has expired. Reload to sign in again.';
+        if (typeof showSessionExpiredBanner === 'function') showSessionExpiredBanner(msg);
+      } else if (res.status === 403) {
+        msg = 'Access denied by token path prefix restriction.';
+      } else if (res.status === 404) {
+        msg = 'Image file was not found in this repository.';
+      } else if (res.status >= 500) {
+        msg = 'Upstream storage returned an error (' + res.status + '). Click Retry to try again.';
+      }
+    } catch (e) {
+      msg = 'Network error while loading image preview.';
+    }
+
+    if (currentLightboxPath !== activePath) return;
+    if (errorMsgEl) errorMsgEl.textContent = msg;
+    if (retryBtn) {
+      retryBtn.textContent = isExpired ? 'Sign in again' : 'Retry';
+    }
+  }
+
+  function openLightbox(encodedP, url, extraPreviewParams = {}) {
     const p = safeDecode(encodedP);
 
     const lb = document.getElementById('lightbox');
@@ -457,24 +609,65 @@ export const FILE_ACTIONS = `
     const filename = document.getElementById('lightbox-filename');
     const loadingEl = document.getElementById('lightbox-loading');
     const errorEl = document.getElementById('lightbox-error');
+    const errorMsgEl = document.getElementById('lightbox-error-msg');
+    const retryBtn = document.getElementById('btn-lightbox-retry');
     const downloadEl = document.getElementById('lightbox-download');
+    const protectedBadge = document.getElementById('lightbox-protected-badge');
+    const protectedBanner = document.getElementById('lightbox-protected-banner');
+    const protectedMsg = document.getElementById('lightbox-protected-banner-msg');
+    const useSignedBtn = document.getElementById('btn-lightbox-use-signed');
 
     if (!lb || !img || !filename) return;
 
     const name = p.split('/').pop() || p;
     currentLightboxPath = p;
     currentLightboxUrl = url;
+    lightboxSignedUrl = '';
     filename.textContent = name;
     syncLightboxNavControls(p);
     updateLightboxMetadata(p, null);
 
+    const fileEntry = (typeof allFiles !== 'undefined' && Array.isArray(allFiles))
+      ? allFiles.find(f => f && f.path === p)
+      : null;
+    const isProtected = Boolean(fileEntry && fileEntry.isProtected);
+    const readableReason = typeof formatProtectionReason === 'function'
+      ? formatProtectionReason(fileEntry && fileEntry.protectionReason)
+      : ((fileEntry && fileEntry.protectionReason) || 'Protected asset');
+    if (protectedBadge) {
+      protectedBadge.hidden = !isProtected;
+      if (isProtected) {
+        protectedBadge.title = readableReason;
+      }
+    }
+    if (protectedBanner) {
+      protectedBanner.hidden = !isProtected;
+      if (isProtected && protectedMsg) {
+        protectedMsg.textContent = readableReason + ' — unsigned public links return 403.';
+      }
+      if (useSignedBtn) {
+        useSignedBtn.hidden = !canSignAssets;
+        useSignedBtn.textContent = 'Use Signed Links';
+        useSignedBtn.disabled = false;
+      }
+    }
+
+    const previewUrl = typeof buildAdminPreviewUrl === 'function'
+      ? buildAdminPreviewUrl(p, extraPreviewParams)
+      : url;
+    const downloadUrl = typeof buildAdminPreviewUrl === 'function'
+      ? buildAdminPreviewUrl(p, { download: 1 })
+      : url;
+
     if (downloadEl) {
-      downloadEl.href = url;
+      downloadEl.href = downloadUrl;
       downloadEl.setAttribute('download', name);
     }
 
     if (loadingEl) loadingEl.hidden = false;
     if (errorEl) errorEl.hidden = true;
+    if (errorMsgEl) errorMsgEl.textContent = 'Failed to load image preview.';
+    if (retryBtn) retryBtn.textContent = 'Retry';
     img.hidden = true;
     img.onload = () => {
       if (currentLightboxPath !== p) return;
@@ -490,10 +683,11 @@ export const FILE_ACTIONS = `
       if (loadingEl) loadingEl.hidden = true;
       img.hidden = true;
       if (errorEl) errorEl.hidden = false;
+      inspectLightboxPreviewError(previewUrl, p);
     };
     img.src = '';
     updateLightboxImageAlt(img, name);
-    img.src = url;
+    img.src = previewUrl;
 
     // Copy inputs (recomputed with current resize query builder state)
     updateLightboxCopyFields();
@@ -518,8 +712,45 @@ export const FILE_ACTIONS = `
   }
 
   function retryLightboxImage() {
+    if (sessionExpired && typeof reloadAdminSession === 'function') {
+      reloadAdminSession();
+      return;
+    }
     if (!currentLightboxPath || !currentLightboxUrl) return;
-    openLightbox(currentLightboxPath, currentLightboxUrl);
+    openLightbox(currentLightboxPath, currentLightboxUrl, { _retry: Date.now() });
+  }
+
+  async function useSignedLinksInLightbox(btn) {
+    if (!currentLightboxPath) return;
+    const expiryEl = document.getElementById('copy-signed-expiry');
+    const expiry = expiryEl ? parseInt(expiryEl.value, 10) : 86400;
+    const oldText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Signing...';
+    }
+    try {
+      const data = await apiFetch('/admin/api/files/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: currentLightboxPath, expires: expiry || 86400 })
+      });
+      if (data && data.url) {
+        lightboxSignedUrl = data.url;
+        const signedInput = document.getElementById('copy-signed');
+        if (signedInput) signedInput.value = data.url;
+        const copyBtn = document.getElementById('btn-copy-signed');
+        if (copyBtn) copyBtn.disabled = false;
+        updateLightboxCopyFields();
+        showToast('Copy fields switched to signed links', 'success');
+        if (btn) btn.textContent = 'Using Signed Links';
+      }
+    } catch (e) {
+      showToast('Failed to generate signed URL: ' + ((e && e.message) || 'Unknown error'), 'error');
+      if (btn) btn.textContent = oldText;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function closeLightbox() {

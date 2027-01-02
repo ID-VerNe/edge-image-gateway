@@ -37,6 +37,8 @@ export const UTILS = `
       trash: '<path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>',
       upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line>',
       plus: '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>',
+      lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>',
+      close: '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>',
     };
     return '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (paths[name] || '') + '</svg>';
   }
@@ -285,7 +287,72 @@ export const UTILS = `
     return parseFloat((n / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
   }
 
-  // Shared client API fetch with Content-Type check, Retry-After handling, and structured errors
+  let sessionExpired = false;
+  const STORAGE_AUTH_ERROR_CODES = new Set(['STORAGE_AUTH_ERROR', 'STORAGE_FORBIDDEN']);
+  const SESSION_EXPIRED_MESSAGE = 'Your admin session has expired. Sign in again to continue.';
+
+  function isStorageAuthError(data) {
+    return Boolean(data && typeof data.code === 'string' && STORAGE_AUTH_ERROR_CODES.has(data.code));
+  }
+
+  function isLoginRedirectUrl(responseUrl) {
+    if (!responseUrl) return false;
+    const lower = String(responseUrl).toLowerCase();
+    return lower.includes('/cdn-cgi/access/login') ||
+      lower.includes('cloudflareaccess.com') ||
+      lower.includes('/login');
+  }
+
+  function isHtmlPayload(contentType, rawText) {
+    const ct = String(contentType || '').toLowerCase();
+    if (ct.includes('text/html')) return true;
+    const trimmed = String(rawText || '').trim().toLowerCase();
+    return trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html');
+  }
+
+  function classifySessionExpiry({ status, contentType, redirected, responseURL, data, rawText }) {
+    if (isStorageAuthError(data)) return false;
+    if (status === 401) return true;
+    if (isLoginRedirectUrl(responseURL)) return true;
+    if (isHtmlPayload(contentType, rawText)) return true;
+    if (redirected && !String(contentType || '').toLowerCase().includes('application/json')) {
+      return true;
+    }
+    return false;
+  }
+
+  function showSessionExpiredBanner(message) {
+    sessionExpired = true;
+    const banner = document.getElementById('session-expired-banner');
+    const msgEl = document.getElementById('session-expired-message');
+    const text = message || SESSION_EXPIRED_MESSAGE;
+    if (msgEl) msgEl.textContent = text;
+    if (banner) {
+      banner.hidden = false;
+    }
+    announceStatus(text, { politeness: 'assertive', dedupeKey: 'session-expired' });
+    if (typeof syncStickyToolbarHeight === 'function') syncStickyToolbarHeight();
+  }
+
+  function reloadAdminSession() {
+    const hash = window.location.hash || '';
+    if (window.location.pathname === '/admin') {
+      window.location.reload();
+    } else {
+      window.location.assign('/admin' + hash);
+    }
+  }
+
+  function createSessionExpiredError(status, data) {
+    showSessionExpiredBanner(SESSION_EXPIRED_MESSAGE);
+    const err = new Error(SESSION_EXPIRED_MESSAGE);
+    err.status = status || 401;
+    err.data = data || null;
+    err.isSessionExpired = true;
+    return err;
+  }
+
+  // Shared client API fetch with Content-Type check, session-expiry guard, Retry-After handling, and structured errors
   async function apiFetch(url, options = {}) {
     const res = await fetch(url, options);
     const contentType = (res.headers && typeof res.headers.get === 'function')
@@ -303,12 +370,25 @@ export const UTILS = `
       }
     }
 
+    const isApiCall = String(url || '').includes('/admin/api');
+    if (isApiCall && classifySessionExpiry({
+      status: res.status,
+      contentType,
+      redirected: Boolean(res.redirected),
+      responseURL: res.url || '',
+      data,
+      rawText,
+    })) {
+      throw createSessionExpiredError(res.status, data);
+    }
+
     if (!res.ok) {
       const retryAfterHeader = (res.headers && typeof res.headers.get === 'function')
         ? res.headers.get('retry-after')
         : null;
       const retryAfter = (data && data.retryAfter) || (retryAfterHeader ? parseInt(retryAfterHeader, 10) : null);
-      let msg = (data && (data.error || data.message)) || rawText.trim() || ('HTTP ' + res.status);
+      const safeRaw = (!isHtmlPayload(contentType, rawText) && !/^\\s*</.test(rawText)) ? rawText.trim() : '';
+      let msg = (data && (data.error || data.message)) || safeRaw || ('HTTP ' + res.status);
       if (res.status === 429 && retryAfter) {
         msg = msg + ' (retry in ' + retryAfter + 's)';
       }
@@ -319,19 +399,31 @@ export const UTILS = `
       throw err;
     }
 
+    if (isApiCall && data === null && res.status !== 204) {
+      const err = new Error('Unexpected non-JSON response (HTTP ' + res.status + ')');
+      err.status = res.status;
+      err.data = null;
+      throw err;
+    }
+
     return data !== null ? data : {};
   }
 
-  function renderErrorState(container, message, retryTarget) {
+  function renderErrorState(container, message, retryTarget, options = {}) {
     if (!container) return;
-    const safeMsg = eHtml(message || 'Request failed');
+    const isExpired = Boolean(options.isSessionExpired || sessionExpired);
+    const displayMsg = isExpired ? SESSION_EXPIRED_MESSAGE : (message || 'Request failed');
+    const safeMsg = eHtml(displayMsg);
     const safeTarget = eAttr(retryTarget || '');
+    const actionBtn = isExpired
+      ? '<button type="button" class="btn btn-primary btn-mini" data-action="reload-session">Sign in again</button>'
+      : (safeTarget ? '<button type="button" class="btn btn-secondary btn-mini" data-action="retry-load" data-retry-target="' + safeTarget + '">Retry</button>' : '');
     container.innerHTML =
       '<div class="error-banner" role="alert">' +
       '<div class="error-banner-msg">' + safeMsg + '</div>' +
-      (safeTarget ? '<button type="button" class="btn btn-secondary btn-mini" data-action="retry-load" data-retry-target="' + safeTarget + '">Retry</button>' : '') +
+      actionBtn +
       '</div>';
-    announceStatus(message || 'Request failed', { politeness: 'assertive', dedupeKey: 'error-' + retryTarget });
+    announceStatus(displayMsg, { politeness: 'assertive', dedupeKey: 'error-' + retryTarget });
   }
 
   async function apiRequest(url, options = {}) {
@@ -377,6 +469,7 @@ export const UTILS = `
     const failedPaths = new Set();
     let changedCount = 0;
     let unchangedCount = 0;
+    let abortedBySessionExpiry = false;
     let i = 0;
     for (const p of items) {
       const name = p.split('/').pop() || p;
@@ -392,6 +485,13 @@ export const UTILS = `
           changedCount++;
         }
       } catch (e) {
+        if (e && e.isSessionExpired) {
+          abortedBySessionExpiry = true;
+          for (let j = i; j < items.length; j++) {
+            failedPaths.add(items[j]);
+          }
+          break;
+        }
         failedItems.push({ path: p, name, error: (e && e.message) ? e.message : 'Operation failed' });
         failedPaths.add(p);
       }
@@ -402,6 +502,10 @@ export const UTILS = `
 
     selectedFiles = failedPaths;
     updateBulkToolbar();
+    if (abortedBySessionExpiry) {
+      showToast(SESSION_EXPIRED_MESSAGE, 'error');
+      return;
+    }
     await loadFiles(currentPath, { preserveSelection: true });
 
     if (onComplete) {

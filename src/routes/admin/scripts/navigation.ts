@@ -1,24 +1,43 @@
 export const NAVIGATION = `
   let allFiles = [];
+  let selectedRepoId = '';
+  let currentWriteRepoId = '';
+  let currentRepoMeta = null;
+  let canSignAssets = false;
   let isApplyingHash = false;
   let filterAnnounceTimer = null;
+  let filterDebounceTimer = null;
 
   function parseHashRoute(rawHash) {
     const h = String(rawHash || '').replace(/^#/, '');
-    if (h.startsWith('view=')) {
-      const view = h.slice(5);
+    const qIdx = h.indexOf('?');
+    const pathPart = qIdx === -1 ? h : h.slice(0, qIdx);
+    const queryPart = qIdx === -1 ? '' : h.slice(qIdx + 1);
+    const params = new URLSearchParams(queryPart);
+    const repo = params.get('repo') || '';
+
+    if (pathPart.startsWith('view=')) {
+      const view = pathPart.slice(5);
       if (['repos', 'tokens', 'audit', 'files'].includes(view)) {
-        return { view, path: '' };
+        return { view, path: '', repo };
       }
     }
-    if (h.startsWith('files/')) {
-      return { view: 'files', path: safeDecode(h.slice(6)) };
+    if (pathPart.startsWith('files/')) {
+      return { view: 'files', path: safeDecode(pathPart.slice(6)), repo };
     }
-    if (h === 'files' || h === '') {
-      return { view: 'files', path: '' };
+    if (pathPart === 'files' || pathPart === '') {
+      return { view: 'files', path: '', repo };
     }
     // Backward compatibility with legacy #<folder/path> hashes
-    return { view: 'files', path: safeDecode(h) };
+    return { view: 'files', path: safeDecode(pathPart), repo };
+  }
+
+  function buildFilesHash(path, repoId) {
+    const base = path ? ('files/' + path) : (repoId ? 'files' : '');
+    if (repoId) {
+      return base + '?repo=' + encodeURIComponent(repoId);
+    }
+    return base;
   }
 
   function syncUrlHash(targetHash) {
@@ -32,7 +51,14 @@ export const NAVIGATION = `
   async function applyRouteFromHash(options = {}) {
     const route = parseHashRoute(window.location.hash);
     if (route.view === 'files') {
-      await loadFiles(route.path, { fromHash: true });
+      const nextRepo = route.repo || '';
+      const repoChanged = nextRepo !== selectedRepoId;
+      selectedRepoId = nextRepo;
+      const selector = document.getElementById('repo-selector');
+      if (selector && selectedRepoId) {
+        selector.value = selectedRepoId;
+      }
+      await loadFiles(route.path, { fromHash: true, repoChanged });
     } else {
       switchView(route.view, { fromHash: true, skipRepoFetch: Boolean(options.initial) });
     }
@@ -97,6 +123,64 @@ export const NAVIGATION = `
   let loadFilesRequestId = 0;
   let loadFilesAbortController = null;
 
+  function formatRepoStatusLabel(repo, writeRepoId) {
+    if (!repo) return '';
+    if (repo.id === writeRepoId) return 'Active write';
+    const raw = String(repo.status || 'active').toLowerCase();
+    if (raw === 'readonly') return 'Read-only';
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+
+  function renderRepoSelector(repoList, writeRepoId) {
+    const wrap = document.getElementById('repo-selector-wrap');
+    const select = document.getElementById('repo-selector');
+    if (!wrap || !select) return;
+    const list = Array.isArray(repoList) ? repoList : [];
+    if (list.length <= 1) {
+      wrap.hidden = true;
+      select.innerHTML = '';
+      return;
+    }
+    const activeVal = selectedRepoId || writeRepoId || (list[0] && list[0].id) || '';
+    select.innerHTML = list.map(r => {
+      const label = r.id + ' (' + formatRepoStatusLabel(r, writeRepoId) + ')';
+      const selectedAttr = r.id === activeVal ? ' selected' : '';
+      return '<option value="' + eAttr(r.id) + '"' + selectedAttr + '>' + eHtml(label) + '</option>';
+    }).join('');
+    wrap.hidden = false;
+  }
+
+  function updateRepoReadonlyBanner() {
+    const banner = document.getElementById('repo-readonly-banner');
+    if (!banner) return;
+    const meta = currentRepoMeta;
+    const effectiveRepoId = (meta && meta.repoId) || selectedRepoId || currentWriteRepoId;
+    const isWriteTarget = meta ? Boolean(meta.isWriteTarget) : (!selectedRepoId || selectedRepoId === currentWriteRepoId);
+    if (!effectiveRepoId || isWriteTarget) {
+      banner.hidden = true;
+      banner.textContent = '';
+      return;
+    }
+    const statusLabel = meta && meta.repoStatus ? String(meta.repoStatus) : 'read-only';
+    const writeTargetHint = currentWriteRepoId
+      ? (' New uploads go to active repository "' + currentWriteRepoId + '".')
+      : ' New uploads go to the active write repository.';
+    banner.textContent = 'Viewing repository "' + effectiveRepoId + '" (' + statusLabel + ').' + writeTargetHint;
+    banner.hidden = false;
+  }
+
+  async function switchRepository(repoId) {
+    const nextId = String(repoId || '').trim();
+    const targetRepo = (currentWriteRepoId && nextId === currentWriteRepoId) ? '' : nextId;
+    if (targetRepo === selectedRepoId) return;
+    selectedRepoId = targetRepo;
+    await loadFiles('', { repoChanged: true });
+    announceStatus(
+      'Switched to repository ' + (nextId || currentWriteRepoId || 'default'),
+      { politeness: 'polite', dedupeKey: 'repo-switch' }
+    );
+  }
+
   async function loadRepos(data = null) {
     const list = document.getElementById('repo-settings-list');
     const focusCtx = typeof captureFocusContext === 'function'
@@ -109,7 +193,10 @@ export const NAVIGATION = `
 
       repos = data.repos || [];
       renderStatsFromRepos(repos);
-      const currentWriteId = data.currentWriteId;
+      const currentWriteId = data.currentWriteId || '';
+      currentWriteRepoId = currentWriteId;
+      renderRepoSelector(repos, currentWriteId);
+      updateRepoReadonlyBanner();
 
       if (!list) return;
       if (!repos.length) {
@@ -168,7 +255,43 @@ export const NAVIGATION = `
       }
     } catch (e) {
       setStatsError();
-      renderErrorState(list, 'Failed to load repositories: ' + ((e && e.message) || 'Unknown error'), 'repos');
+      renderErrorState(list, 'Failed to load repositories: ' + ((e && e.message) || 'Unknown error'), 'repos', {
+        isSessionExpired: Boolean(e && e.isSessionExpired),
+      });
+    }
+  }
+
+  function cancelFilterDebounce() {
+    if (filterDebounceTimer) {
+      clearTimeout(filterDebounceTimer);
+      filterDebounceTimer = null;
+    }
+    if (filterAnnounceTimer) {
+      clearTimeout(filterAnnounceTimer);
+      filterAnnounceTimer = null;
+    }
+  }
+
+  function syncClearSearchButton(value) {
+    const clearBtn = document.getElementById('btn-clear-search');
+    if (clearBtn) {
+      clearBtn.hidden = !String(value || '').length;
+    }
+  }
+
+  function clearSearchFilter(options = {}) {
+    cancelFilterDebounce();
+    const searchInput = document.getElementById('file-search');
+    if (searchInput) {
+      searchInput.value = '';
+      if (options.focus && typeof searchInput.focus === 'function') {
+        searchInput.focus();
+      }
+    }
+    syncClearSearchButton('');
+    applyFileFilter('', { silent: true });
+    if (!options.silent) {
+      announceStatus('Search cleared', { politeness: 'polite', dedupeKey: 'filter' });
     }
   }
 
@@ -176,6 +299,7 @@ export const NAVIGATION = `
     path = safeDecode(path || '');
     const normalized = path.replace(/^\\/+|\\/+$/g, '');
     const pathChanged = normalized !== currentPath;
+    const repoChanged = Boolean(options.repoChanged);
     currentPath = normalized;
 
     const container = document.getElementById('file-container');
@@ -193,13 +317,15 @@ export const NAVIGATION = `
       index: fileFocusCtx ? fileFocusCtx.index : -1,
     };
 
-    if (pathChanged) {
+    cancelFilterDebounce();
+    if (pathChanged || repoChanged) {
       const searchInput = document.getElementById('file-search');
       if (searchInput) searchInput.value = '';
+      syncClearSearchButton('');
     }
 
     if (!options.fromHash) {
-      syncUrlHash(currentPath ? ('files/' + currentPath) : '');
+      syncUrlHash(buildFilesHash(currentPath, selectedRepoId));
     }
 
     if (!options.preserveSelection) {
@@ -219,10 +345,30 @@ export const NAVIGATION = `
     if (container) container.innerHTML = '<div class="empty-state">Loading storage...</div>';
     try {
       const fetchOpts = controller ? { signal: controller.signal } : {};
-      const data = await apiFetch('/admin/api/files?prefix=' + encodeURIComponent(currentPath), fetchOpts);
+      const repoQuery = selectedRepoId ? ('&repoId=' + encodeURIComponent(selectedRepoId)) : '';
+      const data = await apiFetch('/admin/api/files?prefix=' + encodeURIComponent(currentPath) + repoQuery, fetchOpts);
       if (reqId !== loadFilesRequestId) return;
-      allFiles = data.files || [];
-      renderFileList(allFiles);
+
+      canSignAssets = Boolean(data.canSign);
+      currentRepoMeta = {
+        repoId: data.repoId || selectedRepoId || currentWriteRepoId || '',
+        repoStatus: data.repoStatus || 'active',
+        isWriteTarget: data.isWriteTarget !== false,
+      };
+      updateRepoReadonlyBanner();
+
+      const prepared = (data.files || [])
+        .filter(f => f && f.name !== '.keep')
+        .map(f => Object.assign({}, f, { _lowerName: String(f.name || '').toLowerCase() }));
+      prepared.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
+      allFiles = prepared;
+
+      renderFileList(allFiles, { preSorted: true });
+      const searchInput = document.getElementById('file-search');
+      const activeSearch = searchInput ? searchInput.value : '';
+      if (!pathChanged && !repoChanged && activeSearch.trim()) {
+        applyFileFilter(activeSearch, { silent: true });
+      }
       renderSidebarTree(allFiles);
       if (typeof focusNextLogicalTarget === 'function' && navFocusCtx.hadFocus) {
         const targetCtx = (fileFocusCtx && fileFocusCtx.hadFocus && !pathChanged)
@@ -233,24 +379,41 @@ export const NAVIGATION = `
           fallbackSelector: '#files-view-heading',
         });
       }
-      if (!allFiles.filter(f => f.name !== '.keep').length) {
+      if (!allFiles.length) {
         announceStatus('Directory is empty', { politeness: 'polite', dedupeKey: 'files-empty' });
       }
     } catch (e) {
       if ((e && e.name === 'AbortError') || reqId !== loadFilesRequestId) return;
-      renderErrorState(container, 'Failed to load storage: ' + ((e && e.message) || 'Unknown error'), 'files');
+      renderErrorState(container, 'Failed to load storage: ' + ((e && e.message) || 'Unknown error'), 'files', {
+        isSessionExpired: Boolean(e && e.isSessionExpired),
+      });
     }
   }
 
-  function filterFiles(query, options = {}) {
-    const q = String(query || '').trim().toLowerCase();
-    const filtered = !q
-      ? allFiles
-      : allFiles.filter(f => f.name.toLowerCase().includes(q));
+  function applyFileFilter(query, options = {}) {
+    const rawQuery = String(query || '').trim();
+    const q = rawQuery.toLowerCase();
+    const nextVisible = [];
+    const visiblePaths = new Set();
+    const hasDomCache = typeof fileDomCache !== 'undefined' && fileDomCache && fileDomCache.size > 0;
 
-    const visiblePaths = new Set(
-      filtered.filter(f => f.name !== '.keep').map(f => f.path)
-    );
+    for (let i = 0; i < allFiles.length; i++) {
+      const f = allFiles[i];
+      if (!f || f.name === '.keep') continue;
+      const lower = typeof f._lowerName === 'string' ? f._lowerName : String(f.name || '').toLowerCase();
+      const matches = !q || lower.includes(q);
+      if (hasDomCache) {
+        const el = fileDomCache.get(f.path);
+        if (el) el.hidden = !matches;
+      }
+      if (matches) {
+        nextVisible.push(f);
+        visiblePaths.add(f.path);
+      }
+    }
+
+    visibleFiles = nextVisible;
+
     let selectionPruned = false;
     selectedFiles.forEach(p => {
       if (!visiblePaths.has(p)) {
@@ -259,7 +422,26 @@ export const NAVIGATION = `
       }
     });
 
-    renderFileList(filtered);
+    const container = document.getElementById('file-container');
+    if (container && hasDomCache) {
+      const tableWrap = container.querySelector('.table-scroll');
+      if (tableWrap) {
+        tableWrap.hidden = Boolean(q && nextVisible.length === 0);
+      }
+      const emptyEl = document.getElementById('search-empty-state');
+      if (emptyEl) {
+        if (q && nextVisible.length === 0) {
+          emptyEl.innerHTML = typeof renderSearchEmptyStateHtml === 'function'
+            ? renderSearchEmptyStateHtml(rawQuery)
+            : ('<div>No files match &ldquo;' + eHtml(rawQuery) + '&rdquo;.</div>');
+          emptyEl.hidden = false;
+        } else {
+          emptyEl.hidden = true;
+        }
+      }
+    }
+
+    if (typeof syncSelectAllCheckbox === 'function') syncSelectAllCheckbox();
     if (selectionPruned && typeof updateBulkToolbar === 'function') {
       updateBulkToolbar({ silent: true });
     }
@@ -267,17 +449,32 @@ export const NAVIGATION = `
     if (!options.silent) {
       if (filterAnnounceTimer) clearTimeout(filterAnnounceTimer);
       filterAnnounceTimer = setTimeout(() => {
-        const visibleCount = filtered.filter(f => f.name !== '.keep').length;
         if (q) {
           announceStatus(
-            visibleCount === 0
-              ? 'No files match ' + query
-              : visibleCount + ' matching ' + (visibleCount === 1 ? 'item' : 'items'),
+            nextVisible.length === 0
+              ? 'No files match ' + rawQuery
+              : nextVisible.length + ' matching ' + (nextVisible.length === 1 ? 'item' : 'items'),
             { politeness: 'polite', dedupeKey: 'filter' }
           );
         }
       }, 300);
     }
+  }
+
+  function filterFiles(query, options = {}) {
+    syncClearSearchButton(query);
+    if (filterDebounceTimer) {
+      clearTimeout(filterDebounceTimer);
+      filterDebounceTimer = null;
+    }
+    if (options && options.immediate) {
+      applyFileFilter(query, options);
+      return;
+    }
+    filterDebounceTimer = setTimeout(() => {
+      filterDebounceTimer = null;
+      applyFileFilter(query, options);
+    }, 150);
   }
 
   function renderSidebarTree(currentFiles) {
@@ -383,7 +580,7 @@ export const NAVIGATION = `
       if (!options.fromHash) syncUrlHash('view=audit');
       loadAuditLogs();
     } else if (v === 'files') {
-      if (!options.fromHash) syncUrlHash(currentPath ? ('files/' + currentPath) : '');
+      if (!options.fromHash) syncUrlHash(buildFilesHash(currentPath, selectedRepoId));
       renderSidebarTree(allFiles);
     }
 
@@ -398,6 +595,7 @@ export const NAVIGATION = `
   const AUDIT_ACTION_LABELS = {
     UPLOAD_FILE: 'Uploaded file',
     DELETE_FILE: 'Deleted file',
+    DELETE_FILES_BATCH: 'Batch deleted files',
     DELETE_DIR: 'Deleted folder',
     MKDIR: 'Created folder',
     MOVE_FILE: 'Moved file',
@@ -481,8 +679,14 @@ export const NAVIGATION = `
         \`;
       }).join('');
     } catch (e) {
-      const msg = 'Failed to retrieve audit logs: ' + ((e && e.message) || 'Unknown error');
-      list.innerHTML = '<tr><td colspan="5"><div class="error-banner" role="alert"><div class="error-banner-msg">' + eHtml(msg) + '</div><button type="button" class="btn btn-secondary btn-mini" data-action="retry-load" data-retry-target="audit">Retry</button></div></td></tr>';
+      const expired = Boolean(e && e.isSessionExpired);
+      const msg = expired
+        ? ((e && e.message) || 'Session expired. Reload to sign in.')
+        : ('Failed to retrieve audit logs: ' + ((e && e.message) || 'Unknown error'));
+      const btnHtml = expired
+        ? '<button type="button" class="btn btn-primary btn-mini" data-action="reload-session">Sign in again</button>'
+        : '<button type="button" class="btn btn-secondary btn-mini" data-action="retry-load" data-retry-target="audit">Retry</button>';
+      list.innerHTML = '<tr><td colspan="5"><div class="error-banner" role="alert"><div class="error-banner-msg">' + eHtml(msg) + '</div>' + btnHtml + '</div></td></tr>';
       announceStatus(msg, { politeness: 'assertive', dedupeKey: 'error-audit' });
     }
   }

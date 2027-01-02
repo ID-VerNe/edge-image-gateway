@@ -340,6 +340,34 @@ export const dbService = {
   },
 
   /**
+   * Batch lookup repository mapping and byte size for up to 50 file paths in one query.
+   */
+  getPathMetadataBatch: async (
+    db: D1Database,
+    paths: readonly string[],
+  ): Promise<Map<string, { repoId: string; sizeBytes: number }>> => {
+    const map = new Map<string, { repoId: string; sizeBytes: number }>();
+    const unique = Array.from(new Set(paths.filter((p) => typeof p === 'string' && p.length > 0)));
+    if (unique.length === 0) return map;
+
+    const placeholders = unique.map(() => '?').join(', ');
+    const { results } = await db
+      .prepare(`SELECT path, repo_id, size_bytes FROM paths WHERE path IN (${placeholders})`)
+      .bind(...unique)
+      .all();
+
+    for (const row of (results as any[]) || []) {
+      if (row && typeof row.path === 'string' && typeof row.repo_id === 'string') {
+        map.set(row.path, {
+          repoId: row.repo_id,
+          sizeBytes: Number(row.size_bytes) || 0,
+        });
+      }
+    }
+    return map;
+  },
+
+  /**
    * Get recent audit logs, newest first.
    */
   getAuditLogs: async (db: D1Database, limit: number = 50) => {

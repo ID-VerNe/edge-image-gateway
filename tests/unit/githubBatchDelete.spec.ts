@@ -310,4 +310,35 @@ describe('GitHubService.putFilesBatch & getBlobBase64', () => {
     const fallbackB64 = await githubService.getBlobBase64('sha-large', 'large.bin', REPO);
     expect(fallbackB64).toBe('AQID');
   });
+
+  it('deleteFilesBatch returns fallbackEligible 502 on malformed JSON or missing SHA across steps 1-4', async () => {
+    // Step 1: malformed JSON on /git/ref
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('not-json', { status: 200 }));
+    const res1 = await githubService.deleteFilesBatch(['a.png'], REPO, 'Delete');
+    expect(res1).toEqual({ ok: false, status: 502, fallbackEligible: true });
+
+    // Step 2: missing tree.sha on /git/commits/:sha
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ object: { sha: 'head-1' } }))
+      .mockResolvedValueOnce(jsonResponse({ tree: {} }));
+    const res2 = await githubService.deleteFilesBatch(['a.png'], REPO, 'Delete');
+    expect(res2).toEqual({ ok: false, status: 502, fallbackEligible: true });
+
+    // Step 3: missing sha on POST /git/trees
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ object: { sha: 'head-1' } }))
+      .mockResolvedValueOnce(jsonResponse({ tree: { sha: 'base-tree-1' } }))
+      .mockResolvedValueOnce(jsonResponse({}, 201));
+    const res3 = await githubService.deleteFilesBatch(['a.png'], REPO, 'Delete');
+    expect(res3).toEqual({ ok: false, status: 502, fallbackEligible: true });
+
+    // Step 4: malformed JSON on POST /git/commits
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ object: { sha: 'head-1' } }))
+      .mockResolvedValueOnce(jsonResponse({ tree: { sha: 'base-tree-1' } }))
+      .mockResolvedValueOnce(jsonResponse({ sha: 'new-tree-1' }, 201))
+      .mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 201 }));
+    const res4 = await githubService.deleteFilesBatch(['a.png'], REPO, 'Delete');
+    expect(res4).toEqual({ ok: false, status: 502, fallbackEligible: true });
+  });
 });

@@ -1507,4 +1507,176 @@ export const CSS = `
       overflow-y: visible;
     }
   }
+
+  /* Scoped components: session-expiry banner, repo selector, search clear, dedupe notice, protected badges */
+  .session-expired-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 1.5rem;
+    background: var(--banner-warn-bg);
+    color: var(--banner-warn-text);
+    border-bottom: 1px solid var(--banner-warn-border);
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  .session-expired-banner[hidden] { display: none; }
+  .session-expired-banner-body {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .toolbar-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .repo-selector-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+  .repo-selector-wrap[hidden] { display: none; }
+  .repo-selector-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .repo-selector {
+    height: 32px;
+    padding: 0 0.625rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--text-1);
+    background: var(--surface);
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius-sm);
+  }
+
+  .search-box {
+    position: relative;
+  }
+  .search-box .search-input {
+    padding-right: 2rem;
+  }
+  .search-clear-btn {
+    position: absolute;
+    right: 0.375rem;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .search-clear-btn[hidden] { display: none; }
+  .search-clear-btn:hover {
+    background: var(--secondary-bg);
+    color: var(--text-1);
+  }
+
+  .inline-notice-banner,
+  .dedupe-notice-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.625rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+  .inline-notice-banner[hidden],
+  .dedupe-notice-banner[hidden] { display: none; }
+  .inline-notice-banner {
+    background: var(--banner-warn-bg);
+    border: 1px solid var(--banner-warn-border);
+    color: var(--banner-warn-text);
+  }
+  .dedupe-notice-banner {
+    background: var(--badge-info-bg);
+    border: 1px solid var(--primary);
+    color: var(--text-1);
+  }
+  .dedupe-notice-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .protected-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.25;
+    background: var(--badge-warning-bg);
+    color: var(--badge-warning-text);
+    border: 1px solid var(--banner-warn-border);
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .protected-badge[hidden] { display: none; }
+  .grid-item {
+    position: relative;
+  }
+  .grid-protected-badge {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .file-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .file-name-cell .file-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    width: auto;
+  }
+
+  .lightbox-protected-banner {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 0.75rem 0.875rem;
+    margin-bottom: 1rem;
+    border-radius: var(--radius-sm);
+    background: rgba(217, 119, 6, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    color: #FDE68A;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+  .lightbox-protected-banner[hidden] { display: none; }
+  .lightbox-protected-banner-text {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
 `;

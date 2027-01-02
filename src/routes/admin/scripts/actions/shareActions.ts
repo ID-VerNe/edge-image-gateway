@@ -1,6 +1,34 @@
 export const SHARE_ACTIONS = `
   async function copyLink(p) {
     const path = safeDecode(p);
+    const fileEntry = (typeof allFiles !== 'undefined' && Array.isArray(allFiles))
+      ? allFiles.find(f => f && f.path === path)
+      : null;
+    if (fileEntry && fileEntry.isProtected) {
+      if (typeof canSignAssets !== 'undefined' && canSignAssets) {
+        try {
+          const data = await apiFetch('/admin/api/files/sign', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path, expires: 86400 }),
+          });
+          if (data && data.url) {
+            await navigator.clipboard.writeText(data.url);
+            showToast('Signed link copied (24h)', 'success');
+            return;
+          }
+        } catch (e) {
+          if (e && e.isSessionExpired) return;
+          showShareModal(path);
+          showToast('Protected asset: generate a signed link', 'warning');
+          return;
+        }
+      } else {
+        showShareModal(path);
+        showToast('Protected asset requires a signed link', 'warning');
+        return;
+      }
+    }
     try {
       await navigator.clipboard.writeText(window.location.origin + '/' + eUrl(path));
       showToast('Copied', 'success');
