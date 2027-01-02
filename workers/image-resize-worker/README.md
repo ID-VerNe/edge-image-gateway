@@ -12,10 +12,10 @@ does not depend on the paid Cloudflare Image Resizing feature.
 
 ```
 pre-decode bounds & param check
-  → (static non-animated WebP no-op passthrough)
+  → (animated WebP passthrough unless page=0; static non-animated WebP no-op passthrough)
   → decode (WASM)
-  → JPEG EXIF auto-orient (Orientation 1–8)
   → zero-copy stride-aware crop + resize (strip-tiled WASM SIMD128 + pure-JS fallback)
+  → release decoded source → deferred JPEG EXIF auto-orient (Orientation 1–8) → single-buffer in-place unsharp
   → encode (WASM WebP)
 ```
 
@@ -25,7 +25,7 @@ pre-decode bounds & param check
 | PNG decode | `@jsquash/png` (rust-png WASM) | Apache-2.0 / MIT |
 | WebP decode / encode | `@jsquash/webp` (libwebp WASM) | Apache-2.0 / BSD-3 |
 | Resize | strip-tiled `convolve_simd.wasm` + pure-JS `pica` fallback | MIT |
-| Gaussian blur (unsharp dep) | `glur` | MIT |
+| Unsharp mask | self-contained single-buffer in-place IIR Gaussian blur | MIT |
 
 ## Develop & Deploy
 
@@ -88,12 +88,14 @@ quality-only re-encoding without `w`/`h` is supported):
 | `unsharpAmount` | 0-100 (0 disables). Silently skipped for targets >8MP. | `0` |
 | `unsharpRadius` | px, 0.5-2.0 | `0.6` |
 | `unsharpThreshold` | 0-255 | `0` |
+| `page` / `frame` | `page=0` (or alias `frame=1`) opts into extracting static frame 1 from animated WebP; otherwise animated WebP passes through with `X-Resize-Skipped: animated-webp` | — |
 | `format` (JSON only) | `jpeg` \| `png` \| `webp` (optional input format hint) | auto-detect |
 
 Response headers on `200`:
 - `Content-Type: image/webp`
 - `Cache-Control: no-store`
-- `X-Resize-Filter`: filter used (or `passthrough` on static WebP no-op)
+- `X-Resize-Filter`: filter used (omitted on animated WebP passthrough)
+- `X-Resize-Skipped`: `animated-webp` (present only when an animated WebP passed through without `page=0`)
 - `X-Resize-Source`: `<srcW>x<srcH>`
 - `X-Resize-Target`: `<dstW>x<dstH>`
 - `X-Unsharp-Skipped: 1` (present only when `unsharpAmount > 0` was skipped on >8MP targets)

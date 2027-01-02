@@ -55,8 +55,10 @@ export interface ConvolveWasmExports {
   ) => void;
 }
 
-/** Target strip memory budget inside the 4 MiB initial WASM linear memory (3 MiB). */
-const WASM_STRIP_BUDGET_BYTES = 3 * 1024 * 1024;
+/** Initial WASM linear memory size (64 pages = 4 MiB). */
+const INITIAL_WASM_MEMORY_BYTES = 4 * 1024 * 1024;
+/** Scratch budget for decoupled horizontal input batch + batchTmp buffers (512 KiB). */
+const WASM_BATCH_SCRATCH_BUDGET = 512 * 1024;
 const WASM_PAGE_BYTES = 65536;
 
 function align16(n: number): number {
@@ -122,41 +124,92 @@ export function createWasmResizeRunner(
       options.opaque === true || !hasAlpha(src, srcW, srcH, srcStrideBytes, srcByteOffset);
     const channels: 3 | 4 = isOpaque ? 3 : 4;
 
-    // Account for both srcStrip (srcW * 4) and tmp (destW * channels * 2) per source row
-    // so strips fit inside the 4 MiB initial WASM linear memory without growing.
+    // Decouple raw full-width input rows from narrowed intermediate strip rows:
+    // keep a small bounded scratch batch (<= 512 KiB) for horizontal convolution,
+    // and dynamically size the vertical strip `tmp` budget to fill the remaining
+    // space inside the 4 MiB initial WASM linear memory.
     const rowBytes = srcW * 4;
     const tmpBytesPerSrcRow = destW * channels * 2;
-    const totalBytesPerSrcRow = rowBytes + tmpBytesPerSrcRow;
-    const maxSrcRows = Math.max(1, Math.floor(WASM_STRIP_BUDGET_BYTES / totalBytesPerSrcRow));
-    const maxStripTmpBytes = maxSrcRows * tmpBytesPerSrcRow;
+    const batchRowCost = rowBytes + tmpBytesPerSrcRow;
+    const batchRows = Math.max(
+      1,
+      Math.min(srcH, Math.floor(WASM_BATCH_SCRATCH_BUDGET / batchRowCost)),
+    );
 
-    const strips = planVerticalStrips(filtersY, destW, destH, channels, maxStripTmpBytes);
+    const estSrcBatchBytes = rowBytes * batchRows + 8;
+    const estBatchTmpBytes = tmpBytesPerSrcRow * batchRows + 8;
+    const estFixedOverhead =
+      align16(filtersX.byteLength) +
+      align16(filtersY.byteLength) +
+      align16(estSrcBatchBytes) +
+      align16(estBatchTmpBytes) +
+      64;
+    const availForTmpAndDest = Math.max(
+      tmpBytesPerSrcRow,
+      INITIAL_WASM_MEMORY_BYTES - estFixedOverhead,
+    );
+    const destBytesPerSrcRow = (destW * 4 * destH) / Math.max(1, srcH);
+    const estMaxSrcRows = Math.max(
+      1,
+      Math.floor(
+        (availForTmpAndDest - destW * 4 * 2 - 32) / (tmpBytesPerSrcRow + destBytesPerSrcRow),
+      ),
+    );
+    let maxStripTmpBytes = estMaxSrcRows * tmpBytesPerSrcRow;
+    let strips = planVerticalStrips(filtersY, destW, destH, channels, maxStripTmpBytes);
 
-    // Pre-compute required linear memory across all strips so we check once.
     const filtersXBytes = filtersX.byteLength;
     const filtersYPtr = align16(filtersXBytes);
-    let maxFiltersYBytes = 0;
-    let maxSrcStripBytes = 0;
-    let maxTmpBytes = 0;
-    let maxDestStripBytes = 0;
 
-    for (let i = 0; i < strips.length; i++) {
-      const s = strips[i];
-      if (s.filtersY.byteLength > maxFiltersYBytes) maxFiltersYBytes = s.filtersY.byteLength;
-      const srcBytes = rowBytes * s.srcH + 8;
-      if (srcBytes > maxSrcStripBytes) maxSrcStripBytes = srcBytes;
-      const tmpBytes = tmpBytesPerSrcRow * s.srcH + 8;
-      if (tmpBytes > maxTmpBytes) maxTmpBytes = tmpBytes;
-      const dstBytes = destW * s.destH * 4;
-      if (dstBytes > maxDestStripBytes) maxDestStripBytes = dstBytes;
+    const computeLayout = (planned: typeof strips) => {
+      let maxFiltersYBytes = 0;
+      let maxStripSrcH = 0;
+      let maxTmpBytes = 0;
+      let maxDestStripBytes = 0;
+
+      for (let i = 0; i < planned.length; i++) {
+        const s = planned[i];
+        if (s.filtersY.byteLength > maxFiltersYBytes) maxFiltersYBytes = s.filtersY.byteLength;
+        if (s.srcH > maxStripSrcH) maxStripSrcH = s.srcH;
+        const tmpBytes = tmpBytesPerSrcRow * s.srcH + 8;
+        if (tmpBytes > maxTmpBytes) maxTmpBytes = tmpBytes;
+        const dstBytes = destW * s.destH * 4;
+        if (dstBytes > maxDestStripBytes) maxDestStripBytes = dstBytes;
+      }
+
+      const effectiveBatchRows = Math.min(batchRows, maxStripSrcH);
+      const needsScatter = maxStripSrcH > effectiveBatchRows;
+      const maxSrcBatchBytes = rowBytes * effectiveBatchRows + 8;
+      const maxBatchTmpBytes = needsScatter ? tmpBytesPerSrcRow * effectiveBatchRows + 8 : 0;
+
+      const srcBatchPtr = align16(filtersYPtr + maxFiltersYBytes);
+      const batchTmpPtr = align16(srcBatchPtr + maxSrcBatchBytes);
+      const tmpPtr = needsScatter ? align16(batchTmpPtr + maxBatchTmpBytes) : batchTmpPtr;
+      const destStripPtr = align16(tmpPtr + maxTmpBytes);
+      const totalNeeded = destStripPtr + maxDestStripBytes;
+
+      return {
+        effectiveBatchRows,
+        srcBatchPtr,
+        batchTmpPtr,
+        tmpPtr,
+        destStripPtr,
+        maxTmpBytes,
+        totalNeeded,
+      };
+    };
+
+    let layout = computeLayout(strips);
+    // If conservative destStrip estimate still slightly exceeded 4 MiB, shrink
+    // the tmp budget by the exact excess and re-plan once so memory stays at 4 MiB.
+    if (layout.totalNeeded > INITIAL_WASM_MEMORY_BYTES && maxStripTmpBytes > tmpBytesPerSrcRow) {
+      const excess = layout.totalNeeded - INITIAL_WASM_MEMORY_BYTES;
+      maxStripTmpBytes = Math.max(tmpBytesPerSrcRow, layout.maxTmpBytes - excess - 64);
+      strips = planVerticalStrips(filtersY, destW, destH, channels, maxStripTmpBytes);
+      layout = computeLayout(strips);
     }
 
-    const srcStripPtr = align16(filtersYPtr + maxFiltersYBytes);
-    const tmpPtr = align16(srcStripPtr + maxSrcStripBytes);
-    const destStripPtr = align16(tmpPtr + maxTmpBytes);
-    const totalNeeded = destStripPtr + maxDestStripBytes;
-
-    if (!ensureWasmMemory(exports.memory, totalNeeded)) {
+    if (!ensureWasmMemory(exports.memory, layout.totalNeeded)) {
       return resizeCore(options, applyUnsharp);
     }
 
@@ -167,6 +220,8 @@ export function createWasmResizeRunner(
     wasmI16.set(filtersX, 0);
 
     const tightlyPacked = srcStrideBytes === rowBytes;
+    const { effectiveBatchRows, srcBatchPtr, batchTmpPtr, tmpPtr, destStripPtr } = layout;
+    const pixelTmpBytes = channels * 2;
 
     for (let i = 0; i < strips.length; i++) {
       const strip = strips[i];
@@ -174,20 +229,49 @@ export function createWasmResizeRunner(
       // Copy strip vertical filters
       wasmI16.set(strip.filtersY, filtersYPtr >> 1);
 
-      // Copy only the active cropped input rows for this strip
       const stripSrcOffset = srcByteOffset + strip.srcYStart * srcStrideBytes;
-      if (tightlyPacked) {
-        const stripBytes = strip.srcH * rowBytes;
-        wasmU8.set(src.subarray(stripSrcOffset, stripSrcOffset + stripBytes), srcStripPtr);
-      } else {
-        for (let y = 0; y < strip.srcH; y++) {
-          const rowStart = stripSrcOffset + y * srcStrideBytes;
-          wasmU8.set(src.subarray(rowStart, rowStart + rowBytes), srcStripPtr + y * rowBytes);
+      const stripColStride = strip.srcH * pixelTmpBytes;
+
+      // Process horizontal pass in bounded input batches, scattering transposed
+      // column slices into tmpPtr when a strip spans multiple batches.
+      for (let y = 0; y < strip.srcH; y += effectiveBatchRows) {
+        const rows = Math.min(effectiveBatchRows, strip.srcH - y);
+        const batchSrcOffset = stripSrcOffset + y * srcStrideBytes;
+
+        if (tightlyPacked) {
+          const batchBytes = rows * rowBytes;
+          wasmU8.set(src.subarray(batchSrcOffset, batchSrcOffset + batchBytes), srcBatchPtr);
+        } else {
+          for (let r = 0; r < rows; r++) {
+            const rowStart = batchSrcOffset + r * srcStrideBytes;
+            wasmU8.set(src.subarray(rowStart, rowStart + rowBytes), srcBatchPtr + r * rowBytes);
+          }
+        }
+
+        const directIntoTmp = rows === strip.srcH;
+        const horOutPtr = directIntoTmp ? tmpPtr : batchTmpPtr;
+
+        if (isOpaque) {
+          exports.convolve_hor_rgb(srcBatchPtr, horOutPtr, srcW, rows, destW, 0);
+        } else {
+          exports.convolve_hor_pre(srcBatchPtr, horOutPtr, srcW, rows, destW, 0);
+        }
+
+        if (!directIntoTmp) {
+          const batchColBytes = rows * pixelTmpBytes;
+          const dstBase = tmpPtr + y * pixelTmpBytes;
+          for (let dx = 0; dx < destW; dx++) {
+            const srcColStart = batchTmpPtr + dx * batchColBytes;
+            wasmU8.copyWithin(
+              dstBase + dx * stripColStride,
+              srcColStart,
+              srcColStart + batchColBytes,
+            );
+          }
         }
       }
 
       if (isOpaque) {
-        exports.convolve_hor_rgb(srcStripPtr, tmpPtr, srcW, strip.srcH, destW, 0);
         exports.convolve_vert_rgb(
           tmpPtr,
           destStripPtr,
@@ -197,7 +281,6 @@ export function createWasmResizeRunner(
           filtersYPtr,
         );
       } else {
-        exports.convolve_hor_pre(srcStripPtr, tmpPtr, srcW, strip.srcH, destW, 0);
         exports.convolve_vert_pre(
           tmpPtr,
           destStripPtr,

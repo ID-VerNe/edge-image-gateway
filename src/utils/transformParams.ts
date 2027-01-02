@@ -51,6 +51,7 @@ export interface TransformParams {
   fit?: FitMode;
   g?: Gravity;
   enlarge?: boolean;
+  page?: 0;
 }
 
 export interface NormalizedTransformResult {
@@ -221,6 +222,30 @@ export const normalizeTransformParamsWithMeta = (
     adjustments.push(dprAdjustment);
   }
 
+  // Static-frame opt-in for animated WebP: canonical `page=0`, with `frame=1` accepted as an alias.
+  const hasAnyTransform = hasDims || out.q !== undefined;
+  const rawPage = params.get('page');
+  const rawFrame = params.get('frame');
+  if (rawPage !== null) {
+    const parsedPage = parseDecimal(rawPage);
+    if (parsedPage !== 0) {
+      adjustments.push('page:dropped');
+    } else if (!hasAnyTransform) {
+      adjustments.push('page:dropped(no-transform)');
+    } else {
+      out.page = 0;
+    }
+  } else if (rawFrame !== null) {
+    const parsedFrame = parseDecimal(rawFrame);
+    if (parsedFrame !== 1) {
+      adjustments.push('frame:dropped');
+    } else if (!hasAnyTransform) {
+      adjustments.push('frame:dropped(no-transform)');
+    } else {
+      out.page = 0;
+    }
+  }
+
   return { params: out, adjustments };
 };
 
@@ -246,6 +271,7 @@ export const toSearchParams = (transform: TransformParams): URLSearchParams => {
   if (transform.fit !== undefined) params.set('fit', transform.fit);
   if (transform.g !== undefined) params.set('g', transform.g);
   if (transform.enlarge === true) params.set('enlarge', '1');
+  if (transform.page !== undefined) params.set('page', String(transform.page));
   return params;
 };
 

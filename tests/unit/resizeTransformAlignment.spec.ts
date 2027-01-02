@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   computeTarget,
+  validateTargetParams,
   cropRgba,
   ResizeValidationError,
 } from '../../workers/image-resize-worker/src/utils';
@@ -545,5 +546,62 @@ describe('createResizeApp pipeline: crop-before-resize, no-upscale skip, quality
       srcStrideBytes: 12 * 4,
       srcByteOffset: 4 * 4,
     });
+  });
+});
+
+describe('validateTargetParams & shared validation error precedence', () => {
+  it('validates missing dimensions, allowQualityOnly, non-positive dims, fit, gravity, dpr, and enlarge MAX_DIM', () => {
+    expect(() => validateTargetParams(undefined, undefined, 'cover')).toThrow(
+      'width or height required',
+    );
+    expect(() =>
+      validateTargetParams(undefined, undefined, 'cover', { allowQualityOnly: true }),
+    ).not.toThrow();
+
+    expect(() => validateTargetParams(0, undefined, 'cover')).toThrow(
+      'target dimensions must be >= 1',
+    );
+    expect(() => validateTargetParams(undefined, -5, 'cover')).toThrow(
+      'target dimensions must be >= 1',
+    );
+    expect(() => validateTargetParams(Number.NaN, 100, 'cover')).toThrow(
+      'target dimensions must be >= 1',
+    );
+
+    expect(() => validateTargetParams(100, 100, 'outside' as any)).toThrow(
+      'unsupported fit: outside',
+    );
+    expect(() => validateTargetParams(100, 100, 'cover', { gravity: 'invalid' })).toThrow(
+      'unsupported gravity: invalid',
+    );
+    expect(() => validateTargetParams(100, 100, 'cover', { dpr: 0 })).toThrow('dpr must be > 0');
+    expect(() => validateTargetParams(100, 100, 'cover', { dpr: Number.NaN })).toThrow(
+      'dpr must be > 0',
+    );
+
+    // Preflight enlarge MAX_DIM check
+    expect(() => validateTargetParams(9000, undefined, 'cover', { enlarge: true })).toThrow(
+      'target exceeds 8000px',
+    );
+    expect(() => validateTargetParams(4500, undefined, 'cover', { enlarge: true, dpr: 2 })).toThrow(
+      'target exceeds 8000px',
+    );
+    // Without enlarge, oversized target is allowed through preflight (clamped to source at computeTarget)
+    expect(() => validateTargetParams(9000, undefined, 'cover', { enlarge: false })).not.toThrow();
+  });
+
+  it('preserves exact computeTarget error precedence: gravity -> dpr -> source dims -> missing target dims', () => {
+    expect(() =>
+      computeTarget(0, 0, undefined, undefined, 'cover', { gravity: 'bogus', dpr: 0 }),
+    ).toThrow('unsupported gravity: bogus');
+    expect(() => computeTarget(0, 0, undefined, undefined, 'cover', { dpr: -1 })).toThrow(
+      'dpr must be > 0',
+    );
+    expect(() => computeTarget(0, 100, undefined, undefined, 'cover')).toThrow(
+      'invalid source dimensions',
+    );
+    expect(() => computeTarget(100, 0, -10, undefined, 'outside' as any)).toThrow(
+      'invalid source dimensions',
+    );
   });
 });

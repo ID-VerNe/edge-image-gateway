@@ -15,14 +15,15 @@ import {
   validateTargetParams,
   cropRgba,
   assertInputWithinBounds,
-  readJpegDimensions,
-  readJpegOrientation,
+  readJpegHeader,
   applyExifOrientation,
-  readPngDimensions,
+  mapUprightCropToRaw,
+  readPngHeader,
   readWebpHeader,
   timingSafeEqual,
   ResizeValidationError,
 } from './utils';
+import { unsharp } from './resize/unsharp';
 
 export interface ResizeAppDeps {
   decodeJpegImage: (bytes: Uint8Array) => Promise<DecodedImage>;
@@ -125,30 +126,32 @@ export function createResizeApp(deps: ResizeAppDeps) {
     let preSrcW: number | null = null;
     let preSrcH: number | null = null;
     let webpAnimated = false;
+    let inputOpaque = fmt === 'jpeg';
     let preTarget: ReturnType<typeof computeTarget> | null = null;
 
     try {
       if (fmt === 'jpeg') {
-        const dims = readJpegDimensions(bytes);
-        if (dims) {
-          assertInputWithinBounds(dims.width, dims.height);
-          jpegOrientation = readJpegOrientation(bytes);
+        const header = readJpegHeader(bytes);
+        jpegOrientation = header.orientation;
+        if (header.dimensions) {
+          assertInputWithinBounds(header.dimensions.width, header.dimensions.height);
           if (jpegOrientation >= 5 && jpegOrientation <= 8) {
-            preSrcW = dims.height;
-            preSrcH = dims.width;
+            preSrcW = header.dimensions.height;
+            preSrcH = header.dimensions.width;
           } else {
-            preSrcW = dims.width;
-            preSrcH = dims.height;
+            preSrcW = header.dimensions.width;
+            preSrcH = header.dimensions.height;
           }
-        } else {
-          jpegOrientation = readJpegOrientation(bytes);
         }
       } else if (fmt === 'png') {
-        const dims = readPngDimensions(bytes);
-        if (dims) {
-          assertInputWithinBounds(dims.width, dims.height);
-          preSrcW = dims.width;
-          preSrcH = dims.height;
+        const header = readPngHeader(bytes);
+        if (header) {
+          assertInputWithinBounds(header.width, header.height);
+          preSrcW = header.width;
+          preSrcH = header.height;
+          if (magicFormat === 'png') {
+            inputOpaque = header.opaque;
+          }
         }
       } else if (fmt === 'webp') {
         // Pre-flight: libwebp allocates the full RGBA frame while decoding, and
@@ -161,6 +164,9 @@ export function createResizeApp(deps: ResizeAppDeps) {
         preSrcW = header.width;
         preSrcH = header.height;
         webpAnimated = header.animated;
+        if (magicFormat === 'webp') {
+          inputOpaque = header.opaque;
+        }
       } else {
         throw new ResizeValidationError('unsupported input format', 415);
       }
@@ -175,9 +181,29 @@ export function createResizeApp(deps: ResizeAppDeps) {
       return jsonError(c, e?.message || 'invalid request', status);
     }
 
-    // 3. Static no-op WebP passthrough before WASM decode.
-    //    Only triggers on verified RIFF/WEBP bytes that are non-animated, unchanged in
-    //    dimensions and full-frame crop, and without explicit quality/lossless override.
+    // 3a. Animated WebP pass-through by default unless static-frame opt-in (`page=0`) is set.
+    //     Prevents silently flattening animated WebP to frame 1 via single-frame libwebp decode.
+    const allowAnimatedStaticFrame = req.page === 0;
+    if (fmt === 'webp' && magicFormat === 'webp' && webpAnimated && !allowAnimatedStaticFrame) {
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/webp',
+          'Cache-Control': 'no-store',
+          'X-Resize-Skipped': 'animated-webp',
+          ...(preSrcW !== null && preSrcH !== null
+            ? {
+                'X-Resize-Source': `${preSrcW}x${preSrcH}`,
+                'X-Resize-Target': `${preSrcW}x${preSrcH}`,
+              }
+            : {}),
+        },
+      });
+    }
+
+    // 3b. Static no-op WebP passthrough before WASM decode.
+    //     Only triggers on verified RIFF/WEBP bytes that are non-animated, unchanged in
+    //     dimensions and full-frame crop, and without explicit quality/lossless override.
     if (
       fmt === 'webp' &&
       magicFormat === 'webp' &&
@@ -212,7 +238,7 @@ export function createResizeApp(deps: ResizeAppDeps) {
     }
 
     // 4. Decode (async — WASM decoders)
-    let decoded: DecodedImage;
+    let decoded: DecodedImage | null;
     try {
       if (fmt === 'jpeg') {
         decoded = await deps.decodeJpegImage(bytes);
@@ -234,16 +260,14 @@ export function createResizeApp(deps: ResizeAppDeps) {
       return jsonError(c, e?.message || 'decode failed', status);
     }
 
-    // Apply JPEG EXIF orientation in-place before cropping and resizing so
-    // aspect ratio, fit=cover cropping, and X-Resize-Source reflect upright dims.
-    if (fmt === 'jpeg' && jpegOrientation > 1) {
-      decoded = applyExifOrientation(decoded, jpegOrientation);
-    }
+    const rawW = decoded.width;
+    const rawH = decoded.height;
+    const needsExifOrient = fmt === 'jpeg' && jpegOrientation > 1;
+    const swappedOrientation = needsExifOrient && jpegOrientation >= 5 && jpegOrientation <= 8;
+    const sourceW = swappedOrientation ? rawH : rawW;
+    const sourceH = swappedOrientation ? rawW : rawH;
 
-    const sourceW = decoded.width;
-    const sourceH = decoded.height;
-
-    // 5. Recompute target if header dims were absent or differed from decoded upright dims.
+    // 5. Compute target & gravity crop in upright coordinates.
     let target: ReturnType<typeof computeTarget>;
     if (preTarget !== null && sourceW === preSrcW && sourceH === preSrcH) {
       target = preTarget;
@@ -257,12 +281,53 @@ export function createResizeApp(deps: ResizeAppDeps) {
     }
 
     const targetPx = target.w * target.h;
+    const rawPx = rawW * rawH;
     // Unsharp policy: ≤8MP target allows, >8MP silently ignored.
     const unsharpAmount = targetPx <= UNSHARP_MAX_PX ? req.unsharpAmount : undefined;
 
+    // Defer EXIF orientation until after crop/downscale when targetPx <= rawPx
+    // so orientation runs on the smaller output buffer; for enlarge=true upscales
+    // (targetPx > rawPx), orient the smaller source buffer before scaling.
+    const deferExifOrient = needsExifOrient && targetPx <= rawPx;
+    if (needsExifOrient && !deferExifOrient) {
+      decoded = applyExifOrientation(decoded, jpegOrientation);
+    }
+
     const needsResize = target.w !== target.crop.w || target.h !== target.crop.h;
     let resized: DecodedImage;
-    if (needsResize) {
+    if (deferExifOrient) {
+      const rawCrop = mapUprightCropToRaw(target.crop, rawW, rawH, jpegOrientation);
+      const rawTargetW = swappedOrientation ? target.h : target.w;
+      const rawTargetH = swappedOrientation ? target.w : target.h;
+
+      if (needsResize) {
+        const srcStrideBytes = rawW * 4;
+        const srcByteOffset = (rawCrop.y * rawW + rawCrop.x) * 4;
+        const resizedData = await deps.resize({
+          src: decoded.data,
+          width: rawCrop.w,
+          height: rawCrop.h,
+          toWidth: rawTargetW,
+          toHeight: rawTargetH,
+          filter,
+          opaque: inputOpaque,
+          srcStrideBytes,
+          srcByteOffset,
+        });
+        // Release decoded source frame before EXIF orient and unsharp masking.
+        decoded = null;
+        resized = applyExifOrientation(
+          { data: resizedData, width: rawTargetW, height: rawTargetH },
+          jpegOrientation,
+        );
+      } else {
+        // Crop-only or quality-only path: crop raw sensor window first, release
+        // full source if copied, and orient only the cropped region.
+        const cropped = cropRgba(decoded.data, rawW, rawH, rawCrop);
+        decoded = null;
+        resized = applyExifOrientation(cropped, jpegOrientation);
+      }
+    } else if (needsResize) {
       // Stride-aware zero-copy cropped resize: pass decoded.data with crop offset/stride
       // directly to deps.resize without allocating an intermediate cropped RGBA copy.
       const srcStrideBytes = sourceW * 4;
@@ -274,13 +339,12 @@ export function createResizeApp(deps: ResizeAppDeps) {
         toWidth: target.w,
         toHeight: target.h,
         filter,
-        unsharpAmount,
-        unsharpRadius: req.unsharpRadius,
-        unsharpThreshold: req.unsharpThreshold,
-        opaque: fmt === 'jpeg',
+        opaque: inputOpaque,
         srcStrideBytes,
         srcByteOffset,
       });
+      // Release decoded source frame before unsharp masking and WebP encoding.
+      decoded = null;
       resized = {
         data: resizedData,
         width: target.w,
@@ -290,6 +354,20 @@ export function createResizeApp(deps: ResizeAppDeps) {
       // No-resize path (quality-only or crop-only): pack horizontal crops for WebP encoder,
       // zero-copy subarray for full-frame and vertical-only crops.
       resized = cropRgba(decoded.data, sourceW, sourceH, target.crop);
+      decoded = null;
+    }
+
+    // Apply unsharp mask AFTER releasing the decoded source frame so the 96MB
+    // source buffer and the 16-bit unsharp buffer never coexist in memory.
+    if (needsResize && unsharpAmount) {
+      unsharp(
+        resized.data,
+        resized.width,
+        resized.height,
+        unsharpAmount,
+        req.unsharpRadius ?? 0.6,
+        req.unsharpThreshold ?? 0,
+      );
     }
 
     // 6. Encode (async — WASM WebP encoder)
@@ -350,6 +428,7 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
       unsharpAmount: num(body.unsharpAmount),
       unsharpRadius: num(body.unsharpRadius),
       unsharpThreshold: num(body.unsharpThreshold),
+      page: parsePageParam(body.page, body.frame),
     };
   }
 
@@ -370,7 +449,16 @@ async function parseRequest(c: any): Promise<ResizeRequest> {
     unsharpAmount: num(q('unsharpAmount') || q('usm')),
     unsharpRadius: num(q('unsharpRadius')),
     unsharpThreshold: num(q('unsharpThreshold')),
+    page: parsePageParam(q('page'), q('frame')),
   };
+}
+
+function parsePageParam(pageRaw: unknown, frameRaw: unknown): number | undefined {
+  const page = num(pageRaw);
+  if (page !== undefined) return page;
+  const frame = num(frameRaw);
+  if (frame === 1) return 0;
+  return undefined;
 }
 
 function parseGravity(v: unknown): string | undefined {

@@ -357,4 +357,57 @@ describe('9-point directional gravity (g / gravity) & gateway-normalized DPR', (
       'v2/a.jpg?fit=cover&g=no&h=600&w=800',
     );
   });
+
+  it('normalizes canonical page=0 and alias frame=1, dropping invalid or standalone values', () => {
+    expect(normMeta('w=300&page=0')).toEqual({
+      params: { w: 300, page: 0 },
+      adjustments: [],
+    });
+    expect(normMeta('w=300&frame=1')).toEqual({
+      params: { w: 300, page: 0 },
+      adjustments: [],
+    });
+    expect(toSearchParams(norm('w=300&frame=1')).toString()).toBe('w=300&page=0');
+
+    // Equivalent URLs map to identical variant URL and R2 key
+    const reqPage = new URL('https://img.example.com/anim.webp?w=300&page=0');
+    const reqFrame = new URL('https://img.example.com/anim.webp?w=300&frame=1');
+    const tPage = normalizeTransformParams(reqPage.searchParams);
+    const tFrame = normalizeTransformParams(reqFrame.searchParams);
+    expect(buildVariantUrl(reqPage, tPage)).toBe(buildVariantUrl(reqFrame, tFrame));
+    expect(r2Cache.generateKey('/anim.webp', toSearchParams(tPage))).toBe(
+      'v2/anim.webp?page=0&w=300',
+    );
+    expect(r2Cache.generateKey('/anim.webp', toSearchParams(tFrame))).toBe(
+      'v2/anim.webp?page=0&w=300',
+    );
+
+    // Invalid page / frame values are dropped and recorded in adjustments
+    expect(normMeta('w=300&page=1')).toEqual({
+      params: { w: 300 },
+      adjustments: ['page:dropped'],
+    });
+    expect(normMeta('w=300&page=abc')).toEqual({
+      params: { w: 300 },
+      adjustments: ['page:dropped'],
+    });
+    expect(normMeta('w=300&frame=2')).toEqual({
+      params: { w: 300 },
+      adjustments: ['frame:dropped'],
+    });
+    expect(normMeta('w=300&frame=0')).toEqual({
+      params: { w: 300 },
+      adjustments: ['frame:dropped'],
+    });
+
+    // Standalone page=0 / frame=1 without w/h/q is dropped
+    expect(normMeta('page=0')).toEqual({
+      params: {},
+      adjustments: ['page:dropped(no-transform)'],
+    });
+    expect(normMeta('frame=1')).toEqual({
+      params: {},
+      adjustments: ['frame:dropped(no-transform)'],
+    });
+  });
 });

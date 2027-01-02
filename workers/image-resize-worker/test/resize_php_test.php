@@ -123,16 +123,24 @@ function httpPost(int $port, string $path, string $body, array $headers = []): a
     $elapsedMs = (microtime(true) - $t0) * 1000.0;
     $status = 0;
     $contentType = '';
+    $respHeaders = [];
     foreach ($http_response_header ?? [] as $line) {
         if (preg_match('/^HTTP\/\S+\s+(\d+)/', $line, $m)) {
             $status = (int)$m[1];
-        } elseif (stripos($line, 'Content-Type:') === 0) {
-            $contentType = trim(substr($line, strlen('Content-Type:')));
+        } elseif (str_contains($line, ':')) {
+            [$hk, $hv] = explode(':', $line, 2);
+            $hkLower = strtolower(trim($hk));
+            $hvTrim = trim($hv);
+            $respHeaders[$hkLower] = $hvTrim;
+            if ($hkLower === 'content-type') {
+                $contentType = $hvTrim;
+            }
         }
     }
     return [
         'status' => $status,
         'contentType' => $contentType,
+        'headers' => $respHeaders,
         'body' => $respBody === false ? '' : $respBody,
         'elapsedMs' => $elapsedMs,
     ];
@@ -568,6 +576,184 @@ try {
         'X-Api-Key' => $testKey,
     ]);
     assertTrue($r['status'] === 422, "DPR exceeding MAX_DIM with enlarge=1 returns HTTP 422 (got {$r['status']})");
+
+    // 4o. Deferred EXIF orientation parity (8 orientations x 9 gravities, downscale, crop-only, enlarge=1 upscale)
+    $makeAsymmetricOrientedJpeg = static function (int $orientation) use ($makeExifApp1): string {
+        // Upright 60x40 image with 9 distinct solid-color cells (3 cols x 3 rows)
+        // so every gravity anchor produces a unique spatial fingerprint.
+        $im = imagecreatetruecolor(60, 40);
+        $palette = [
+            [255, 0, 0],     [0, 255, 0],     [0, 0, 255],
+            [255, 255, 0],   [255, 0, 255],   [0, 255, 255],
+            [240, 128, 0],   [128, 0, 240],   [0, 128, 128],
+        ];
+        for ($row = 0; $row < 3; $row++) {
+            $y0 = (int)floor($row * 40 / 3);
+            $y1 = ($row === 2) ? 39 : (int)floor(($row + 1) * 40 / 3) - 1;
+            for ($col = 0; $col < 3; $col++) {
+                $x0 = $col * 20;
+                $x1 = ($col === 2) ? 59 : ($col + 1) * 20 - 1;
+                [$rC, $gC, $bC] = $palette[$row * 3 + $col];
+                imagefilledrectangle($im, $x0, $y0, $x1, $y1, imagecolorallocate($im, $rC, $gC, $bC));
+            }
+        }
+        switch ($orientation) {
+            case 2:
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                break;
+            case 3:
+                imageflip($im, IMG_FLIP_BOTH);
+                break;
+            case 4:
+                imageflip($im, IMG_FLIP_VERTICAL);
+                break;
+            case 5:
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($im, 90, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 6:
+                $rot = imagerotate($im, 90, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 7:
+                imageflip($im, IMG_FLIP_HORIZONTAL);
+                $rot = imagerotate($im, 270, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+            case 8:
+                $rot = imagerotate($im, 270, 0);
+                imagedestroy($im);
+                $im = $rot;
+                break;
+        }
+        ob_start();
+        imagejpeg($im, null, 100);
+        $rawJpeg = ob_get_clean();
+        imagedestroy($im);
+        return substr($rawJpeg, 0, 2) . $makeExifApp1($orientation, true) . substr($rawJpeg, 2);
+    };
+
+    $allGravities = ['ce', 'no', 'so', 'ea', 'we', 'noea', 'nowe', 'soea', 'sowe'];
+    $baseOriented = [];
+    foreach ($allGravities as $g) {
+        // Orientation 1 serves as the upright reference for each gravity under fit=cover downscale (20x20)
+        $rRef = httpPost($port, "/resize.php?w=20&h=20&fit=cover&g={$g}&lossless=1", $makeAsymmetricOrientedJpeg(1), [
+            'Content-Type' => 'application/octet-stream',
+            'X-Api-Key' => $testKey,
+        ]);
+        $baseOriented[$g] = $rRef['status'] === 200 ? @imagecreatefromstring($rRef['body']) : false;
+        assertTrue(
+            $baseOriented[$g] !== false && ($rRef['headers']['x-resize-source'] ?? '') === '60x40' && ($rRef['headers']['x-resize-target'] ?? '') === '20x20',
+            "deferred EXIF reference o=1 g={$g} returns 20x20 with upright headers"
+        );
+    }
+
+    $parityFailures = 0;
+    for ($o = 2; $o <= 8; $o++) {
+        $jpeg = $makeAsymmetricOrientedJpeg($o);
+        foreach ($allGravities as $g) {
+            $r = httpPost($port, "/resize.php?w=20&h=20&fit=cover&g={$g}&lossless=1", $jpeg, [
+                'Content-Type' => 'application/octet-stream',
+                'X-Api-Key' => $testKey,
+            ]);
+            $dec = $r['status'] === 200 ? @imagecreatefromstring($r['body']) : false;
+            $ref = $baseOriented[$g];
+            $ok = false;
+            if (
+                $dec !== false && $ref !== false
+                && imagesx($dec) === 20 && imagesy($dec) === 20
+                && ($r['headers']['x-resize-source'] ?? '') === '60x40'
+                && ($r['headers']['x-resize-target'] ?? '') === '20x20'
+            ) {
+                // Compare interior sample points (away from JPEG 8x8 block edges)
+                $maxDiff = 0;
+                foreach ([4, 10, 15] as $sx) {
+                    foreach ([4, 10, 15] as $sy) {
+                        $c1 = imagecolorsforindex($dec, imagecolorat($dec, $sx, $sy));
+                        $c2 = imagecolorsforindex($ref, imagecolorat($ref, $sx, $sy));
+                        $maxDiff = max(
+                            $maxDiff,
+                            abs($c1['red'] - $c2['red']),
+                            abs($c1['green'] - $c2['green']),
+                            abs($c1['blue'] - $c2['blue'])
+                        );
+                    }
+                }
+                // JPEG chroma subsampling/quantization introduces small differences when rotated before JPEG encoding
+                $ok = $maxDiff <= 15;
+            }
+            if ($dec !== false) {
+                imagedestroy($dec);
+            }
+            if (!$ok) {
+                $parityFailures++;
+            }
+        }
+    }
+    foreach ($baseOriented as $refIm) {
+        if ($refIm !== false) {
+            imagedestroy($refIm);
+        }
+    }
+    assertTrue($parityFailures === 0, "deferred EXIF fit=cover downscale matches upright reference across all 63 non-trivial orientation x gravity cases (failures={$parityFailures})");
+
+    // Crop-only path (oriented 60x40 -> 40x40 fit=cover, no scaling)
+    $rCropRef = httpPost($port, '/resize.php?w=40&h=40&fit=cover&g=ea&lossless=1', $makeAsymmetricOrientedJpeg(1), [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $rCropO6 = httpPost($port, '/resize.php?w=40&h=40&fit=cover&g=ea&lossless=1', $makeAsymmetricOrientedJpeg(6), [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $cropOk = false;
+    if ($rCropRef['status'] === 200 && $rCropO6['status'] === 200) {
+        $imRef = @imagecreatefromstring($rCropRef['body']);
+        $imO6 = @imagecreatefromstring($rCropO6['body']);
+        if ($imRef !== false && $imO6 !== false && imagesx($imO6) === 40 && imagesy($imO6) === 40) {
+            $cRef = imagecolorsforindex($imRef, imagecolorat($imRef, 30, 6));
+            $cO6 = imagecolorsforindex($imO6, imagecolorat($imO6, 30, 6));
+            $cropOk = abs($cRef['red'] - $cO6['red']) <= 15
+                && abs($cRef['green'] - $cO6['green']) <= 15
+                && abs($cRef['blue'] - $cO6['blue']) <= 15
+                && ($rCropO6['headers']['x-resize-source'] ?? '') === '60x40'
+                && ($rCropO6['headers']['x-resize-target'] ?? '') === '40x40';
+        }
+        if ($imRef !== false) imagedestroy($imRef);
+        if ($imO6 !== false) imagedestroy($imO6);
+    }
+    assertTrue($cropOk, 'EXIF orientation 6 crop-only (60x40 -> 40x40 fit=cover g=ea) matches upright reference');
+
+    // Upscale path (enlarge=1, targetPx > rawPx): orient before upscale
+    $rUpRef = httpPost($port, '/resize.php?w=120&enlarge=1&lossless=1', $makeAsymmetricOrientedJpeg(1), [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $rUpO6 = httpPost($port, '/resize.php?w=120&enlarge=1&lossless=1', $makeAsymmetricOrientedJpeg(6), [
+        'Content-Type' => 'application/octet-stream',
+        'X-Api-Key' => $testKey,
+    ]);
+    $upOk = false;
+    if ($rUpRef['status'] === 200 && $rUpO6['status'] === 200) {
+        $imRef = @imagecreatefromstring($rUpRef['body']);
+        $imO6 = @imagecreatefromstring($rUpO6['body']);
+        if ($imRef !== false && $imO6 !== false && imagesx($imO6) === 120 && imagesy($imO6) === 80) {
+            $cRef = imagecolorsforindex($imRef, imagecolorat($imRef, 100, 12));
+            $cO6 = imagecolorsforindex($imO6, imagecolorat($imO6, 100, 12));
+            $upOk = abs($cRef['red'] - $cO6['red']) <= 15
+                && abs($cRef['green'] - $cO6['green']) <= 15
+                && abs($cRef['blue'] - $cO6['blue']) <= 15
+                && ($rUpO6['headers']['x-resize-source'] ?? '') === '60x40'
+                && ($rUpO6['headers']['x-resize-target'] ?? '') === '120x80';
+        }
+        if ($imRef !== false) imagedestroy($imRef);
+        if ($imO6 !== false) imagedestroy($imO6);
+    }
+    assertTrue($upOk, 'EXIF orientation 6 enlarge=1 upscale (60x40 -> 120x80) matches upright reference');
 } finally {
     stopPhpServer($proc, $pipes);
 }

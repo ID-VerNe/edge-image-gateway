@@ -282,4 +282,61 @@ describe('Gateway transform alignment, X-Transform-Adjusted & PHP 413 classifica
     expect(res2.headers.get('X-Cache')).toBe('HIT');
     expect(workerFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('passes through animated WebP by default without R2 write, and extracts static frame when page=0 or frame=1', async () => {
+    const animWebp = new Uint8Array(30);
+    animWebp.set([0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+    animWebp.set([0x56, 0x50, 0x38, 0x58, 0x0a, 0, 0, 0], 12);
+    animWebp[20] = 0x02; // VP8X animation flag
+    animWebp[24] = 99;
+    animWebp[27] = 79;
+
+    m.fetchFromGitHub.mockImplementation(
+      async () =>
+        new Response(animWebp, {
+          status: 200,
+          headers: { 'Content-Type': 'image/webp' },
+        }),
+    );
+
+    const workerFetch = vi.fn(async (url: string) => {
+      const sp = new URL(url).searchParams;
+      expect(sp.get('w')).toBe('300');
+      expect(sp.get('page')).toBe('0');
+      return new Response(WEBP_BYTES, {
+        status: 200,
+        headers: { 'Content-Type': 'image/webp' },
+      });
+    });
+
+    const env = baseEnv({ IMAGE_RESIZE_WORKER: { fetch: workerFetch } });
+
+    // Default request without page=0 passes through animated bytes with 1-day cache and no R2 write
+    const passRes = await sendReq('http://localhost/images/anim.webp?w=300', env);
+    expect(passRes.status).toBe(200);
+    expect(passRes.headers.get('X-Resize-Skipped')).toBe('animated-webp');
+    expect(passRes.headers.get('X-Cache')).toBe('SKIP');
+    expect(passRes.headers.get('Cache-Control')).toBe('public, max-age=86400');
+    expect(new Uint8Array(await passRes.arrayBuffer())).toEqual(animWebp);
+    expect(workerFetch).not.toHaveBeenCalled();
+    expect(m.r2Put).not.toHaveBeenCalled();
+
+    // Explicit page=0 forwards to worker, caches static variant in R2 with 7-day immutable headers
+    const staticRes = await sendReq('http://localhost/images/anim.webp?w=300&page=0', env);
+    expect(staticRes.status).toBe(200);
+    expect(staticRes.headers.get('X-Resize-Skipped')).toBeNull();
+    expect(staticRes.headers.get('X-Cache')).toBe('MISS');
+    expect(staticRes.headers.get('Cache-Control')).toBe(
+      'public, max-age=604800, s-maxage=604800, immutable',
+    );
+    expect(workerFetch).toHaveBeenCalledTimes(1);
+    expect(m.r2Put).toHaveBeenCalledTimes(1);
+    expect((m.r2Put.mock.calls[0] as any[])[1]).toBe('v2/images/anim.webp?page=0&w=300');
+
+    // Alias frame=1 hits the exact same edge cache entry as page=0
+    const aliasRes = await sendReq('http://localhost/images/anim.webp?w=300&frame=1', env);
+    expect(aliasRes.status).toBe(200);
+    expect(aliasRes.headers.get('X-Cache')).toBe('HIT');
+    expect(workerFetch).toHaveBeenCalledTimes(1);
+  });
 });

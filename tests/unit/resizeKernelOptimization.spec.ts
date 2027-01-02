@@ -2,8 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { resizeCore } from '../../workers/image-resize-worker/src/resize/core';
 import { createFilters } from '../../workers/image-resize-worker/src/resize/filter_gen';
 import {
-  convolveHor,
-  convolveVert,
   convolveHorWithPre,
   convolveVertWithPre,
 } from '../../workers/image-resize-worker/src/resize/convolve';
@@ -25,6 +23,95 @@ function makeRgbaFrame(width: number, height: number, withAlpha: boolean): Uint8
   return buf;
 }
 
+function clampTo8Ref(i: number): number {
+  return i < 0 ? 0 : i > 255 ? 255 : i;
+}
+
+function clampNegativeRef(i: number): number {
+  return i >= 0 ? i : 0;
+}
+
+/** Test-local 4-channel reference horizontal convolver (non-premultiplied). */
+function refConvolveHor4(
+  src: Uint8Array,
+  dest: Uint16Array,
+  srcW: number,
+  srcH: number,
+  destW: number,
+  filters: Int16Array,
+): void {
+  const srcStrideBytes = srcW * 4;
+  let srcOffset = 0;
+  let destOffset = 0;
+  for (let srcY = 0; srcY < srcH; srcY++) {
+    let filterPtr = 0;
+    for (let destX = 0; destX < destW; destX++) {
+      const filterShift = filters[filterPtr++];
+      let filterSize = filters[filterPtr++];
+      let srcPtr = (srcOffset + filterShift * 4) | 0;
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      for (; filterSize > 0; filterSize--) {
+        const filterVal = filters[filterPtr++];
+        a = (a + filterVal * src[srcPtr + 3]) | 0;
+        b = (b + filterVal * src[srcPtr + 2]) | 0;
+        g = (g + filterVal * src[srcPtr + 1]) | 0;
+        r = (r + filterVal * src[srcPtr]) | 0;
+        srcPtr = (srcPtr + 4) | 0;
+      }
+      dest[destOffset + 3] = clampNegativeRef(a >> 7);
+      dest[destOffset + 2] = clampNegativeRef(b >> 7);
+      dest[destOffset + 1] = clampNegativeRef(g >> 7);
+      dest[destOffset] = clampNegativeRef(r >> 7);
+      destOffset = (destOffset + srcH * 4) | 0;
+    }
+    destOffset = ((srcY + 1) * 4) | 0;
+    srcOffset = (srcOffset + srcStrideBytes) | 0;
+  }
+}
+
+/** Test-local 4-channel reference vertical convolver (non-premultiplied). */
+function refConvolveVert4(
+  src: Uint16Array,
+  dest: Uint8Array,
+  srcW: number,
+  srcH: number,
+  destW: number,
+  filters: Int16Array,
+): void {
+  let srcOffset = 0;
+  let destOffset = 0;
+  for (let srcY = 0; srcY < srcH; srcY++) {
+    let filterPtr = 0;
+    for (let destX = 0; destX < destW; destX++) {
+      const filterShift = filters[filterPtr++];
+      let filterSize = filters[filterPtr++];
+      let srcPtr = (srcOffset + filterShift * 4) | 0;
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      for (; filterSize > 0; filterSize--) {
+        const filterVal = filters[filterPtr++];
+        a = (a + filterVal * src[srcPtr + 3]) | 0;
+        b = (b + filterVal * src[srcPtr + 2]) | 0;
+        g = (g + filterVal * src[srcPtr + 1]) | 0;
+        r = (r + filterVal * src[srcPtr]) | 0;
+        srcPtr = (srcPtr + 4) | 0;
+      }
+      dest[destOffset + 3] = clampTo8Ref(((a >> 7) + (1 << 13)) >> 14);
+      dest[destOffset + 2] = clampTo8Ref(((b >> 7) + (1 << 13)) >> 14);
+      dest[destOffset + 1] = clampTo8Ref(((g >> 7) + (1 << 13)) >> 14);
+      dest[destOffset] = clampTo8Ref(((r >> 7) + (1 << 13)) >> 14);
+      destOffset = (destOffset + srcH * 4) | 0;
+    }
+    destOffset = ((srcY + 1) * 4) | 0;
+    srcOffset = ((srcY + 1) * srcW * 4) | 0;
+  }
+}
+
 /** Reference 4-channel opaque pipeline matching pre-optimization behavior. */
 function baselineOpaqueResize(
   src: Uint8Array,
@@ -38,8 +125,8 @@ function baselineOpaqueResize(
   const filtersX = createFilters(filter, srcW, destW, destW / srcW, 0);
   const filtersY = createFilters(filter, srcH, destH, destH / srcH, 0);
   const tmp = new Uint16Array(destW * srcH * 4);
-  convolveHor(src, tmp, srcW, srcH, destW, filtersX);
-  convolveVert(tmp, dest, srcH, destW, destH, filtersY);
+  refConvolveHor4(src, tmp, srcW, srcH, destW, filtersX);
+  refConvolveVert4(tmp, dest, srcH, destW, destH, filtersY);
   for (let i = 3; i < dest.length; i += 4) {
     dest[i] = 0xff;
   }
@@ -87,25 +174,38 @@ function makeJpegHeader(width: number, height: number): Uint8Array {
   return out;
 }
 
-function makePngHeader(width: number, height: number): Uint8Array {
-  const buf = new Uint8Array(33);
+function makePngWithChunks(
+  width: number,
+  height: number,
+  colorType: number,
+  chunks: Array<{ type: string; len: number }>,
+): Uint8Array {
+  const totalLen = 33 + chunks.reduce((sum, c) => sum + 12 + c.len, 0);
+  const buf = new Uint8Array(totalLen);
   buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
   buf.set([0x00, 0x00, 0x00, 0x0d], 8);
   buf.set([0x49, 0x48, 0x44, 0x52], 12);
   const view = new DataView(buf.buffer);
   view.setUint32(16, width, false);
   view.setUint32(20, height, false);
-  buf.set([8, 6, 0, 0, 0], 24);
+  buf.set([8, colorType, 0, 0, 0], 24);
+  let off = 33;
+  for (const chunk of chunks) {
+    view.setUint32(off, chunk.len, false);
+    for (let i = 0; i < 4; i++) buf[off + 4 + i] = chunk.type.charCodeAt(i);
+    off += 12 + chunk.len;
+  }
   return buf;
 }
 
-function makeVp8xWebpHeader(width: number, height: number): Uint8Array {
+function makeVp8xWebpHeader(width: number, height: number, flags = 0x00): Uint8Array {
   const buf = new Uint8Array(30);
   buf.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
   buf.set([0x16, 0x00, 0x00, 0x00], 4);
   buf.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
   buf.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
   buf.set([0x0a, 0x00, 0x00, 0x00], 16); // chunk size = 10
+  buf[20] = flags;
   const wMinus1 = width - 1;
   const hMinus1 = height - 1;
   buf[24] = wMinus1 & 0xff;
@@ -114,6 +214,22 @@ function makeVp8xWebpHeader(width: number, height: number): Uint8Array {
   buf[27] = hMinus1 & 0xff;
   buf[28] = (hMinus1 >> 8) & 0xff;
   buf[29] = (hMinus1 >> 16) & 0xff;
+  return buf;
+}
+
+function makeVp8lWebpHeader(width: number, height: number, alphaUsed: boolean): Uint8Array {
+  const buf = new Uint8Array(30);
+  buf.set([0x52, 0x49, 0x46, 0x46], 0);
+  buf.set([0x16, 0x00, 0x00, 0x00], 4);
+  buf.set([0x57, 0x45, 0x42, 0x50], 8);
+  buf.set([0x56, 0x50, 0x38, 0x4c], 12); // VP8L
+  buf[20] = 0x2f;
+  const bits =
+    (((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14) | (alphaUsed ? 1 << 28 : 0)) >>> 0;
+  buf[21] = bits & 0xff;
+  buf[22] = (bits >>> 8) & 0xff;
+  buf[23] = (bits >>> 16) & 0xff;
+  buf[24] = (bits >>> 24) & 0xff;
   return buf;
 }
 
@@ -339,50 +455,75 @@ describe('createResizeApp opaque hint forwarding', () => {
     );
   });
 
-  it('passes opaque: true for JPEG and opaque: false for PNG and WebP', async () => {
-    const jpegRes = await app.request(
-      'http://localhost/resize?w=10',
-      {
-        method: 'POST',
-        headers: {
-          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
-          'Content-Type': 'application/octet-stream',
+  it('passes opaque: true for JPEG, opaque PNG, and opaque WebP, and opaque: false for alpha/tRNS/animated inputs', async () => {
+    const post = (query: string, body: Uint8Array) =>
+      app.request(
+        `http://localhost/resize${query}`,
+        {
+          method: 'POST',
+          headers: {
+            'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
+            'Content-Type': 'application/octet-stream',
+          },
+          body,
         },
-        body: makeJpegHeader(20, 20),
-      },
-      TEST_ENV,
-    );
-    expect(jpegRes.status).toBe(200);
+        TEST_ENV,
+      );
+
+    // JPEG -> opaque: true
+    expect((await post('?w=10', makeJpegHeader(20, 20))).status).toBe(200);
     expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: true }));
 
-    const pngRes = await app.request(
-      'http://localhost/resize?w=10',
-      {
-        method: 'POST',
-        headers: {
-          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
-          'Content-Type': 'application/octet-stream',
-        },
-        body: makePngHeader(20, 20),
-      },
-      TEST_ENV,
-    );
-    expect(pngRes.status).toBe(200);
+    // Opaque RGB PNG (colorType 2 + IDAT, no tRNS) -> opaque: true
+    expect(
+      (await post('?w=10', makePngWithChunks(20, 20, 2, [{ type: 'IDAT', len: 4 }]))).status,
+    ).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: true }));
+
+    // Opaque Grayscale PNG (colorType 0 + IDAT, no tRNS) -> opaque: true
+    expect(
+      (await post('?w=10', makePngWithChunks(20, 20, 0, [{ type: 'IDAT', len: 4 }]))).status,
+    ).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: true }));
+
+    // RGB PNG with tRNS before IDAT -> opaque: false
+    expect(
+      (
+        await post(
+          '?w=10',
+          makePngWithChunks(20, 20, 2, [
+            { type: 'tRNS', len: 6 },
+            { type: 'IDAT', len: 4 },
+          ]),
+        )
+      ).status,
+    ).toBe(200);
     expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: false }));
 
-    const webpRes = await app.request(
-      'http://localhost/resize?w=10',
-      {
-        method: 'POST',
-        headers: {
-          'X-Api-Key': TEST_ENV.RESIZE_API_KEY,
-          'Content-Type': 'application/octet-stream',
-        },
-        body: makeVp8xWebpHeader(20, 20),
-      },
-      TEST_ENV,
-    );
-    expect(webpRes.status).toBe(200);
+    // RGBA PNG (colorType 6) -> opaque: false
+    expect(
+      (await post('?w=10', makePngWithChunks(20, 20, 6, [{ type: 'IDAT', len: 4 }]))).status,
+    ).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: false }));
+
+    // Opaque VP8X WebP (no alpha bit, no animation bit) -> opaque: true
+    expect((await post('?w=10', makeVp8xWebpHeader(20, 20, 0x00))).status).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: true }));
+
+    // Alpha-flagged VP8X WebP (0x10) -> opaque: false
+    expect((await post('?w=10', makeVp8xWebpHeader(20, 20, 0x10))).status).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: false }));
+
+    // Animated VP8X WebP with static-frame opt-in (page=0) -> opaque: false (conservative)
+    expect((await post('?w=10&page=0', makeVp8xWebpHeader(20, 20, 0x02))).status).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: false }));
+
+    // Opaque VP8L WebP (alpha_is_used = 0) -> opaque: true
+    expect((await post('?w=10', makeVp8lWebpHeader(20, 20, false))).status).toBe(200);
+    expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: true }));
+
+    // Alpha VP8L WebP (alpha_is_used = 1) -> opaque: false
+    expect((await post('?w=10', makeVp8lWebpHeader(20, 20, true))).status).toBe(200);
     expect(mockResize).toHaveBeenLastCalledWith(expect.objectContaining({ opaque: false }));
   });
 });

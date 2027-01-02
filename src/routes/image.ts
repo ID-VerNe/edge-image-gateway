@@ -17,6 +17,27 @@ import {
   buildVariantUrl,
 } from '../utils/transformParams';
 
+/**
+ * Lightweight RIFF/WEBP VP8X animation flag check (bit 1 `0x02` at byte 20)
+ * matching `readWebpHeader` in `workers/image-resize-worker/src/utils.ts`.
+ * Runs directly on `originBytes` with zero WASM allocations.
+ */
+const isAnimatedWebp = (bytes: Uint8Array): boolean =>
+  bytes.length >= 21 &&
+  bytes[0] === 0x52 &&
+  bytes[1] === 0x49 &&
+  bytes[2] === 0x46 &&
+  bytes[3] === 0x46 &&
+  bytes[8] === 0x57 &&
+  bytes[9] === 0x45 &&
+  bytes[10] === 0x42 &&
+  bytes[11] === 0x50 &&
+  bytes[12] === 0x56 &&
+  bytes[13] === 0x50 &&
+  bytes[14] === 0x38 &&
+  bytes[15] === 0x58 &&
+  (bytes[20] & 0x02) !== 0;
+
 // @lat: [[image]]
 export const handleImageRequest = async (c: Context<AppEnvironment>) => {
   const reqUrl = new URL(c.req.url);
@@ -188,10 +209,9 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
     // 输入格式不被后端支持（415）或超出解码上限（413）：同样回原图，但与故障
     // 不同——重试结果永远一样，所以给 1 天缓存（不写 R2）避免每次回源重算。
     let resizeUnsupported = false;
-    // 跳过缩放原因：unsupported-input（gif/svg/avif）或 unconfigured（未配置可用缩放后端）
-    let resizeSkipReason: 'unsupported-input' | 'unconfigured' | null = resizeSkipped
-      ? 'unsupported-input'
-      : null;
+    // 跳过缩放原因：unsupported-input（gif/svg/avif）、animated-webp（动图默认透传）或 unconfigured（未配置可用缩放后端）
+    let resizeSkipReason: 'unsupported-input' | 'animated-webp' | 'unconfigured' | null =
+      resizeSkipped ? 'unsupported-input' : null;
     // service binding 分支已经把源图读进内存，回原图时可直接复用，省一次 GitHub egress
     let originBytesCache: Uint8Array | null = null;
     const ghPath = path.replace(/^\/+/, '');
@@ -247,14 +267,31 @@ export const handleImageRequest = async (c: Context<AppEnvironment>) => {
               // Service Binding 分支：需要完整 body（服务绑定 fetch 的流式 body 支持不稳定）
               const originBytes = new Uint8Array(await originResp.arrayBuffer());
               originBytesCache = originBytes;
-              finalResponse = await c.env.IMAGE_RESIZE_WORKER!.fetch(resizeUrl.toString(), {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/octet-stream',
-                  ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
-                },
-                body: originBytes,
-              });
+
+              // 动图 WebP 默认透传原图，避免单帧解码器把动图压扁成静态帧并固化到 R2；
+              // 调用方显式传 page=0（或 frame=1）时才放行首帧静图提取。
+              if (isWebp && transform.page !== 0 && isAnimatedWebp(originBytes)) {
+                resizeSkipReason = 'animated-webp';
+                finalResponse = new Response(originBytes, {
+                  status: 200,
+                  headers: originResp.headers,
+                });
+              } else {
+                finalResponse = await c.env.IMAGE_RESIZE_WORKER!.fetch(resizeUrl.toString(), {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/octet-stream',
+                    ...(c.env.RESIZE_API_KEY ? { 'X-Api-Key': c.env.RESIZE_API_KEY } : {}),
+                  },
+                  body: originBytes,
+                });
+                if (
+                  finalResponse.ok &&
+                  finalResponse.headers.get('X-Resize-Skipped') === 'animated-webp'
+                ) {
+                  resizeSkipReason = 'animated-webp';
+                }
+              }
             }
 
             if (!finalResponse.ok) {

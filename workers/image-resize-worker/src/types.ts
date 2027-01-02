@@ -67,14 +67,12 @@ export interface ResizeRequest {
   unsharpRadius?: number;
   /** Unsharp threshold 0-255. Default 0. */
   unsharpThreshold?: number;
+  /** Static-frame extraction opt-in for animated WebP (0 = first frame). */
+  page?: number;
 }
 
 export interface DecodedImage {
   data: Uint8Array; // RGBA, 4 bytes/pixel
   width: number;
   height: number;
-}
-
-export interface ResizeError {
-  error: string;
 }
