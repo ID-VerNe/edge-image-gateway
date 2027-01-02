@@ -32,12 +32,17 @@ pre-decode bounds & param check
 ```bash
 pnpm install
 pnpm build:wasm         # rebuild src/resize/convolve_simd.wasm (deterministic, Node-only)
+pnpm check:wasm         # verify committed convolve_simd.wasm matches build-convolve-wasm.mjs
 pnpm typecheck          # tsc --noEmit
 pnpm check:bundle       # wrangler deploy --config wrangler.ci.toml --dry-run
 pnpm test:php           # php test/resize_php_test.php (requires PHP 8.3+ with gd)
 pnpm dev                # wrangler dev (local)
-pnpm deploy             # wrangler deploy
+pnpm deploy             # wrangler deploy (manual)
 ```
+
+In production, `.github/workflows/deploy.yml` automatically deploys `img-resize-worker` first
+(using `wrangler deploy --config wrangler.ci.toml --keep-vars` so existing Worker secrets and vars
+stay intact), before deploying `resize-proxy` and the root `img-proxy` gateway.
 
 ## Authentication
 

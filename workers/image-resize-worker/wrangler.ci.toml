@@ -1,6 +1,9 @@
-# CI-only Wrangler configuration for bundle dry-run verification.
-# Contains no secrets; local development uses the gitignored wrangler.toml.
+# CI & production CD Wrangler configuration for img-resize-worker.
+# Invoked internally by img-proxy via Service Binding (IMAGE_RESIZE_WORKER).
+# Contains no secrets; deploy with `--keep-vars` to preserve production secrets/vars.
+# Local development uses the gitignored wrangler.toml.
 
 name = "img-resize-worker"
 main = "src/index.ts"
+workers_dev = false
 compatibility_date = "2024-05-31"

@@ -1,7 +1,11 @@
-# CI-only Wrangler configuration for bundle dry-run verification.
-# Contains no secrets; local development uses the gitignored wrangler.toml.
+# CI & production CD Wrangler configuration for resize-proxy.
+# Contains no secrets; deploy with `--keep-vars` to preserve production secrets/vars
+# (RESIZE_API_KEY, RESIZE_PHP_BACKEND, RESIZE_CHALLENGE_DOMAIN, optional bridge settings).
+# Local development uses the gitignored wrangler.toml.
 
 name = "resize-proxy"
 main = "src/index.ts"
+workers_dev = false
 compatibility_date = "2024-05-31"
 compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "resize-proxy.yuuverne.site", custom_domain = true }]
