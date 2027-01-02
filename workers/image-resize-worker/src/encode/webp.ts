@@ -83,15 +83,6 @@ const loadWebpEnc = createLazyLoader(async (): Promise<WebpEncModule> => {
   }
 });
 
-/**
- * Idempotently initialise the WebP encoder WASM module. Safe to call on
- * every request — the first caller triggers init, subsequent callers await
- * the same promise. Tries SIMD first, falls back to non-SIMD.
- */
-export async function ensureWebpEncInit(): Promise<void> {
-  await loadWebpEnc();
-}
-
 export interface WebpEncodeOpts {
   quality?: number;
   lossless?: boolean;

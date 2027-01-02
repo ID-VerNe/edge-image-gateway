@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectFormat, readWebpDimensions } from '../../workers/image-resize-worker/src/utils';
+import { detectFormat, readWebpHeader } from '../../workers/image-resize-worker/src/utils';
 
 /** Build a minimal RIFF/WEBP container around a given image chunk. */
 function riff(chunkType: string, payload: number[]): Uint8Array {
@@ -100,43 +100,51 @@ describe('detectFormat', () => {
   });
 });
 
-describe('readWebpDimensions', () => {
-  it('reads VP8X canvas size', () => {
-    expect(readWebpDimensions(vp8x(508, 1023))).toEqual({
+describe('readWebpHeader', () => {
+  it('reads VP8X canvas size, animated flag, and opacity', () => {
+    expect(readWebpHeader(vp8x(508, 1023))).toEqual({
       width: 508,
       height: 1023,
+      animated: false,
+      opaque: true,
     });
   });
 
-  it('reads lossy VP8 size', () => {
-    expect(readWebpDimensions(vp8(1200, 1800))).toEqual({
+  it('reads lossy VP8 size as non-animated and opaque', () => {
+    expect(readWebpHeader(vp8(1200, 1800))).toEqual({
       width: 1200,
       height: 1800,
+      animated: false,
+      opaque: true,
     });
   });
 
-  it('reads lossless VP8L size', () => {
-    expect(readWebpDimensions(vp8l(800, 1200))).toEqual({
+  it('reads lossless VP8L size as non-animated and opaque when alpha bit is clear', () => {
+    expect(readWebpHeader(vp8l(800, 1200))).toEqual({
       width: 800,
       height: 1200,
+      animated: false,
+      opaque: true,
     });
   });
 
   it('handles the 16383px ceiling of the 14-bit fields', () => {
-    expect(readWebpDimensions(vp8(16383, 16383))).toEqual({
+    expect(readWebpHeader(vp8(16383, 16383))).toEqual({
       width: 16383,
       height: 16383,
+      animated: false,
+      opaque: true,
     });
   });
 
   it('returns null when the VP8 start code is missing', () => {
     const broken = vp8(100, 100);
     broken[23] = 0x00;
-    expect(readWebpDimensions(broken)).toBeNull();
+    expect(readWebpHeader(broken)).toBeNull();
   });
 
   it('returns null for unknown chunk types and short buffers', () => {
-    expect(readWebpDimensions(riff('ALPH', new Array(20).fill(0)))).toBeNull();
-    expect(readWebpDimensions(new Uint8Array(12))).toBeNull();
+    expect(readWebpHeader(riff('ALPH', new Array(20).fill(0)))).toBeNull();
+    expect(readWebpHeader(new Uint8Array(12))).toBeNull();
   });
 });

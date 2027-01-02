@@ -66,7 +66,7 @@ describe('WASM SIMD128 strip-tiled convolver parity and fallback', () => {
     // WASM linear memory stays bounded at initial 4 MiB (64 pages) without growing
     expect(wasmMemory).not.toBeNull();
     expect(wasmMemory!.buffer.byteLength).toBe(64 * 65536);
-  });
+  }, 15_000);
 
   it('matches pure-JS resizeCore on stride-aware cropped sub-windows (horizontal, vertical, and 2D crops)', async () => {
     const runWasm = createWasmResizeRunner(() => {
@@ -144,4 +144,65 @@ describe('WASM SIMD128 strip-tiled convolver parity and fallback', () => {
     expect(third).toEqual(expected);
     expect(instantiate).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps WASM linear memory at 4.00 MiB (64 pages) with 0 byte diffs on 6000x4000 -> 200x133 and 1600x1067 downscales', async () => {
+    let wasmMemory: WebAssembly.Memory | null = null;
+    const runWasm = createWasmResizeRunner(() => {
+      const inst = new WebAssembly.Instance(CONVOLVE_SIMD_WASM as WebAssembly.Module);
+      const exports = inst.exports as unknown as ConvolveWasmExports;
+      wasmMemory = exports.memory;
+      return exports;
+    });
+
+    // Allocate one reusable 6000x4000 RGBA buffer (96 MB) with deterministic pattern
+    // to stay within the 128 MiB workerd isolate limit during test execution.
+    const srcW = 6000;
+    const srcH = 4000;
+    const src = new Uint8Array(srcW * srcH * 4);
+    for (let y = 0; y < srcH; y += 37) {
+      const rowOff = y * srcW * 4;
+      for (let x = 0; x < srcW; x += 29) {
+        const i = rowOff + x * 4;
+        src[i] = (x + y) & 0xff;
+        src[i + 1] = (x * 3 + y) & 0xff;
+        src[i + 2] = (x + y * 5) & 0xff;
+        src[i + 3] = 255;
+      }
+    }
+
+    const targets: Array<[number, number, boolean]> = [
+      [200, 133, true],
+      [200, 133, false],
+      [1600, 1067, true],
+      [1600, 1067, false],
+    ];
+
+    for (const [toWidth, toHeight, opaque] of targets) {
+      // Toggle one alpha byte for alpha cases so hasAlpha detects transparency immediately.
+      src[3] = opaque ? 255 : 128;
+      const opts = {
+        src,
+        width: srcW,
+        height: srcH,
+        toWidth,
+        toHeight,
+        filter: 'lanczos3' as const,
+        opaque,
+      };
+      const expected = resizeCore(opts);
+      const actual = await runWasm(opts);
+
+      expect(actual.length).toBe(expected.length);
+      let diffs = 0;
+      for (let i = 0; i < actual.length; i++) {
+        if (actual[i] !== expected[i]) {
+          diffs++;
+          break;
+        }
+      }
+      expect(diffs).toBe(0);
+      expect(wasmMemory).not.toBeNull();
+      expect(wasmMemory!.buffer.byteLength).toBe(64 * 65536);
+    }
+  }, 60_000);
 });

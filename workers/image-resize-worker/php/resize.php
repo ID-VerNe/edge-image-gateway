@@ -244,6 +244,41 @@ function applyExifOrientation(GdImage $src, int $orientation): GdImage {
     }
 }
 
+/**
+ * Map a crop rectangle defined in upright (post-EXIF-orientation) coordinates
+ * back to raw sensor coordinates (`$rawW x $rawH`) for EXIF orientations 1–8.
+ *
+ * @return array{0:int,1:int,2:int,3:int} [$rawX, $rawY, $rawCropW, $rawCropH]
+ */
+function mapUprightCropToRaw(
+    int $x,
+    int $y,
+    int $w,
+    int $h,
+    int $rawW,
+    int $rawH,
+    int $orientation
+): array {
+    switch ($orientation) {
+        case 2:
+            return [$rawW - $x - $w, $y, $w, $h];
+        case 3:
+            return [$rawW - $x - $w, $rawH - $y - $h, $w, $h];
+        case 4:
+            return [$x, $rawH - $y - $h, $w, $h];
+        case 5:
+            return [$y, $x, $h, $w];
+        case 6:
+            return [$y, $rawH - $x - $w, $h, $w];
+        case 7:
+            return [$rawW - $y - $h, $rawH - $x - $w, $h, $w];
+        case 8:
+            return [$rawW - $y - $h, $x, $h, $w];
+        default:
+            return [$x, $y, $w, $h];
+    }
+}
+
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
 if ($API_KEY === '') {
@@ -341,17 +376,17 @@ if ($imgInfo !== false) {
 // ─── Decode ──────────────────────────────────────────────────────────────────
 
 $src = null;
+$rawW = 0;
+$rawH = 0;
 $srcW = 0;
 $srcH = 0;
+$orientation = 1;
 $hasAlpha = false;
 
 if ($fmt === 'jpeg') {
     $orientation = readJpegOrientation($imageBytes);
     $src = @imagecreatefromstring($imageBytes);
     if (!$src) jsonError('jpeg decode failed', 422);
-    if ($orientation > 1) {
-        $src = applyExifOrientation($src, $orientation);
-    }
 } elseif ($fmt === 'png') {
     $src = @imagecreatefromstring($imageBytes);
     if (!$src) jsonError('png decode failed', 422);
@@ -363,14 +398,20 @@ if ($fmt === 'jpeg') {
 }
 unset($imageBytes);
 
-$srcW = imagesx($src);
-$srcH = imagesy($src);
+$rawW = imagesx($src);
+$rawH = imagesy($src);
 
-// Check input bounds
-if ($srcW > MAX_DIM || $srcH > MAX_DIM || ($srcW * $srcH) > MAX_INPUT_PIXELS) {
+// Check input bounds on raw decoded dimensions
+if ($rawW > MAX_DIM || $rawH > MAX_DIM || ($rawW * $rawH) > MAX_INPUT_PIXELS) {
     imagedestroy($src);
-    jsonError("input image too large: {$srcW}x{$srcH}", 413, ['X-Resize-Error' => 'input-too-large']);
+    jsonError("input image too large: {$rawW}x{$rawH}", 413, ['X-Resize-Error' => 'input-too-large']);
 }
+
+// Compute upright source dimensions for target/gravity calculation and response headers
+$needsExifOrient = ($fmt === 'jpeg' && $orientation > 1);
+$swappedOrientation = ($needsExifOrient && $orientation >= 5 && $orientation <= 8);
+$srcW = $swappedOrientation ? $rawH : $rawW;
+$srcH = $swappedOrientation ? $rawW : $rawH;
 
 // ─── Compute target & gravity-anchored source crop ───────────────────────────
 
@@ -514,31 +555,73 @@ if ($tW > MAX_DIM || $tH > MAX_DIM) {
 // ─── Resize ──────────────────────────────────────────────────────────────────
 
 $targetPx = $tW * $tH;
-$isFullFrame = ($srcX === 0 && $srcY === 0 && $cropW === $srcW && $cropH === $srcH);
+$rawPx = $rawW * $rawH;
+// Defer EXIF orientation until after crop/downscale and freeing $src when
+// targetPx <= rawPx; for enlarge=1 upscales (targetPx > rawPx), orient the
+// smaller source buffer before scaling.
+$deferExifOrient = ($needsExifOrient && $targetPx <= $rawPx);
 
-// If no crop or resize needed, output directly
-if ($isFullFrame && $tW === $srcW && $tH === $srcH) {
-    $dst = $src;
-} else {
-    $dst = imagecreatetruecolor($tW, $tH);
-    if (!$dst) {
-        imagedestroy($src);
-        jsonError('failed to create destination image', 500);
-    }
-    if ($hasAlpha) {
-        imagealphablending($dst, false);
-        imagesavealpha($dst, true);
+if ($needsExifOrient && !$deferExifOrient) {
+    $src = applyExifOrientation($src, $orientation);
+}
+
+if ($deferExifOrient) {
+    [$rawCropX, $rawCropY, $rawCropW, $rawCropH] = mapUprightCropToRaw(
+        $srcX,
+        $srcY,
+        $cropW,
+        $cropH,
+        $rawW,
+        $rawH,
+        $orientation
+    );
+    $rawTW = $swappedOrientation ? $tH : $tW;
+    $rawTH = $swappedOrientation ? $tW : $tH;
+    $isRawFullFrame = ($rawCropX === 0 && $rawCropY === 0 && $rawCropW === $rawW && $rawCropH === $rawH);
+
+    if ($isRawFullFrame && $rawTW === $rawW && $rawTH === $rawH) {
+        // Full-frame quality-only path: orient $src directly without an extra resample.
+        $dst = applyExifOrientation($src, $orientation);
     } else {
-        // Fill with white background (JPEG input, no transparency)
+        $dst = imagecreatetruecolor($rawTW, $rawTH);
+        if (!$dst) {
+            imagedestroy($src);
+            jsonError('failed to create destination image', 500);
+        }
         $bg = imagecolorallocate($dst, 255, 255, 255);
         imagefill($dst, 0, 0, $bg);
+        imagecopyresampled($dst, $src, 0, 0, $rawCropX, $rawCropY, $rawTW, $rawTH, $rawCropW, $rawCropH);
+        // Destroy full-resolution $src before orienting $dst so two full bitmaps never coexist.
+        imagedestroy($src);
+        $dst = applyExifOrientation($dst, $orientation);
     }
-    imagecopyresampled($dst, $src, 0, 0, $srcX, $srcY, $tW, $tH, $cropW, $cropH);
+} else {
+    $isFullFrame = ($srcX === 0 && $srcY === 0 && $cropW === $srcW && $cropH === $srcH);
 
-    // ─── Unsharp mask (only for ≤8MP target) ────────────────────────────────
-    // GD doesn't have a built-in unsharp mask, so we skip this for now.
-    // A simple unsharp mask can be implemented with imageconvolution() if needed.
-    imagedestroy($src);
+    // If no crop or resize needed, output directly
+    if ($isFullFrame && $tW === $srcW && $tH === $srcH) {
+        $dst = $src;
+    } else {
+        $dst = imagecreatetruecolor($tW, $tH);
+        if (!$dst) {
+            imagedestroy($src);
+            jsonError('failed to create destination image', 500);
+        }
+        if ($hasAlpha) {
+            imagealphablending($dst, false);
+            imagesavealpha($dst, true);
+        } else {
+            // Fill with white background (JPEG input, no transparency)
+            $bg = imagecolorallocate($dst, 255, 255, 255);
+            imagefill($dst, 0, 0, $bg);
+        }
+        imagecopyresampled($dst, $src, 0, 0, $srcX, $srcY, $tW, $tH, $cropW, $cropH);
+
+        // ─── Unsharp mask (only for ≤8MP target) ────────────────────────────────
+        // GD doesn't have a built-in unsharp mask, so we skip this for now.
+        // A simple unsharp mask can be implemented with imageconvolution() if needed.
+        imagedestroy($src);
+    }
 }
 
 // ─── Encode WebP ─────────────────────────────────────────────────────────────

@@ -61,11 +61,24 @@ export function detectFormat(bytes: Uint8Array): InputFormat | null {
   return null;
 }
 
+export interface PngHeaderInfo {
+  width: number;
+  height: number;
+  colorType: number;
+  opaque: boolean;
+}
+
+const MAX_PNG_PREFLIGHT_CHUNKS = 256;
+
 /**
- * Read PNG dimensions from the 24-byte signature + IHDR header without decoding.
- * Returns null if truncated, missing the PNG signature/IHDR chunk, or zero-sized.
+ * Read PNG dimensions, IHDR colorType, and pre-IDAT opacity from container headers
+ * without decoding pixel data.
+ *
+ * Returns `opaque: true` only when IHDR `colorType` is 0 (grayscale) or 2 (RGB),
+ * chunk framing before `IDAT` is valid, and no `tRNS` chunk precedes `IDAT`.
+ * Truncated/malformed pre-IDAT chunks conservatively yield `opaque: false`.
  */
-export function readPngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+export function readPngHeader(bytes: Uint8Array): PngHeaderInfo | null {
   if (bytes.length < 24) return null;
   // 8-byte PNG signature
   if (
@@ -94,25 +107,90 @@ export function readPngDimensions(bytes: Uint8Array): { width: number; height: n
   const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
   const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
   if (width === 0 || height === 0) return null;
-  return { width, height };
+
+  const colorType = bytes.length > 25 ? bytes[25] : -1;
+  let opaque = false;
+
+  // Only grayscale (0) and truecolor RGB (2) can be opaque without alpha channels,
+  // provided valid chunk framing reaches IDAT without a tRNS transparency chunk.
+  if ((colorType === 0 || colorType === 2) && bytes.length >= 33) {
+    let offset = 33; // 8-byte sig + 4 len + 4 'IHDR' + 13 payload + 4 CRC
+    for (let chunks = 0; chunks < MAX_PNG_PREFLIGHT_CHUNKS; chunks++) {
+      if (offset + 8 > bytes.length) break;
+      const chunkLen =
+        ((bytes[offset] << 24) |
+          (bytes[offset + 1] << 16) |
+          (bytes[offset + 2] << 8) |
+          bytes[offset + 3]) >>>
+        0;
+      const t0 = bytes[offset + 4];
+      const t1 = bytes[offset + 5];
+      const t2 = bytes[offset + 6];
+      const t3 = bytes[offset + 7];
+
+      // 'tRNS' -> transparency present
+      if (t0 === 0x74 && t1 === 0x52 && t2 === 0x4e && t3 === 0x53) {
+        opaque = false;
+        break;
+      }
+      // 'IDAT' -> reached image data with valid framing and no tRNS
+      if (t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) {
+        if (chunkLen <= 0x7fffffff && offset + 12 + chunkLen <= bytes.length) {
+          opaque = true;
+        }
+        break;
+      }
+      // 'IEND' before any IDAT -> malformed / no pixel stream
+      if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) {
+        opaque = false;
+        break;
+      }
+
+      if (chunkLen > 0x7fffffff || offset + 12 + chunkLen > bytes.length) {
+        opaque = false;
+        break;
+      }
+      offset += 12 + chunkLen;
+    }
+  }
+
+  return { width, height, colorType, opaque };
 }
 
 /**
- * Read JPEG dimensions by scanning SOF0..SOF15 markers (excluding DHT 0xC4,
- * JPG 0xC8, and DAC 0xCC) and stopping at SOS (0xDA) or EOI (0xD9).
- * Returns null if the stream is truncated, malformed, or has no readable SOF.
+ * Read PNG dimensions from the 24-byte signature + IHDR header without decoding.
+ * Returns null if truncated, missing the PNG signature/IHDR chunk, or zero-sized.
  */
-export function readJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+export function readPngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  const header = readPngHeader(bytes);
+  return header ? { width: header.width, height: header.height } : null;
+}
 
+export interface JpegHeaderInfo {
+  dimensions: { width: number; height: number } | null;
+  orientation: number;
+}
+
+/**
+ * Single-pass JPEG header scanner that extracts both SOF dimensions and EXIF
+ * Orientation (1–8) from APP1 segments before SOS (0xDA) or EOI (0xD9).
+ * Stops early once both the first SOF marker and a valid EXIF orientation are found.
+ */
+export function readJpegHeader(bytes: Uint8Array): JpegHeaderInfo {
+  const result: JpegHeaderInfo = { dimensions: null, orientation: 1 };
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return result;
+
+  let foundSof = false;
+  let foundOrientation = false;
   let offset = 2;
+
   while (offset < bytes.length) {
     // Markers must begin with 0xFF; skip any 0xFF fill bytes.
-    if (bytes[offset] !== 0xff) return null;
+    if (bytes[offset] !== 0xff) return result;
     while (offset < bytes.length && bytes[offset] === 0xff) {
       offset++;
     }
-    if (offset >= bytes.length) return null;
+    if (offset >= bytes.length) return result;
 
     const marker = bytes[offset++];
 
@@ -122,30 +200,53 @@ export function readJpegDimensions(bytes: Uint8Array): { width: number; height: 
     }
     // Byte-stuffed 0x00 outside entropy-coded data, EOI, or SOS: stop scanning
     if (marker === 0x00 || marker === 0xd9 || marker === 0xda) {
-      return null;
+      return result;
     }
 
     // All remaining markers carry a 2-byte big-endian segment length (including the 2 length bytes)
-    if (offset + 2 > bytes.length) return null;
+    if (offset + 2 > bytes.length) return result;
     const segLen = (bytes[offset] << 8) | bytes[offset + 1];
-    if (segLen < 2 || offset + segLen > bytes.length) return null;
+    if (segLen < 2 || offset + segLen > bytes.length) return result;
 
-    // SOF0..SOF15 (0xC0..0xCF), excluding DHT (0xC4), JPG (0xC8), DAC (0xCC)
-    const isSof =
-      marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (!foundSof) {
+      // SOF0..SOF15 (0xC0..0xCF), excluding DHT (0xC4), JPG (0xC8), DAC (0xCC)
+      const isSof =
+        marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) {
+        foundSof = true;
+        if (segLen >= 7 && offset + 7 <= bytes.length) {
+          const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+          const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+          if (width > 0 && height > 0) {
+            result.dimensions = { width, height };
+          }
+        }
+        if (foundOrientation) return result;
+      }
+    }
 
-    if (isSof) {
-      if (segLen < 7 || offset + 7 > bytes.length) return null;
-      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
-      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
-      if (width === 0 || height === 0) return null;
-      return { width, height };
+    if (!foundOrientation && marker === 0xe1) {
+      const orientation = parseExifOrientationFromApp1(bytes, offset + 2, segLen - 2);
+      if (orientation !== null) {
+        result.orientation = orientation;
+        foundOrientation = true;
+        if (foundSof) return result;
+      }
     }
 
     offset += segLen;
   }
 
-  return null;
+  return result;
+}
+
+/**
+ * Read JPEG dimensions by scanning SOF0..SOF15 markers (excluding DHT 0xC4,
+ * JPG 0xC8, and DAC 0xCC) and stopping at SOS (0xDA) or EOI (0xD9).
+ * Returns null if the stream is truncated, malformed, or has no readable SOF.
+ */
+export function readJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  return readJpegHeader(bytes).dimensions;
 }
 
 /**
@@ -218,33 +319,7 @@ function parseExifOrientationFromApp1(
  * Returns 1 (normal) if missing, malformed, or not a JPEG.
  */
 export function readJpegOrientation(bytes: Uint8Array): number {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
-
-  let offset = 2;
-  while (offset < bytes.length) {
-    if (bytes[offset] !== 0xff) return 1;
-    while (offset < bytes.length && bytes[offset] === 0xff) {
-      offset++;
-    }
-    if (offset >= bytes.length) return 1;
-
-    const marker = bytes[offset++];
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
-    if (marker === 0x00 || marker === 0xd9 || marker === 0xda) return 1;
-
-    if (offset + 2 > bytes.length) return 1;
-    const segLen = (bytes[offset] << 8) | bytes[offset + 1];
-    if (segLen < 2 || offset + segLen > bytes.length) return 1;
-
-    if (marker === 0xe1) {
-      const orientation = parseExifOrientationFromApp1(bytes, offset + 2, segLen - 2);
-      if (orientation !== null) return orientation;
-    }
-
-    offset += segLen;
-  }
-
-  return 1;
+  return readJpegHeader(bytes).orientation;
 }
 
 function flipHorizontalInPlace(px: Uint32Array, width: number, height: number): void {
@@ -381,23 +456,61 @@ export function applyExifOrientation(img: DecodedImage, orientation: number): De
   }
 }
 
+/**
+ * Map a crop rectangle defined in upright (post-EXIF-orientation) coordinates
+ * back to raw sensor coordinates (`rawW x rawH`) for EXIF orientations 1–8.
+ *
+ * Allows cropping and downscaling in raw sensor space before running
+ * `applyExifOrientation` on the much smaller output buffer.
+ */
+export function mapUprightCropToRaw(
+  crop: CropRect,
+  rawW: number,
+  rawH: number,
+  orientation: number,
+): CropRect {
+  const { x, y, w, h } = crop;
+  switch (orientation) {
+    case 2:
+      return { x: rawW - x - w, y, w, h };
+    case 3:
+      return { x: rawW - x - w, y: rawH - y - h, w, h };
+    case 4:
+      return { x, y: rawH - y - h, w, h };
+    case 5:
+      return { x: y, y: x, w: h, h: w };
+    case 6:
+      return { x: y, y: rawH - x - w, w: h, h: w };
+    case 7:
+      return { x: rawW - y - h, y: rawH - x - w, w: h, h: w };
+    case 8:
+      return { x: rawW - y - h, y: x, w: h, h: w };
+    default:
+      return { x, y, w, h };
+  }
+}
+
 export interface WebpHeaderInfo {
   width: number;
   height: number;
   animated: boolean;
+  opaque: boolean;
 }
 
 /**
- * Read WebP canvas dimensions and animation flag from the container header without decoding.
+ * Read WebP canvas dimensions, animation flag, and opacity flag from the container
+ * header without decoding.
  *
  * Needed because the libwebp decoder allocates the full RGBA frame before we
  * can call assertInputWithinBounds — a 54MP WebP (6000×9000) costs 206MB and
  * OOMs the 128MB isolate *during* decode. Parsing the header first lets us
- * reject oversized input with 413 before any allocation and safely passthrough
- * static no-op WebP requests without bypassing animated WebP first-frame decode.
+ * reject oversized input with 413 before any allocation, skip full-frame alpha
+ * scans on opaque WebP inputs, and safely passthrough animated or static no-op
+ * WebP requests.
  *
- * Handles VP8X (extended/animated canvas; bit 1 `0x02` at byte 20 indicates animation),
- * VP8 (lossy), and VP8L (lossless).
+ * Handles VP8X (extended/animated canvas; bit 1 `0x02` at byte 20 indicates animation,
+ * bit 4 `0x10` indicates alpha), VP8 (lossy, always opaque), and VP8L (lossless,
+ * bit 28 `alpha_is_used` at bytes 21..24).
  * Returns null if the header is malformed or the chunk type is unknown.
  */
 export function readWebpHeader(bytes: Uint8Array): WebpHeaderInfo | null {
@@ -405,12 +518,13 @@ export function readWebpHeader(bytes: Uint8Array): WebpHeaderInfo | null {
   const fourcc = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
 
   if (fourcc === 'VP8X') {
-    // byte 20 bit 1 (0x02) = Animation flag
+    // byte 20 bit 1 (0x02) = Animation flag, bit 4 (0x10) = Alpha flag
     const animated = (bytes[20] & 0x02) !== 0;
+    const hasAlphaFlag = (bytes[20] & 0x10) !== 0;
     // bytes 24..26 = canvasWidth-1 (24-bit LE), 27..29 = canvasHeight-1
     const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
     const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-    return { width: w, height: h, animated };
+    return { width: w, height: h, animated, opaque: !animated && !hasAlphaFlag };
   }
 
   if (fourcc === 'VP8 ') {
@@ -419,29 +533,22 @@ export function readWebpHeader(bytes: Uint8Array): WebpHeaderInfo | null {
     const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
     const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
     if (width === 0 || height === 0) return null;
-    return { width, height, animated: false };
+    return { width, height, animated: false, opaque: true };
   }
 
   if (fourcc === 'VP8L') {
     if (bytes[20] !== 0x2f) return null;
     const bits = (bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)) >>> 0;
+    const alphaIsUsed = (bits & (1 << 28)) !== 0;
     return {
       width: (bits & 0x3fff) + 1,
       height: ((bits >>> 14) & 0x3fff) + 1,
       animated: false,
+      opaque: !alphaIsUsed,
     };
   }
 
   return null;
-}
-
-/**
- * Read WebP canvas dimensions from the container header without decoding.
- * Preserves `{ width, height }` return shape for callers that do not need `animated`.
- */
-export function readWebpDimensions(bytes: Uint8Array): { width: number; height: number } | null {
-  const header = readWebpHeader(bytes);
-  return header ? { width: header.width, height: header.height } : null;
 }
 
 export class ResizeValidationError extends Error {
@@ -508,28 +615,55 @@ function computeCropOffsetY(srcH: number, cropH: number, gravity: Gravity): numb
   return Math.floor(maxY / 2);
 }
 
+interface ValidatedTargetParams {
+  enlarge: boolean;
+  gravity: Gravity;
+  dpr: number;
+  hasW: boolean;
+  hasH: boolean;
+  scaledW: number | undefined;
+  scaledH: number | undefined;
+  qualityOnly: boolean;
+}
+
 /**
- * Validate source-independent transform parameters before decoding so invalid
- * requests fail with HTTP 422 even when header dimensions are unavailable.
+ * Shared target parameter validation helper used by both pre-decode
+ * (`validateTargetParams`) and post-decode (`computeTarget`) paths so HTTP 422
+ * validation rules and error precedence stay identical.
  */
-export function validateTargetParams(
+function parseValidatedTargetParams(
   targetW: number | undefined,
   targetH: number | undefined,
   fit: FitMode,
   options?: ComputeTargetOptions,
-): void {
+  sourceDims?: { srcW: number; srcH: number },
+): ValidatedTargetParams {
   const enlarge = options?.enlarge === true;
   const allowQualityOnly = options?.allowQualityOnly === true;
-  normalizeAndValidateGravity(options?.gravity);
+  const gravity = normalizeAndValidateGravity(options?.gravity);
   const dpr = validateDpr(options?.dpr);
+
+  if (sourceDims && (sourceDims.srcW <= 0 || sourceDims.srcH <= 0)) {
+    throw new ResizeValidationError('invalid source dimensions', 422);
+  }
+
   const hasW = targetW !== undefined;
   const hasH = targetH !== undefined;
 
   if (!hasW && !hasH) {
-    if (!allowQualityOnly) {
-      throw new ResizeValidationError('width or height required', 422);
+    if (allowQualityOnly) {
+      return {
+        enlarge,
+        gravity,
+        dpr,
+        hasW: false,
+        hasH: false,
+        scaledW: undefined,
+        scaledH: undefined,
+        qualityOnly: true,
+      };
     }
-    return;
+    throw new ResizeValidationError('width or height required', 422);
   }
 
   if (
@@ -546,9 +680,35 @@ export function validateTargetParams(
   const scaledW = hasW ? targetW! * dpr : undefined;
   const scaledH = hasH ? targetH! * dpr : undefined;
 
+  return {
+    enlarge,
+    gravity,
+    dpr,
+    hasW,
+    hasH,
+    scaledW,
+    scaledH,
+    qualityOnly: false,
+  };
+}
+
+/**
+ * Validate source-independent transform parameters before decoding so invalid
+ * requests fail with HTTP 422 even when header dimensions are unavailable.
+ */
+export function validateTargetParams(
+  targetW: number | undefined,
+  targetH: number | undefined,
+  fit: FitMode,
+  options?: ComputeTargetOptions,
+): void {
+  const parsed = parseValidatedTargetParams(targetW, targetH, fit, options);
+  if (parsed.qualityOnly) return;
+
   if (
-    enlarge &&
-    ((hasW && Math.round(scaledW!) > MAX_DIM) || (hasH && Math.round(scaledH!) > MAX_DIM))
+    parsed.enlarge &&
+    ((parsed.hasW && Math.round(parsed.scaledW!) > MAX_DIM) ||
+      (parsed.hasH && Math.round(parsed.scaledH!) > MAX_DIM))
   ) {
     throw new ResizeValidationError(`target exceeds ${MAX_DIM}px`, 422);
   }
@@ -567,38 +727,12 @@ export function computeTarget(
   fit: FitMode,
   options?: ComputeTargetOptions,
 ): TargetSpec {
-  const enlarge = options?.enlarge === true;
-  const allowQualityOnly = options?.allowQualityOnly === true;
-  const gravity = normalizeAndValidateGravity(options?.gravity);
-  const dpr = validateDpr(options?.dpr);
+  const { enlarge, gravity, hasW, hasH, scaledW, scaledH, qualityOnly } =
+    parseValidatedTargetParams(targetW, targetH, fit, options, { srcW, srcH });
 
-  if (srcW <= 0 || srcH <= 0) {
-    throw new ResizeValidationError('invalid source dimensions', 422);
+  if (qualityOnly) {
+    return { w: srcW, h: srcH, crop: { x: 0, y: 0, w: srcW, h: srcH } };
   }
-
-  const hasW = targetW !== undefined;
-  const hasH = targetH !== undefined;
-
-  if (!hasW && !hasH) {
-    if (allowQualityOnly) {
-      return { w: srcW, h: srcH, crop: { x: 0, y: 0, w: srcW, h: srcH } };
-    }
-    throw new ResizeValidationError('width or height required', 422);
-  }
-
-  if (
-    (hasW && (!Number.isFinite(targetW) || targetW <= 0)) ||
-    (hasH && (!Number.isFinite(targetH) || targetH <= 0))
-  ) {
-    throw new ResizeValidationError('target dimensions must be >= 1', 422);
-  }
-
-  if (fit !== 'cover' && fit !== 'contain' && fit !== 'inside' && fit !== 'fill') {
-    throw new ResizeValidationError(`unsupported fit: ${fit}`, 422);
-  }
-
-  const scaledW = hasW ? targetW! * dpr : undefined;
-  const scaledH = hasH ? targetH! * dpr : undefined;
 
   const aspect = srcW / srcH;
   let w = 0;
