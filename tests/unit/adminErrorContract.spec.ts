@@ -111,7 +111,11 @@ describe('Admin API Error Contract & Client Recovery', () => {
       const res = await adminApp.fetch(
         new Request('https://localhost/api/cache/purge', {
           method: 'POST',
-          headers: { Cookie: cookie },
+          headers: {
+            Cookie: cookie,
+            Origin: 'https://localhost',
+            'Sec-Fetch-Site': 'same-origin',
+          },
         }),
         env,
         { waitUntil: () => {} } as any,

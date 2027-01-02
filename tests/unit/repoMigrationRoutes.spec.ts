@@ -366,7 +366,12 @@ describe('Repo migration routes, write-target validation & removed dead admin en
       const statsPurgeRes = await adminApp.fetch(
         new Request('https://localhost/api/stats/cache/purge', {
           method: 'POST',
-          headers: { Cookie: cookie },
+          headers: {
+            Cookie: cookie,
+            Origin: 'https://localhost',
+            'Sec-Fetch-Site': 'same-origin',
+            'Content-Type': 'application/json',
+          },
         }),
         env,
         { waitUntil: () => {} } as any,
@@ -376,7 +381,12 @@ describe('Repo migration routes, write-target validation & removed dead admin en
       const backfillRes = await adminApp.fetch(
         new Request('https://localhost/api/backfill/start', {
           method: 'POST',
-          headers: { Cookie: cookie },
+          headers: {
+            Cookie: cookie,
+            Origin: 'https://localhost',
+            'Sec-Fetch-Site': 'same-origin',
+            'Content-Type': 'application/json',
+          },
         }),
         env,
         { waitUntil: () => {} } as any,
