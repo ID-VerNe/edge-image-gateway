@@ -46,3 +46,17 @@ export function matchAllowedReferer(
 export function isStrictSignedPath(path: string): boolean {
   return path.startsWith('/private/') || path.startsWith('/draft/') || path.startsWith('/raw/');
 }
+
+/**
+ * Check whether a normalized path is an exact Admin route (/admin or /admin/*).
+ */
+export function isAdminRoutePath(path: string): boolean {
+  return path === '/admin' || path.startsWith('/admin/');
+}
+
+/**
+ * Check whether a normalized path is an Admin API route (/admin/api or /admin/api/*).
+ */
+export function isAdminApiRoutePath(path: string): boolean {
+  return path === '/admin/api' || path.startsWith('/admin/api/');
+}
