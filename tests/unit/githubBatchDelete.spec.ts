@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { githubService } from '../../src/services/github';
+import { GitHubRateLimitError, githubService } from '../../src/services/github';
 import type { ResolvedRepo } from '../../src/services/repoRouter';
 
 const REPO: ResolvedRepo = {
@@ -187,5 +187,127 @@ describe('GitHubService.deleteFilesBatch', () => {
     );
     const authRes = await githubService.deleteFilesBatch(['a/1.jpg', 'a/2.jpg'], REPO, 'msg');
     expect(authRes).toEqual({ ok: false, status: 401, fallbackEligible: false });
+  });
+
+  it('propagates rateLimited: true on HTTP 403 with X-RateLimit-Remaining: 0', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+        status: 403,
+        headers: { 'X-RateLimit-Remaining': '0' },
+      }),
+    );
+
+    const res = await githubService.deleteFilesBatch(['a/1.jpg'], REPO, 'msg');
+    expect(res).toEqual({
+      ok: false,
+      status: 403,
+      rateLimited: true,
+      fallbackEligible: false,
+    });
+  });
+});
+
+describe('GitHubService.putFilesBatch & getBlobBase64', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('putFilesBatch uploads blobs and creates a single non-force commit for multiple files', async () => {
+    const calls: Array<{ url: string; method: string; body?: any }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (method === 'POST' && url.endsWith('/git/blobs')) {
+        return jsonResponse({ sha: `blob-${calls.length}` }, 201);
+      }
+      if (method === 'GET' && url.endsWith('/git/ref/heads/main')) {
+        return jsonResponse({ object: { sha: 'head-1' } });
+      }
+      if (method === 'GET' && url.endsWith('/git/commits/head-1')) {
+        return jsonResponse({ tree: { sha: 'base-tree-1' } });
+      }
+      if (method === 'POST' && url.endsWith('/git/trees')) {
+        return jsonResponse({ sha: 'new-tree-1' }, 201);
+      }
+      if (method === 'POST' && url.endsWith('/git/commits')) {
+        return jsonResponse({ sha: 'new-commit-1' }, 201);
+      }
+      if (method === 'PATCH' && url.endsWith('/git/refs/heads/main')) {
+        return jsonResponse({ object: { sha: 'new-commit-1' } });
+      }
+      return jsonResponse({ message: 'unexpected' }, 500);
+    });
+
+    const result = await githubService.putFilesBatch(
+      [
+        { path: 'a.png', contentBase64: 'AQID' },
+        { path: 'b.png', contentBase64: 'BAUG' },
+      ],
+      REPO,
+      'Batch migrate 2 files',
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      status: 200,
+      commitSha: 'new-commit-1',
+      uploadedPaths: ['a.png', 'b.png'],
+      failedFiles: [],
+    });
+    const treeCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/git/trees'));
+    expect(treeCall?.body.tree).toHaveLength(2);
+    const patchCall = calls.find((c) => c.method === 'PATCH');
+    expect(patchCall?.body).toEqual({ sha: 'new-commit-1', force: false });
+  });
+
+  it('putFilesBatch returns rateLimited: true on HTTP 403 rate limit', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+        status: 403,
+        headers: { 'X-RateLimit-Remaining': '0' },
+      }),
+    );
+
+    const result = await githubService.putFilesBatch(
+      [{ path: 'a.png', contentBase64: 'AQID' }],
+      REPO,
+      'Batch migrate',
+    );
+    expect(result).toEqual({
+      ok: false,
+      status: 403,
+      rateLimited: true,
+      fallbackEligible: false,
+      failedFiles: [],
+    });
+  });
+
+  it('getBlobBase64 returns stripped base64, throws GitHubRateLimitError on 403 rate limit, and falls back to fetchRaw on large blob error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ content: 'QUJD\nREV\n', encoding: 'base64' }),
+    );
+    const b64 = await githubService.getBlobBase64('sha-small', 'a.png', REPO);
+    expect(b64).toBe('QUJDREV');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('rate limited', {
+        status: 403,
+        headers: { 'X-RateLimit-Remaining': '0' },
+      }),
+    );
+    await expect(githubService.getBlobBase64('sha-rl', 'b.png', REPO)).rejects.toBeInstanceOf(
+      GitHubRateLimitError,
+    );
+
+    // Non-rate-limit 403 (e.g. blob > 100MB / API limit) falls back to fetchRaw
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('too large', { status: 403 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    const fallbackB64 = await githubService.getBlobBase64('sha-large', 'large.bin', REPO);
+    expect(fallbackB64).toBe('AQID');
   });
 });

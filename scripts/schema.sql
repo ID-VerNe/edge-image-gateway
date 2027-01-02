@@ -29,6 +29,7 @@ CREATE INDEX IF NOT EXISTS idx_paths_hash ON paths(hash);
 -- Admin Authentication Tokens
 CREATE TABLE IF NOT EXISTS auth_tokens (
     token TEXT PRIMARY KEY,
+    token_hash TEXT,
     name TEXT,
     permissions TEXT, -- JSON array of strings
     path_prefix TEXT,
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
     expires_at DATETIME,
     last_used_at DATETIME
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_tokens_token_hash ON auth_tokens(token_hash);
 
 -- Audit Logs for Dashboard
 CREATE TABLE IF NOT EXISTS audit_logs (

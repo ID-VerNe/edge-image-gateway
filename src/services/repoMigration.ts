@@ -1,7 +1,13 @@
 import { Bindings } from '../types/env';
-import { githubService } from './github';
+import { GitHubRateLimitError, githubService } from './github';
 import { getRepoById, RepoMeta } from './repoRouter';
-import { buildUpsertTaskStatement, dbService } from './database';
+import {
+  buildDecrementRepoUsageStatement,
+  buildIncrementRepoUsageStatement,
+  buildUpsertPathStatement,
+  buildUpsertTaskStatement,
+  dbService,
+} from './database';
 import { runWithConcurrency } from '../utils/cache';
 import { logger } from '../utils/logger';
 
@@ -119,7 +125,16 @@ export const saveJob = async (job: RepoMigrationJob, env: Bindings) => {
 };
 
 const READ_CONCURRENCY = 5;
-const D1_CHUNK_SIZE = 15;
+const BLOB_UPLOAD_CONCURRENCY = 5;
+export const MIGRATION_CHUNK_SIZE = 25;
+export const MIGRATION_CHUNK_MAX_BYTES = 16 * 1024 * 1024;
+export const MIGRATION_SOFT_TIME_BUDGET_MS = 20_000;
+
+export interface MigrateRepoOptions {
+  chunkSize?: number;
+  maxChunkBytes?: number;
+  timeBudgetMs?: number;
+}
 
 interface MigrationFileEntry {
   path: string;
@@ -132,10 +147,27 @@ interface PreparedFile {
   existsInTarget: boolean;
   content?: string;
   error?: unknown;
+  rateLimited?: boolean;
 }
 
+const isRateLimitError = (err: unknown): boolean =>
+  err instanceof GitHubRateLimitError ||
+  Boolean(err && typeof err === 'object' && (err as { rateLimited?: boolean }).rateLimited);
+
+const isRateLimitResponse = (res: Response): boolean =>
+  res.status === 403 && res.headers.get('X-RateLimit-Remaining') === '0';
+
 // @lat: [[repoMigration#Migration Flow]]
-export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
+export const migrateRepo = async (
+  job: RepoMigrationJob,
+  env: Bindings,
+  options: MigrateRepoOptions = {},
+) => {
+  const chunkSize = Math.max(1, options.chunkSize ?? MIGRATION_CHUNK_SIZE);
+  const maxChunkBytes = Math.max(1, options.maxChunkBytes ?? MIGRATION_CHUNK_MAX_BYTES);
+  const timeBudgetMs = Math.max(0, options.timeBudgetMs ?? MIGRATION_SOFT_TIME_BUDGET_MS);
+  const runStartMs = Date.now();
+
   if (job.sourceRepo === job.targetRepo) {
     job.status = 'failed';
     job.errors.push({
@@ -182,7 +214,8 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
       throw new Error('Failed to fetch source tree');
     }
 
-    // Empty/uninitialized target repos return null (404/409); treat as empty target set.
+    // Empty/uninitialized target repos return null (404/409); bootstrap with one putFile before batching.
+    let targetNeedsBootstrap = !targetTreeData;
     const targetTreeTruncated = Boolean(targetTreeData?.truncated);
     const targetPaths = new Set<string>();
     if (targetTreeData && Array.isArray(targetTreeData.tree)) {
@@ -218,10 +251,21 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
       job.total = Math.max(job.total, job.migrated + job.failed + remainingFiles);
     }
 
-    for (let chunkStart = startIndex; chunkStart < files.length; chunkStart += D1_CHUNK_SIZE) {
-      const chunk = files.slice(chunkStart, chunkStart + D1_CHUNK_SIZE);
+    let cursorIndex = startIndex;
+    while (cursorIndex < files.length) {
+      // Bound chunk by both file count and cumulative payload bytes (always include at least 1 file)
+      const chunk: MigrationFileEntry[] = [];
+      let chunkBytes = 0;
+      while (cursorIndex + chunk.length < files.length && chunk.length < chunkSize) {
+        const nextFile = files[cursorIndex + chunk.length];
+        if (chunk.length > 0 && chunkBytes + nextFile.size > maxChunkBytes) {
+          break;
+        }
+        chunk.push(nextFile);
+        chunkBytes += nextFile.size;
+      }
 
-      // 1. Prefetch source payloads with bounded concurrency (skipping files already in target)
+      // 1. Prefetch source blobs directly by SHA with bounded concurrency (skipping files already in target)
       const settled = await runWithConcurrency(
         chunk,
         READ_CONCURRENCY,
@@ -234,37 +278,53 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
             return { file, existsInTarget: true };
           }
 
-          const sourceData = await githubService.getFile(file.path, sourceRepoObj, env);
-          if (!sourceData || Array.isArray(sourceData)) {
-            throw new Error('Source file not found or is dir');
-          }
-          const content = await githubService.getFileContentBase64(
+          const content = await githubService.getBlobBase64(
+            file.sha,
             file.path,
             sourceRepoObj,
-            sourceData,
             env,
           );
           return { file, existsInTarget: false, content };
         },
       );
-      const prepared: PreparedFile[] = settled.map((result, index) =>
-        result.status === 'fulfilled'
-          ? result.value
-          : { file: chunk[index], existsInTarget: false, error: result.reason },
-      );
 
-      // 2. Pace putFile writes sequentially to avoid GitHub branch conflicts
-      const copiedFiles: MigrationFileEntry[] = [];
       let rateLimited = false;
+      const prepared: PreparedFile[] = settled.map((result, index) => {
+        if (result.status === 'fulfilled') {
+          return result.value;
+        }
+        if (isRateLimitError(result.reason)) {
+          rateLimited = true;
+          return { file: chunk[index], existsInTarget: false, rateLimited: true };
+        }
+        return { file: chunk[index], existsInTarget: false, error: result.reason };
+      });
 
-      for (const item of prepared) {
+      // If any blob read hit rate limit, stop before the first rate-limited file to preserve cursor ordering
+      let effectivePrepared = prepared;
+      if (rateLimited) {
+        const firstRlIdx = prepared.findIndex((item) => item.rateLimited);
+        effectivePrepared = firstRlIdx >= 0 ? prepared.slice(0, firstRlIdx) : [];
+      }
+
+      // 2. Write new files to target repo (bootstrap empty target with putFile, then batch via putFilesBatch)
+      const filesToWrite: PreparedFile[] = [];
+      for (const item of effectivePrepared) {
         if (item.error) {
           job.failed++;
           job.errors.push({ path: item.file.path, reason: String(item.error) });
           continue;
         }
-
         if (!item.existsInTarget) {
+          filesToWrite.push(item);
+        }
+      }
+
+      const writtenPaths = new Set<string>();
+      let writeCursor = 0;
+
+      const writeSequentialFallback = async (items: PreparedFile[]) => {
+        for (const item of items) {
           try {
             const putRes = await githubService.putFile(
               item.file.path,
@@ -273,26 +333,107 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
               `Migrate ${item.file.path} from ${job.sourceRepo}`,
               env,
             );
-
             if (!putRes.ok) {
-              if (putRes.status === 403 && putRes.headers.get('X-RateLimit-Remaining') === '0') {
+              if (isRateLimitResponse(putRes)) {
                 rateLimited = true;
                 break;
               }
               throw new Error(`Write target failed: ${await putRes.text()}`);
             }
+            targetNeedsBootstrap = false;
             targetPaths.add(item.file.path);
+            writtenPaths.add(item.file.path);
           } catch (e: any) {
             job.failed++;
             job.errors.push({ path: item.file.path, reason: String(e) });
-            continue;
           }
         }
+      };
 
-        copiedFiles.push(item.file);
+      // Bootstrap empty/uninitialized target repository with one Contents API putFile call
+      while (targetNeedsBootstrap && writeCursor < filesToWrite.length && !rateLimited) {
+        const item = filesToWrite[writeCursor];
+        writeCursor++;
+        try {
+          const putRes = await githubService.putFile(
+            item.file.path,
+            targetRepoObj,
+            item.content!,
+            `Migrate ${item.file.path} from ${job.sourceRepo}`,
+            env,
+          );
+          if (!putRes.ok) {
+            if (isRateLimitResponse(putRes)) {
+              rateLimited = true;
+              break;
+            }
+            throw new Error(`Write target failed: ${await putRes.text()}`);
+          }
+          targetNeedsBootstrap = false;
+          targetPaths.add(item.file.path);
+          writtenPaths.add(item.file.path);
+        } catch (e: any) {
+          job.failed++;
+          job.errors.push({ path: item.file.path, reason: String(e) });
+        }
+      }
+
+      const remainingToWrite = filesToWrite.slice(writeCursor);
+      if (remainingToWrite.length > 0 && !rateLimited) {
+        const batchPutRes = await githubService.putFilesBatch(
+          remainingToWrite.map((item) => ({
+            path: item.file.path,
+            contentBase64: item.content!,
+          })),
+          targetRepoObj,
+          `Migrate ${remainingToWrite.length} file(s) from ${job.sourceRepo} (${job.jobId})`,
+          env,
+          undefined,
+          BLOB_UPLOAD_CONCURRENCY,
+        );
+
+        if (batchPutRes.rateLimited) {
+          rateLimited = true;
+        } else if (batchPutRes.ok) {
+          for (const uploadedPath of batchPutRes.uploadedPaths || []) {
+            targetPaths.add(uploadedPath);
+            writtenPaths.add(uploadedPath);
+          }
+          for (const failed of batchPutRes.failedFiles || []) {
+            job.failed++;
+            job.errors.push(failed);
+          }
+        } else if (batchPutRes.fallbackEligible && !batchPutRes.conflict) {
+          await writeSequentialFallback(remainingToWrite);
+        } else if (batchPutRes.failedFiles && batchPutRes.failedFiles.length > 0) {
+          for (const failed of batchPutRes.failedFiles) {
+            job.failed++;
+            job.errors.push(failed);
+          }
+        } else {
+          for (const item of remainingToWrite) {
+            job.failed++;
+            job.errors.push({
+              path: item.file.path,
+              reason: `Batch write target failed (HTTP ${batchPutRes.status})`,
+            });
+          }
+        }
+      }
+
+      // Collect copied files in deterministic UTF-16 order (stopping before any rate-limited write)
+      const copiedFiles: MigrationFileEntry[] = [];
+      for (const item of effectivePrepared) {
+        if (item.error) continue;
+        if (item.existsInTarget || writtenPaths.has(item.file.path)) {
+          copiedFiles.push(item.file);
+        } else if (rateLimited) {
+          break;
+        }
       }
 
       // 3. Commit chunked D1 path + repo updates together with saveJob in one DB.batch
+      //    Strictly AFTER target writes succeed and strictly BEFORE source deletion begins.
       if (copiedFiles.length > 0) {
         job.migrated += copiedFiles.length;
         job.cursor = copiedFiles[copiedFiles.length - 1].path;
@@ -302,49 +443,57 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
         }
 
         if (env.DB) {
+          const db = env.DB;
           const totalBytes = copiedFiles.reduce((sum, f) => sum + f.size, 0);
           const batch = [
-            ...copiedFiles.map((f) =>
-              env
-                .DB!.prepare(
-                  `INSERT INTO paths (path, repo_id, size_bytes) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET repo_id = excluded.repo_id, size_bytes = excluded.size_bytes`,
-                )
-                .bind(f.path, job.targetRepo, f.size),
-            ),
-            env.DB.prepare(
-              `UPDATE repos SET used_bytes = used_bytes + ?, file_count = file_count + ? WHERE id = ?`,
-            ).bind(totalBytes, copiedFiles.length, job.targetRepo),
-            env.DB.prepare(
-              `UPDATE repos SET used_bytes = MAX(0, used_bytes - ?), file_count = MAX(0, file_count - ?) WHERE id = ?`,
-            ).bind(totalBytes, copiedFiles.length, job.sourceRepo),
-            buildUpsertTaskStatement(env.DB, toMigrationTask(job)),
+            ...copiedFiles.map((f) => buildUpsertPathStatement(db, f.path, job.targetRepo, f.size)),
+            buildIncrementRepoUsageStatement(db, job.targetRepo, totalBytes, copiedFiles.length),
+            buildDecrementRepoUsageStatement(db, job.sourceRepo, totalBytes, copiedFiles.length),
+            buildUpsertTaskStatement(db, toMigrationTask(job)),
           ];
-          await env.DB.batch(batch);
+          await db.batch(batch);
         }
 
         // 4. Delete source files for this chunk ONLY after the D1 batch succeeds
-        for (const f of copiedFiles) {
-          const delRes = await githubService.deleteFile(
-            f.path,
-            sourceRepoObj,
-            f.sha,
-            `Delete source after migration ${job.jobId}`,
-            env,
-          );
+        const delBatchRes = await githubService.deleteFilesBatch(
+          copiedFiles.map((f) => f.path),
+          sourceRepoObj,
+          `Delete ${copiedFiles.length} source file(s) after migration ${job.jobId}`,
+          env,
+        );
 
-          if (delRes.status === 403 && delRes.headers.get('X-RateLimit-Remaining') === '0') {
-            rateLimited = true;
-            break;
-          }
+        if (delBatchRes.rateLimited) {
+          rateLimited = true;
+        } else if (!delBatchRes.ok) {
+          if (delBatchRes.fallbackEligible && !delBatchRes.conflict) {
+            for (const f of copiedFiles) {
+              const delRes = await githubService.deleteFile(
+                f.path,
+                sourceRepoObj,
+                f.sha,
+                `Delete source after migration ${job.jobId}`,
+                env,
+              );
 
-          if (!delRes.ok && delRes.status !== 404) {
+              if (isRateLimitResponse(delRes)) {
+                rateLimited = true;
+                break;
+              }
+
+              if (!delRes.ok && delRes.status !== 404) {
+                logger.error('source_deletion_failed', {
+                  path: f.path,
+                  jobId: job.jobId,
+                  status: delRes.status,
+                });
+              }
+            }
+          } else {
             logger.error('source_deletion_failed', {
-              path: f.path,
               jobId: job.jobId,
-              status: delRes.status,
+              status: delBatchRes.status,
+              count: copiedFiles.length,
             });
-            // We don't throw here because the file is already safely in target and indexed.
-            // Leaving a ghost file in source is better than failing the whole migration.
           }
         }
       }
@@ -354,6 +503,15 @@ export const migrateRepo = async (job: RepoMigrationJob, env: Bindings) => {
           job.status = 'paused';
           await saveJob(job, env);
         }
+        return;
+      }
+
+      cursorIndex += chunk.length;
+
+      // Soft wall-clock checkpoint between chunks to avoid Worker waitUntil eviction
+      if (cursorIndex < files.length && Date.now() - runStartMs >= timeBudgetMs) {
+        job.status = 'paused';
+        await saveJob(job, env);
         return;
       }
     }
