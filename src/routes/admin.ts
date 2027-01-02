@@ -13,6 +13,7 @@ import {
 
 import { escapeHtml } from '../utils/escape';
 import { sha256 } from '../utils/hash';
+import { logger } from '../utils/logger';
 
 // Import Sub-Routers
 import repoApi from './admin/api/repos';
@@ -91,6 +92,12 @@ adminApp.post('/api/cache/purge', async (c) => {
     if (!cfRes.ok) {
       const message = 'Cloudflare API error';
       return c.json({ success: false, error: message, message }, 500);
+    }
+
+    try {
+      c.executionCtx.waitUntil(logger.recordAudit(c, 'PURGE_CACHE', { scope: 'global' }));
+    } catch {
+      void logger.recordAudit(c, 'PURGE_CACHE', { scope: 'global' });
     }
 
     return c.json({ success: true, message: 'Global cache purge successful' });

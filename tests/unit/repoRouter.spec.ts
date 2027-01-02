@@ -5,6 +5,7 @@ import {
   resolveForRead,
   listAllRepos,
   getRepoSnapshot,
+  getTokenFromEnv,
   invalidateRepoCache,
 } from '../../src/services/repoRouter';
 import repoApi from '../../src/routes/admin/api/repos';
@@ -32,7 +33,7 @@ describe('repoRouter', () => {
             sizeBytes: 1e9,
             capacityLimitBytes: 5e9,
             status: 'active',
-            tokenSecretName: 'TOKEN_A',
+            tokenSecretName: 'GITHUB_TOKEN_A',
           },
           {
             id: 'repo-b',
@@ -41,14 +42,14 @@ describe('repoRouter', () => {
             sizeBytes: 0,
             capacityLimitBytes: 5e9,
             status: 'active',
-            tokenSecretName: 'TOKEN_B',
+            tokenSecretName: 'GITHUB_TOKEN_B',
           },
         ],
         configs: {
           'route::current_write': 'repo-a',
         },
       });
-      const env = { ...baseEnv, DB: db, TOKEN_A: 'token-a' };
+      const env = { ...baseEnv, DB: db, GITHUB_TOKEN_A: 'token-a' };
       const result = await resolveForWrite(env, 1e9); // Needs 1GB
       expect(result.meta.id).toBe('repo-a');
       expect(result.token).toBe('token-a');
@@ -64,7 +65,7 @@ describe('repoRouter', () => {
             sizeBytes: 5e9,
             capacityLimitBytes: 5e9,
             status: 'active',
-            tokenSecretName: 'TOKEN_A',
+            tokenSecretName: 'GITHUB_TOKEN_A',
           },
           {
             id: 'repo-b',
@@ -73,14 +74,14 @@ describe('repoRouter', () => {
             sizeBytes: 0,
             capacityLimitBytes: 5e9,
             status: 'active',
-            tokenSecretName: 'TOKEN_B',
+            tokenSecretName: 'GITHUB_TOKEN_B',
           },
         ],
         configs: {
           'route::current_write': 'repo-a',
         },
       });
-      const env = { ...baseEnv, DB: db, TOKEN_B: 'token-b' };
+      const env = { ...baseEnv, DB: db, GITHUB_TOKEN_B: 'token-b' };
 
       const result = await resolveForWrite(env, 100); // repo-a is full
       expect(result.meta.id).toBe('repo-b');
@@ -105,21 +106,21 @@ describe('repoRouter', () => {
             owner: 'u',
             name: 'r-a',
             status: 'active',
-            tokenSecretName: 'TOKEN_A',
+            tokenSecretName: 'GITHUB_TOKEN_A',
           },
           {
             id: 'repo-b',
             owner: 'u',
             name: 'r-b',
             status: 'active',
-            tokenSecretName: 'TOKEN_B',
+            tokenSecretName: 'GITHUB_TOKEN_B',
           },
         ],
         paths: {
           '/images/test.jpg': 'repo-b',
         },
       });
-      const env = { ...baseEnv, DB: db, TOKEN_B: 'token-b' };
+      const env = { ...baseEnv, DB: db, GITHUB_TOKEN_B: 'token-b' };
       const result = await resolveForRead('/images/test.jpg', env);
       expect(result.meta.id).toBe('repo-b');
       expect(result.token).toBe('token-b');
@@ -391,6 +392,30 @@ describe('repoRouter', () => {
       expect(data.repos).toHaveLength(2);
       expect(data.currentWriteId).toBe('repo-a');
       expect(batchSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('getTokenFromEnv allowlist enforcement', () => {
+    it('allows GITHUB_TOKEN and GITHUB_TOKEN_* string bindings and falls back for disallowed or non-string bindings', () => {
+      const env: any = {
+        ...baseEnv,
+        GITHUB_TOKEN: 'default-gh-token',
+        GITHUB_TOKEN_BACKUP_1: 'backup-gh-token',
+        GITHUB_TOKEN_OBJ: { notAString: true },
+        SIGN_SECRET: 'super-secret-signing-key',
+        CF_API_TOKEN: 'cf-api-secret',
+        TOKEN_A: 'legacy-non-allowlisted',
+      };
+
+      expect(getTokenFromEnv(env, 'GITHUB_TOKEN')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'GITHUB_TOKEN_BACKUP_1')).toBe('backup-gh-token');
+      expect(getTokenFromEnv(env, 'SIGN_SECRET')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'CF_API_TOKEN')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'TOKEN_A')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'GITHUB_TOKEN_OBJ')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'GITHUB_TOKEN_MISSING')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, 'toString')).toBe('default-gh-token');
+      expect(getTokenFromEnv(env, '__proto__')).toBe('default-gh-token');
     });
   });
 });

@@ -5,6 +5,8 @@ import { alertThrottled } from '../utils/notifications';
 import { migrateRepo, rehydrateMigrationJob, saveJob } from './repoMigration';
 import { dbService } from './database';
 
+export const STALE_RUNNING_MIGRATION_MS = 5 * 60 * 1000;
+
 // @lat: [[cron]]
 export const syncCapacity = async (env: Bindings, ctx?: any) => {
   const repos = await listAllRepos(env);
@@ -43,12 +45,15 @@ export const syncCapacity = async (env: Bindings, ctx?: any) => {
     }
   }
 
-  // Migration auto-resume moved to D1-based tracking
+  // Migration auto-resume moved to D1-based tracking (resumes both paused and stale running jobs)
   if (env.DB) {
     try {
+      const staleBeforeIso = new Date(Date.now() - STALE_RUNNING_MIGRATION_MS).toISOString();
       const { results: tasks } = await env.DB.prepare(
-        `SELECT * FROM migration_tasks WHERE status = 'paused'`,
-      ).all();
+        `SELECT * FROM migration_tasks WHERE status = 'paused' OR (status = 'running' AND last_update < ?)`,
+      )
+        .bind(staleBeforeIso)
+        .all();
       for (const task of tasks as any[]) {
         const job = rehydrateMigrationJob(task, 'running');
         await saveJob(job, env);

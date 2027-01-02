@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Context } from 'hono';
 import { rateLimitGuard } from '../../src/middleware/rateLimit';
-import { mapGitHubError, sanitizeErrorMessage } from '../../src/utils/githubError';
+import {
+  mapGitHubError,
+  mapGitHubUploadError,
+  redactGitHubSecrets,
+  sanitizeErrorMessage,
+} from '../../src/utils/githubError';
 import adminApp from '../../src/routes/admin';
 import { generateHMAC } from '../../src/utils/hmac';
 import { UTILS } from '../../src/routes/admin/scripts/utils';
@@ -88,17 +93,58 @@ describe('Admin API Error Contract & Client Recovery', () => {
       expect(mapGitHubError(503).status).toBe(502);
     });
 
-    it('redacts GitHub tokens and Bearer credentials in sanitizeErrorMessage', () => {
+    it('redacts GitHub tokens and Bearer credentials in sanitizeErrorMessage and redactGitHubSecrets', () => {
       const msg = sanitizeErrorMessage(
         new Error('Failed with ghp_secret1234567890 and Bearer abc.def.ghi'),
       );
       expect(msg).not.toContain('ghp_secret1234567890');
       expect(msg).not.toContain('abc.def.ghi');
       expect(msg).toContain('[redacted]');
+
+      const redacted = redactGitHubSecrets(
+        'Authorization: token github_pat_1234567890abcdef and ghs_anotherSecret99',
+      );
+      expect(redacted).not.toContain('github_pat_1234567890abcdef');
+      expect(redacted).not.toContain('ghs_anotherSecret99');
+      expect(redacted).toContain('[redacted]');
+    });
+
+    it('mapGitHubUploadError maps upload statuses and redacts upstream secrets', async () => {
+      const m401 = await mapGitHubUploadError(
+        new Response(JSON.stringify({ message: 'bad ghp_secret123' }), { status: 401 }),
+      );
+      expect(m401.status).toBe(401);
+      expect(m401.body.error).not.toContain('ghp_secret123');
+
+      const m403 = await mapGitHubUploadError(
+        new Response(JSON.stringify({ message: 'forbidden' }), { status: 403 }),
+      );
+      expect(m403.status).toBe(403);
+
+      const m403Rl = await mapGitHubUploadError(
+        new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+          status: 403,
+          headers: { 'X-RateLimit-Remaining': '0' },
+        }),
+      );
+      expect(m403Rl.status).toBe(429);
+      expect(m403Rl.body.retryable).toBe(true);
+
+      expect((await mapGitHubUploadError(new Response('{}', { status: 404 }))).status).toBe(404);
+      expect((await mapGitHubUploadError(new Response('{}', { status: 409 }))).status).toBe(409);
+      expect((await mapGitHubUploadError(new Response('{}', { status: 422 }))).status).toBe(422);
+
+      const mapped500 = await mapGitHubUploadError(
+        new Response(JSON.stringify({ message: 'Upstream error with Bearer secret_jwt_token' }), {
+          status: 500,
+        }),
+      );
+      expect(mapped500.status).toBe(502);
+      expect(mapped500.body.error).not.toContain('secret_jwt_token');
     });
   });
 
-  describe('/admin/api/cache/purge unified error envelope', () => {
+  describe('/admin/api/cache/purge unified error envelope & audit logging', () => {
     it('returns error alongside success: false and message when secrets are missing', async () => {
       const env = {
         ADMIN_EMAILS: 'admin@example.test',
@@ -125,6 +171,67 @@ describe('Admin API Error Contract & Client Recovery', () => {
       expect(data.success).toBe(false);
       expect(data.error).toBeTruthy();
       expect(data.message).toBe(data.error);
+    });
+
+    it('records PURGE_CACHE audit log on Cloudflare success and does not log on Cloudflare failure', async () => {
+      const auditCalls: any[] = [];
+      const mockDb = {
+        prepare: (sql: string) => ({
+          bind: (...args: any[]) => ({
+            run: async () => {
+              if (sql.includes('INSERT INTO audit_logs')) {
+                auditCalls.push(args);
+              }
+              return { success: true };
+            },
+          }),
+        }),
+      };
+      const env = {
+        ADMIN_EMAILS: 'admin@example.test',
+        SIGN_SECRET: 'inert-test-secret-at-least-16-chars',
+        CF_ZONE_ID: 'zone-123',
+        CF_API_TOKEN: 'cf-token-abc',
+        DB: mockDb,
+      } as any;
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const sig = await generateHMAC(`session:admin@example.test|${exp}`, env.SIGN_SECRET);
+      const cookie = `admin_session=admin@example.test.${exp}.${sig}`;
+
+      const waitUntilPromises: Promise<any>[] = [];
+      const execCtx = { waitUntil: (p: Promise<any>) => waitUntilPromises.push(p) } as any;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ success: false }), { status: 403 }));
+
+      const okRes = await adminApp.fetch(
+        new Request('https://localhost/api/cache/purge', {
+          method: 'POST',
+          headers: { Cookie: cookie },
+        }),
+        env,
+        execCtx,
+      );
+      await Promise.all(waitUntilPromises);
+      expect(okRes.status).toBe(200);
+      expect(auditCalls).toHaveLength(1);
+      expect(auditCalls[0][1]).toBe('PURGE_CACHE');
+
+      const failRes = await adminApp.fetch(
+        new Request('https://localhost/api/cache/purge', {
+          method: 'POST',
+          headers: { Cookie: cookie },
+        }),
+        env,
+        execCtx,
+      );
+      await Promise.all(waitUntilPromises);
+      expect(failRes.status).toBe(500);
+      expect(auditCalls).toHaveLength(1);
+
+      fetchSpy.mockRestore();
     });
   });
 

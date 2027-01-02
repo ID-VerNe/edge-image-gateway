@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { migrateRepo, RepoMigrationJob, saveJob } from '../../src/services/repoMigration';
+import {
+  migrateRepo,
+  MIGRATION_CHUNK_SIZE,
+  RepoMigrationJob,
+  saveJob,
+} from '../../src/services/repoMigration';
 import { syncCapacity } from '../../src/services/cron';
 import { githubService } from '../../src/services/github';
 import * as repoRouter from '../../src/services/repoRouter';
@@ -35,7 +40,7 @@ const makeJob = (overrides: Partial<RepoMigrationJob> = {}): RepoMigrationJob =>
   ...overrides,
 });
 
-const createMockDB = (pausedTasks: any[] = []) => {
+const createMockDB = (resumableTasks: any[] = []) => {
   const batchCalls: any[][] = [];
   const runCalls: { sql: string; args: any[] }[] = [];
 
@@ -47,7 +52,7 @@ const createMockDB = (pausedTasks: any[] = []) => {
         sql,
         args,
         all: async () => ({
-          results: sql.includes("status = 'paused'") ? pausedTasks : [],
+          results: sql.includes("status = 'paused'") ? resumableTasks : [],
         }),
         first: async () => null,
         run: async () => {
@@ -56,7 +61,7 @@ const createMockDB = (pausedTasks: any[] = []) => {
         },
       }),
       all: async () => ({
-        results: sql.includes("status = 'paused'") ? pausedTasks : [],
+        results: sql.includes("status = 'paused'") ? resumableTasks : [],
       }),
     }),
     batch: async (stmts: any[]) => {
@@ -77,8 +82,8 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     vi.restoreAllMocks();
   });
 
-  it('migrates N new files with <= 3N + 2 GitHub calls, 0 fileExists, and chunked D1 batches', async () => {
-    const N = 20;
+  it('migrates N new files with batched Git Data commits, 0 fileExists, and chunked D1 batches', async () => {
+    const N = MIGRATION_CHUNK_SIZE + 5; // 30 files => 2 chunks
     const sourceTree = {
       truncated: false,
       tree: Array.from({ length: N }, (_, i) => ({
@@ -96,27 +101,21 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       .mockResolvedValueOnce(sourceTree)
       .mockResolvedValueOnce({ truncated: false, tree: [] });
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists');
-    const getFileSpy = vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path,
-      path,
-      sha: 'sha',
-      size: 100,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'aGVsbG8=',
-      encoding: 'base64',
-    }));
-    const putFileSpy = vi.spyOn(githubService, 'putFile').mockResolvedValue(
-      new Response(JSON.stringify({ content: { sha: 'dst-sha' } }), {
-        status: 201,
-      }),
-    );
-    const deleteFileSpy = vi
-      .spyOn(githubService, 'deleteFile')
-      .mockResolvedValue(new Response('{}', { status: 200 }));
+    const getBlobSpy = vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('aGVsbG8=');
+    const putFileSpy = vi.spyOn(githubService, 'putFile');
+    const putBatchSpy = vi
+      .spyOn(githubService, 'putFilesBatch')
+      .mockImplementation(async (batch) => ({
+        ok: true,
+        status: 200,
+        commitSha: 'commit-put',
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      }));
+    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile');
+    const deleteBatchSpy = vi
+      .spyOn(githubService, 'deleteFilesBatch')
+      .mockResolvedValue({ ok: true, status: 200, commitSha: 'commit-del' });
 
     const job = makeJob();
     await migrateRepo(job, { DB: db } as any);
@@ -125,24 +124,22 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(job.migrated).toBe(N);
     expect(job.failed).toBe(0);
     expect(fileExistsSpy).not.toHaveBeenCalled();
+    expect(putFileSpy).not.toHaveBeenCalled();
+    expect(deleteFileSpy).not.toHaveBeenCalled();
 
-    const totalGitHubCalls =
-      getTreeSpy.mock.calls.length +
-      fileExistsSpy.mock.calls.length +
-      getFileSpy.mock.calls.length +
-      putFileSpy.mock.calls.length +
-      deleteFileSpy.mock.calls.length;
-    expect(totalGitHubCalls).toBe(3 * N + 2);
+    expect(getTreeSpy).toHaveBeenCalledTimes(2);
+    expect(getBlobSpy).toHaveBeenCalledTimes(N);
+    expect(putBatchSpy).toHaveBeenCalledTimes(2);
+    expect(deleteBatchSpy).toHaveBeenCalledTimes(2);
 
-    // 20 files / chunk size 15 => 2 D1 batches
+    // 30 files / chunk size 25 => 2 D1 batches
     expect(db.batchCalls.length).toBe(2);
-    // Each D1 batch includes saveJob (migration_tasks)
     expect(db.batchCalls[0].some((s: any) => s.sql.includes('INSERT INTO migration_tasks'))).toBe(
       true,
     );
   });
 
-  it('migrates N files already present in target tree with exactly N + 2 GitHub calls (0 getFile, 0 putFile, 0 fileExists)', async () => {
+  it('migrates N files already present in target tree with 0 blob reads, 0 puts, and 1 batched delete', async () => {
     const N = 12;
     const treeItems = Array.from({ length: N }, (_, i) => ({
       type: 'blob',
@@ -158,11 +155,12 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       .mockResolvedValueOnce({ truncated: false, tree: treeItems })
       .mockResolvedValueOnce({ truncated: false, tree: treeItems });
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists');
-    const getFileSpy = vi.spyOn(githubService, 'getFile');
+    const getBlobSpy = vi.spyOn(githubService, 'getBlobBase64');
     const putFileSpy = vi.spyOn(githubService, 'putFile');
-    const deleteFileSpy = vi
-      .spyOn(githubService, 'deleteFile')
-      .mockResolvedValue(new Response('{}', { status: 200 }));
+    const putBatchSpy = vi.spyOn(githubService, 'putFilesBatch');
+    const deleteBatchSpy = vi
+      .spyOn(githubService, 'deleteFilesBatch')
+      .mockResolvedValue({ ok: true, status: 200, commitSha: 'del-commit' });
 
     const job = makeJob();
     await migrateRepo(job, { DB: db } as any);
@@ -170,13 +168,15 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(job.status).toBe('done');
     expect(job.migrated).toBe(N);
     expect(fileExistsSpy).not.toHaveBeenCalled();
-    expect(getFileSpy).not.toHaveBeenCalled();
+    expect(getBlobSpy).not.toHaveBeenCalled();
     expect(putFileSpy).not.toHaveBeenCalled();
-    expect(deleteFileSpy).toHaveBeenCalledTimes(N);
+    expect(putBatchSpy).not.toHaveBeenCalled();
+    expect(deleteBatchSpy).toHaveBeenCalledTimes(1);
+    expect(deleteBatchSpy.mock.calls[0][0]).toHaveLength(N);
     expect(getTreeSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('treats null/404 target tree as empty set and falls back to fileExists only when target tree is truncated', async () => {
+  it('bootstraps empty target repo (getTree returns null) with one putFile before batching, and falls back to fileExists only when target tree is truncated', async () => {
     const db = createMockDB();
     vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
 
@@ -184,35 +184,47 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     vi.spyOn(githubService, 'getTree')
       .mockResolvedValueOnce({
         truncated: false,
-        tree: [{ type: 'blob', path: 'a.png', sha: 's1', size: 10 }],
+        tree: [
+          { type: 'blob', path: 'a.png', sha: 's1', size: 10 },
+          { type: 'blob', path: 'b.png', sha: 's2', size: 10 },
+        ],
       })
       .mockResolvedValueOnce(null);
     const fileExistsSpy = vi.spyOn(githubService, 'fileExists').mockResolvedValue(false);
-    vi.spyOn(githubService, 'getFile').mockResolvedValue({
-      name: 'a.png',
-      path: 'a.png',
-      sha: 's1',
-      size: 10,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'AQID',
+    vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
+    const putFileSpy = vi
+      .spyOn(githubService, 'putFile')
+      .mockResolvedValue(new Response('{}', { status: 201 }));
+    const putBatchSpy = vi
+      .spyOn(githubService, 'putFilesBatch')
+      .mockImplementation(async (batch) => ({
+        ok: true,
+        status: 200,
+        commitSha: 'batch-1',
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'del-1',
     });
-    vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
-    vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
 
     const job1 = makeJob({ jobId: 'empty-target' });
     await migrateRepo(job1, { DB: db } as any);
     expect(job1.status).toBe('done');
+    expect(job1.migrated).toBe(2);
     expect(fileExistsSpy).not.toHaveBeenCalled();
+    expect(putFileSpy).toHaveBeenCalledTimes(1);
+    expect(putFileSpy.mock.calls[0][0]).toBe('a.png');
+    expect(putBatchSpy).toHaveBeenCalledTimes(1);
+    expect(putBatchSpy.mock.calls[0][0].map((f) => f.path)).toEqual(['b.png']);
 
     // Case 2: Truncated target tree falls back to fileExists
     vi.spyOn(githubService, 'getTree')
       .mockResolvedValueOnce({
         truncated: false,
-        tree: [{ type: 'blob', path: 'b.png', sha: 's2', size: 10 }],
+        tree: [{ type: 'blob', path: 'c.png', sha: 's3', size: 10 }],
       })
       .mockResolvedValueOnce({ truncated: true, tree: [] });
     fileExistsSpy.mockResolvedValueOnce(true);
@@ -223,7 +235,7 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(fileExistsSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('flushes completed D1 chunk and pauses with latest cursor on HTTP 403 X-RateLimit-Remaining: 0', async () => {
+  it('commits D1 strictly before deleting source and pauses with latest cursor on HTTP 403 rate limit', async () => {
     const db = createMockDB();
     const files = ['f01.png', 'f02.png', 'f03.png', 'f04.png'].map((p, i) => ({
       type: 'blob',
@@ -236,42 +248,42 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     vi.spyOn(githubService, 'getTree')
       .mockResolvedValueOnce({ truncated: false, tree: files })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
-    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path,
-      path,
-      sha: 'sha',
-      size: 50,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'AQID',
-    }));
+    vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
 
     const events: string[] = [];
-    vi.spyOn(githubService, 'putFile').mockImplementation(async (path) => {
-      events.push(`put:${path}`);
-      if (path === 'f03.png') {
-        return new Response('rate limit', {
+    let chunkIndex = 0;
+    vi.spyOn(githubService, 'putFilesBatch').mockImplementation(async (batch) => {
+      chunkIndex++;
+      events.push(`putBatch:${batch.map((f) => f.path).join(',')}`);
+      if (chunkIndex === 2) {
+        return {
+          ok: false,
           status: 403,
-          headers: { 'X-RateLimit-Remaining': '0' },
-        });
+          rateLimited: true,
+          fallbackEligible: false,
+          failedFiles: [],
+        };
       }
-      return new Response('{}', { status: 201 });
+      return {
+        ok: true,
+        status: 200,
+        commitSha: `c-${chunkIndex}`,
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      };
     });
     const origBatch = db.batch;
     db.batch = async (stmts: any[]) => {
       events.push('db.batch');
       return origBatch(stmts);
     };
-    vi.spyOn(githubService, 'deleteFile').mockImplementation(async (path) => {
-      events.push(`del:${path}`);
-      return new Response('{}', { status: 200 });
+    vi.spyOn(githubService, 'deleteFilesBatch').mockImplementation(async (paths) => {
+      events.push(`delBatch:${paths.join(',')}`);
+      return { ok: true, status: 200, commitSha: 'd-1' };
     });
 
     const job = makeJob();
-    await migrateRepo(job, { DB: db } as any);
+    await migrateRepo(job, { DB: db } as any, { chunkSize: 2 });
 
     expect(job.status).toBe('paused');
     expect(job.migrated).toBe(2);
@@ -279,16 +291,52 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     expect(job.failed).toBe(0);
     // Deletion of f01 and f02 happened strictly AFTER db.batch
     expect(events).toEqual([
-      'put:f01.png',
-      'put:f02.png',
-      'put:f03.png',
+      'putBatch:f01.png,f02.png',
       'db.batch',
-      'del:f01.png',
-      'del:f02.png',
+      'delBatch:f01.png,f02.png',
+      'putBatch:f03.png,f04.png',
     ]);
   });
 
-  it('isolates per-file errors in job.errors without aborting remaining files', async () => {
+  it('pauses cleanly between chunks when soft time budget is exceeded', async () => {
+    const db = createMockDB();
+    const files = ['f01.png', 'f02.png', 'f03.png', 'f04.png'].map((p, i) => ({
+      type: 'blob',
+      path: p,
+      sha: `sha-${i}`,
+      size: 50,
+    }));
+
+    vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
+    vi.spyOn(githubService, 'getTree')
+      .mockResolvedValueOnce({ truncated: false, tree: files })
+      .mockResolvedValueOnce({ truncated: false, tree: [] });
+    vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
+    const putBatchSpy = vi
+      .spyOn(githubService, 'putFilesBatch')
+      .mockImplementation(async (batch) => ({
+        ok: true,
+        status: 200,
+        commitSha: 'c-1',
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'd-1',
+    });
+
+    const job = makeJob();
+    await migrateRepo(job, { DB: db } as any, { chunkSize: 2, timeBudgetMs: 0 });
+
+    expect(job.status).toBe('paused');
+    expect(job.migrated).toBe(2);
+    expect(job.cursor).toBe('f02.png');
+    expect(putBatchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates per-file read errors in job.errors without aborting remaining files', async () => {
     const db = createMockDB();
     const files = ['a.png', 'b.png', 'c.png'].map((p, i) => ({
       type: 'blob',
@@ -301,23 +349,22 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     vi.spyOn(githubService, 'getTree')
       .mockResolvedValueOnce({ truncated: false, tree: files })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
-    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => {
-      if (path === 'b.png') return null;
-      return {
-        name: path,
-        path,
-        sha: 'sha',
-        size: 50,
-        url: '',
-        html_url: '',
-        git_url: '',
-        download_url: '',
-        type: 'file',
-        content: 'AQID',
-      };
+    vi.spyOn(githubService, 'getBlobBase64').mockImplementation(async (sha) => {
+      if (sha === 'sha-1') throw new Error('Failed to fetch blob');
+      return 'AQID';
     });
-    vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
-    vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.spyOn(githubService, 'putFilesBatch').mockImplementation(async (batch) => ({
+      ok: true,
+      status: 200,
+      commitSha: 'c-1',
+      uploadedPaths: batch.map((f) => f.path),
+      failedFiles: [],
+    }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'd-1',
+    });
 
     const job = makeJob();
     await migrateRepo(job, { DB: db } as any);
@@ -353,22 +400,21 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
         ],
       })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
-    const getFileSpy = vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path,
-      path,
-      sha: 's16',
-      size: 10,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'AQID',
-    }));
-    const putFileSpy = vi
-      .spyOn(githubService, 'putFile')
-      .mockResolvedValue(new Response('{}', { status: 201 }));
-    vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    const getBlobSpy = vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
+    const putBatchSpy = vi
+      .spyOn(githubService, 'putFilesBatch')
+      .mockImplementation(async (batch) => ({
+        ok: true,
+        status: 200,
+        commitSha: 'c-1',
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'd-1',
+    });
 
     const waitUntilPromises: Promise<any>[] = [];
     await syncCapacity({ DB: db } as any, {
@@ -377,12 +423,69 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     await Promise.all(waitUntilPromises);
 
     // Only img-016.png (> cursor 'folder/img-015.png') should be fetched and copied!
-    expect(getFileSpy).toHaveBeenCalledTimes(1);
-    expect(getFileSpy.mock.calls[0][0]).toBe('folder/img-016.png');
-    expect(putFileSpy).toHaveBeenCalledTimes(1);
+    expect(getBlobSpy).toHaveBeenCalledTimes(1);
+    expect(getBlobSpy.mock.calls[0][0]).toBe('s16');
+    expect(putBatchSpy).toHaveBeenCalledTimes(1);
+    expect(putBatchSpy.mock.calls[0][0].map((f) => f.path)).toEqual(['folder/img-016.png']);
   });
 
-  it('benchmark: 50 files with 20ms mocked GitHub latency cuts GitHub calls >=40% and D1 batches >=80%', async () => {
+  it('cron.ts syncCapacity recovers stale running migration jobs and preserves prior progress', async () => {
+    const staleRunningTask = {
+      id: 'stale-running-job',
+      source_path: 'folder/img-001.png',
+      target_path: '',
+      status: 'running',
+      source_repo_id: 'src',
+      target_repo_id: 'dst',
+      total_files: 2,
+      migrated_files: 1,
+      failed_files: 0,
+      error: null,
+      start_time: '2026-01-01T00:00:00.000Z',
+      last_update: '2026-01-01T00:01:00.000Z',
+    };
+    const db = createMockDB([staleRunningTask]);
+
+    vi.spyOn(repoRouter, 'listAllRepos').mockResolvedValue([]);
+    vi.spyOn(repoRouter, 'getRepoById').mockImplementation(async (id) => makeRepo(id));
+    vi.spyOn(githubService, 'getTree')
+      .mockResolvedValueOnce({
+        truncated: false,
+        tree: [
+          { type: 'blob', path: 'folder/img-001.png', sha: 's1', size: 10 },
+          { type: 'blob', path: 'folder/img-002.png', sha: 's2', size: 10 },
+        ],
+      })
+      .mockResolvedValueOnce({ truncated: false, tree: [] });
+    const getBlobSpy = vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
+    vi.spyOn(githubService, 'putFilesBatch').mockImplementation(async (batch) => ({
+      ok: true,
+      status: 200,
+      commitSha: 'c-1',
+      uploadedPaths: batch.map((f) => f.path),
+      failedFiles: [],
+    }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'd-1',
+    });
+
+    const waitUntilPromises: Promise<any>[] = [];
+    await syncCapacity({ DB: db } as any, {
+      waitUntil: (p: Promise<any>) => waitUntilPromises.push(p),
+    });
+    await Promise.all(waitUntilPromises);
+
+    expect(getBlobSpy).toHaveBeenCalledTimes(1);
+    expect(getBlobSpy.mock.calls[0][0]).toBe('s2');
+    const archiveCalls = db.runCalls.filter((c: any) =>
+      c.sql.includes("UPDATE repos SET status = 'archived'"),
+    );
+    expect(archiveCalls).toHaveLength(1);
+  });
+
+  it('benchmark: 50 files with 20ms mocked GitHub latency cuts GitHub calls >=75% and D1 batches >=95%', async () => {
     const N = 50;
     const LATENCY_MS = 20;
     const db = createMockDB();
@@ -401,32 +504,31 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       await new Promise((r) => setTimeout(r, LATENCY_MS));
       return repo.meta.id === 'src' ? { truncated: false, tree } : { truncated: false, tree: [] };
     });
-    const getFileSpy = vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => {
+    const getBlobSpy = vi.spyOn(githubService, 'getBlobBase64').mockImplementation(async () => {
       activeReads++;
       maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
       await new Promise((r) => setTimeout(r, LATENCY_MS));
       activeReads--;
-      return {
-        name: path,
-        path,
-        sha: 'sha',
-        size: 100,
-        url: '',
-        html_url: '',
-        git_url: '',
-        download_url: '',
-        type: 'file',
-        content: 'AQID',
-      };
+      return 'AQID';
     });
-    const putFileSpy = vi.spyOn(githubService, 'putFile').mockImplementation(async () => {
-      await new Promise((r) => setTimeout(r, LATENCY_MS));
-      return new Response('{}', { status: 201 });
-    });
-    const deleteFileSpy = vi.spyOn(githubService, 'deleteFile').mockImplementation(async () => {
-      await new Promise((r) => setTimeout(r, LATENCY_MS));
-      return new Response('{}', { status: 200 });
-    });
+    const putBatchSpy = vi
+      .spyOn(githubService, 'putFilesBatch')
+      .mockImplementation(async (batch) => {
+        await new Promise((r) => setTimeout(r, LATENCY_MS));
+        return {
+          ok: true,
+          status: 200,
+          commitSha: 'c-batch',
+          uploadedPaths: batch.map((f) => f.path),
+          failedFiles: [],
+        };
+      });
+    const deleteBatchSpy = vi
+      .spyOn(githubService, 'deleteFilesBatch')
+      .mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, LATENCY_MS));
+        return { ok: true, status: 200, commitSha: 'd-batch' };
+      });
 
     const job = makeJob();
     const start = performance.now();
@@ -436,26 +538,25 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     const baselineGitHubCalls = 5 * N + 1; // 251
     const actualGitHubCalls =
       getTreeSpy.mock.calls.length +
-      getFileSpy.mock.calls.length +
-      putFileSpy.mock.calls.length +
-      deleteFileSpy.mock.calls.length; // 152
+      getBlobSpy.mock.calls.length +
+      putBatchSpy.mock.calls.length +
+      deleteBatchSpy.mock.calls.length; // 56
 
     const baselineD1Batches = N; // 50
-    const actualD1Batches = db.batchCalls.length; // 4
+    const actualD1Batches = db.batchCalls.length; // 2
 
     expect(job.status).toBe('done');
     expect(job.migrated).toBe(N);
     expect(maxConcurrentReads).toBeGreaterThan(1);
     expect(maxConcurrentReads).toBeLessThanOrEqual(6);
-    expect(1 - actualGitHubCalls / baselineGitHubCalls).toBeGreaterThanOrEqual(0.39);
-    expect(actualGitHubCalls).toBeLessThanOrEqual(3 * N + 2);
-    expect(1 - actualD1Batches / baselineD1Batches).toBeGreaterThanOrEqual(0.8);
-    // Baseline serial 251 * 20ms = 5020ms; optimized should be ~2300ms (well under 3500ms)
-    expect(elapsed).toBeLessThan(3500);
+    expect(1 - actualGitHubCalls / baselineGitHubCalls).toBeGreaterThanOrEqual(0.75);
+    expect(1 - actualD1Batches / baselineD1Batches).toBeGreaterThanOrEqual(0.95);
+    expect(elapsed).toBeLessThan(2000);
   });
 
-  it('fails immediately with 0 deleteFile calls when sourceRepo === targetRepo or physical repos match', async () => {
+  it('fails immediately with 0 delete calls when sourceRepo === targetRepo or physical repos match', async () => {
     const db = createMockDB();
+    const deleteBatchSpy = vi.spyOn(githubService, 'deleteFilesBatch');
     const deleteFileSpy = vi.spyOn(githubService, 'deleteFile');
     const getTreeSpy = vi.spyOn(githubService, 'getTree');
 
@@ -464,6 +565,7 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     await migrateRepo(selfJob, { DB: db } as any);
     expect(selfJob.status).toBe('failed');
     expect(selfJob.errors[0].path).toBe('INIT');
+    expect(deleteBatchSpy).not.toHaveBeenCalled();
     expect(deleteFileSpy).not.toHaveBeenCalled();
     expect(getTreeSpy).not.toHaveBeenCalled();
 
@@ -488,6 +590,7 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
     await migrateRepo(aliasJob, { DB: db } as any);
     expect(aliasJob.status).toBe('failed');
     expect(aliasJob.errors[0].path).toBe('INIT');
+    expect(deleteBatchSpy).not.toHaveBeenCalled();
     expect(deleteFileSpy).not.toHaveBeenCalled();
     expect(getTreeSpy).not.toHaveBeenCalled();
   });
@@ -509,39 +612,39 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
       truncated: false,
       tree: repo.meta.id === 'src' ? [...remainingBlobs] : [],
     }));
-    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path,
-      path,
-      sha: 'sha',
-      size: 10,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'AQID',
-    }));
+    vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
 
     let pausedOnce = false;
-    vi.spyOn(githubService, 'putFile').mockImplementation(async (path) => {
-      if (!pausedOnce && path === 'a.jpg') {
+    vi.spyOn(githubService, 'putFilesBatch').mockImplementation(async (batch) => {
+      if (!pausedOnce && batch.some((f) => f.path === 'a.jpg')) {
         pausedOnce = true;
-        return new Response('rate limit', {
+        return {
+          ok: false,
           status: 403,
-          headers: { 'X-RateLimit-Remaining': '0' },
-        });
+          rateLimited: true,
+          fallbackEligible: false,
+          failedFiles: [],
+        };
       }
-      copiedOrder.push(path);
-      return new Response('{}', { status: 201 });
+      for (const f of batch) copiedOrder.push(f.path);
+      return {
+        ok: true,
+        status: 200,
+        commitSha: 'c-ok',
+        uploadedPaths: batch.map((f) => f.path),
+        failedFiles: [],
+      };
     });
-    vi.spyOn(githubService, 'deleteFile').mockImplementation(async (path) => {
-      const idx = remainingBlobs.findIndex((b) => b.path === path);
-      if (idx !== -1) remainingBlobs.splice(idx, 1);
-      return new Response('{}', { status: 200 });
+    vi.spyOn(githubService, 'deleteFilesBatch').mockImplementation(async (paths) => {
+      for (const path of paths) {
+        const idx = remainingBlobs.findIndex((b) => b.path === path);
+        if (idx !== -1) remainingBlobs.splice(idx, 1);
+      }
+      return { ok: true, status: 200, commitSha: 'd-ok' };
     });
 
     const job = makeJob({ jobId: 'utf16-job' });
-    await migrateRepo(job, { DB: db } as any);
+    await migrateRepo(job, { DB: db } as any, { chunkSize: 2 });
     expect(job.status).toBe('paused');
     expect(job.cursor).toBe('B.jpg');
     expect(job.total).toBe(4);
@@ -549,7 +652,7 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
 
     // Resume from persisted state
     job.status = 'running';
-    await migrateRepo(job, { DB: db } as any);
+    await migrateRepo(job, { DB: db } as any, { chunkSize: 2 });
     expect(job.status).toBe('done');
     expect(job.total).toBe(4);
     expect(job.migrated).toBe(4);
@@ -581,20 +684,19 @@ describe('Repository migration optimization (migrateRepo & cron.ts)', () => {
         tree: [{ type: 'blob', path: 'folder/img-016.png', sha: 's16', size: 10 }],
       })
       .mockResolvedValueOnce({ truncated: false, tree: [] });
-    vi.spyOn(githubService, 'getFile').mockImplementation(async (path) => ({
-      name: path,
-      path,
-      sha: 's16',
-      size: 10,
-      url: '',
-      html_url: '',
-      git_url: '',
-      download_url: '',
-      type: 'file',
-      content: 'AQID',
+    vi.spyOn(githubService, 'getBlobBase64').mockResolvedValue('AQID');
+    vi.spyOn(githubService, 'putFilesBatch').mockImplementation(async (batch) => ({
+      ok: true,
+      status: 200,
+      commitSha: 'c-1',
+      uploadedPaths: batch.map((f) => f.path),
+      failedFiles: [],
     }));
-    vi.spyOn(githubService, 'putFile').mockResolvedValue(new Response('{}', { status: 201 }));
-    vi.spyOn(githubService, 'deleteFile').mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.spyOn(githubService, 'deleteFilesBatch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      commitSha: 'd-1',
+    });
 
     const waitUntilPromises: Promise<any>[] = [];
     await syncCapacity({ DB: db } as any, {

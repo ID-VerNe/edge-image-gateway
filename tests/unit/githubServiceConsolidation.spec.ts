@@ -72,7 +72,7 @@ describe('GitHubService consolidation', () => {
         sizeBytes: 0,
         fileCount: 0,
         capacityLimitBytes: 5 * 1024 * 1024 * 1024,
-        tokenSecretName: 'CUSTOM_GH_TOKEN',
+        tokenSecretName: 'GITHUB_TOKEN_CUSTOM',
       },
     ]);
     const getInfoSpy = vi.spyOn(githubService, 'getRepoInfo').mockResolvedValue(
@@ -84,7 +84,7 @@ describe('GitHubService consolidation', () => {
 
     const results = await syncCapacity({
       GITHUB_TOKEN: 'default-token',
-      CUSTOM_GH_TOKEN: 'custom-token',
+      GITHUB_TOKEN_CUSTOM: 'custom-token',
     } as any);
 
     expect(getInfoSpy).toHaveBeenCalledWith(
@@ -174,5 +174,53 @@ describe('GitHubService consolidation', () => {
     }
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects path-traversal owner/name and query-injecting branch while encoding nested slash branches', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ tree: [] }), { status: 200 }));
+
+    const badOwnerRepo: repoRouter.ResolvedRepo = {
+      meta: {
+        id: 'bad1',
+        owner: '..',
+        name: 'user#',
+        branch: 'main',
+        status: 'active',
+        createdAt: '',
+        sizeBytes: 0,
+        fileCount: 0,
+        capacityLimitBytes: 1024,
+        tokenSecretName: 'GITHUB_TOKEN',
+      },
+      token: 'ghp_test',
+    };
+    await expect(githubService.getRepoInfo(badOwnerRepo)).rejects.toThrow(/Invalid GitHub owner/);
+    await expect(githubService.fileExists('a.png', badOwnerRepo)).rejects.toThrow(
+      /Invalid GitHub owner/,
+    );
+
+    const badBranchRepo: repoRouter.ResolvedRepo = {
+      meta: { ...badOwnerRepo.meta, owner: 'org', name: 'images', branch: 'main?foo=bar' },
+      token: 'ghp_test',
+    };
+    await expect(githubService.getTree(badBranchRepo, true)).rejects.toThrow(
+      /Invalid GitHub branch/,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const nestedBranchRepo: repoRouter.ResolvedRepo = {
+      meta: { ...badOwnerRepo.meta, owner: 'org', name: 'images', branch: 'release/v1' },
+      token: 'ghp_test',
+    };
+    await githubService.getTree(nestedBranchRepo, true);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe(
+      'https://api.github.com/repos/org/images/git/trees/release/v1?recursive=1',
+    );
+    await githubService.fileExists('dir/a.png', nestedBranchRepo);
+    expect(String(fetchSpy.mock.calls[1][0])).toBe(
+      'https://api.github.com/repos/org/images/contents/dir/a.png?ref=release%2Fv1',
+    );
   });
 });
