@@ -6,5 +6,7 @@ export const STATE = `
   let visibleFiles = [];
   let selectedFiles = new Set();
   let currentLightboxPath = '';
+  let lightboxSignedUrl = '';
+  let fileDomCache = new Map();
   const fi = document.getElementById('fileInput');
 `;

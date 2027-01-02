@@ -121,7 +121,9 @@ export const TOKEN_ACTIONS = `
       const tokens = await apiFetch('/admin/api/stats/tokens');
       renderTokenList(Array.isArray(tokens) ? tokens : []);
     } catch (e) {
-      renderErrorState(container, 'Failed to load API tokens: ' + ((e && e.message) || 'Unknown error'), 'tokens');
+      renderErrorState(container, 'Failed to load API tokens: ' + ((e && e.message) || 'Unknown error'), 'tokens', {
+        isSessionExpired: Boolean(e && e.isSessionExpired),
+      });
     }
   }
 

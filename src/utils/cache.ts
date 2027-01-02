@@ -334,3 +334,134 @@ export const purgeDirectoryCache = async (
 
   return result;
 };
+
+const BATCH_FILE_R2_MAX_ROUNDS = 2;
+
+/**
+ * Bounded background cache invalidation for a batch of deleted files (up to 50 paths).
+ * - Batches D1 cache_variants lookup and cleanup in single IN (...) queries.
+ * - Caps total edge cache deletes at DIR_PURGE_MAX_EDGE_DELETES (200) with bounded concurrency.
+ * - Deletes bare R2 base keys in one batch and caps R2 variant list/delete rounds per path
+ *   so total subrequests stay safely within Cloudflare Workers' 1000-subrequest budget.
+ */
+export const purgeBatchFilesCache = async (
+  deletedPaths: readonly string[],
+  env: Bindings,
+  origin: string,
+  cache: EdgeCacheLike = caches.default,
+): Promise<DirectoryPurgeResult> => {
+  const result: DirectoryPurgeResult = {
+    r2Deleted: 0,
+    edgeDeleted: 0,
+    edgeSkipped: 0,
+  };
+
+  const normalizedPaths = Array.from(
+    new Set(deletedPaths.map((p) => normalizeR2Path(p)).filter((p) => p.length > 0)),
+  );
+  if (normalizedPaths.length === 0) return result;
+
+  const r2Stage = async () => {
+    if (!env.CACHE_BUCKET) return;
+    const bucket = env.CACHE_BUCKET;
+    const allBaseKeys: string[] = [];
+    for (const p of normalizedPaths) {
+      allBaseKeys.push(...r2VariantBaseKeys(p));
+    }
+
+    // 1. Delete all bare base keys in one batched R2 call
+    if (allBaseKeys.length > 0) {
+      try {
+        await bucket.delete(allBaseKeys);
+      } catch (err) {
+        console.error('Batch R2 bare key purge failed:', err);
+      }
+    }
+
+    // 2. Bounded variant prefix scan per file (2 rounds max per prefix, v2/<path>? primary key)
+    const variantPrefixes = normalizedPaths.map((p) => `v2/${p}?`);
+    const settled = await runWithConcurrency(variantPrefixes, PURGE_CONCURRENCY, async (prefix) => {
+      let deleted = 0;
+      for (let round = 0; round < BATCH_FILE_R2_MAX_ROUNDS; round++) {
+        const page = await bucket.list({ prefix, limit: R2_PAGE_LIMIT });
+        if (page.objects.length === 0) break;
+        await bucket.delete(page.objects.map((o) => o.key));
+        deleted += page.objects.length;
+        if (page.objects.length < R2_PAGE_LIMIT) break;
+      }
+      return deleted;
+    });
+    for (const s of settled) {
+      if (s.status === 'fulfilled') result.r2Deleted += s.value;
+    }
+  };
+
+  let variantRows = 0;
+  let variantsDeleted = 0;
+  let failed = 0;
+
+  const edgeAndD1Stage = async () => {
+    const baseUrls = normalizedPaths
+      .slice(0, DIR_PURGE_MAX_EDGE_DELETES)
+      .map((p) => `${origin}/${p}`);
+    const remainingBudget = Math.max(0, DIR_PURGE_MAX_EDGE_DELETES - baseUrls.length);
+
+    const placeholders = normalizedPaths.map(() => '?').join(', ');
+    let variantUrlsToDelete: string[] = [];
+    let d1QuerySucceeded = false;
+
+    if (env.DB) {
+      try {
+        const { results } = await env.DB.prepare(
+          `SELECT variant_url FROM cache_variants WHERE path IN (${placeholders}) LIMIT ?`,
+        )
+          .bind(...normalizedPaths, DIR_PURGE_MAX_EDGE_DELETES + 1)
+          .all();
+
+        variantUrlsToDelete = ((results as any[]) || [])
+          .map((row) => row?.variant_url)
+          .filter((url): url is string => typeof url === 'string' && url.length > 0)
+          .slice(0, remainingBudget);
+        d1QuerySucceeded = true;
+      } catch (err) {
+        console.error('Batch cache_variants query failed:', err);
+      }
+    }
+
+    const edgeTasks: Array<{ url: string; isVariant: boolean }> = [
+      ...baseUrls.map((url) => ({ url, isVariant: false })),
+      ...variantUrlsToDelete.map((url) => ({ url, isVariant: true })),
+    ];
+
+    const settled = await runWithConcurrency(edgeTasks, PURGE_CONCURRENCY, async (item) => {
+      await cache.delete(new Request(item.url));
+      return item.isVariant;
+    });
+
+    for (const s of settled) {
+      if (s.status === 'fulfilled') {
+        result.edgeDeleted++;
+        if (s.value) variantsDeleted++;
+      } else {
+        failed++;
+      }
+    }
+
+    if (env.DB && d1QuerySucceeded) {
+      try {
+        const del = await env.DB.prepare(
+          `DELETE FROM cache_variants WHERE path IN (${placeholders})`,
+        )
+          .bind(...normalizedPaths)
+          .run();
+        variantRows = Number((del as any)?.meta?.changes ?? 0);
+      } catch (err) {
+        console.error('Batch cache_variants delete failed:', err);
+      }
+    }
+  };
+
+  await Promise.allSettled([r2Stage(), edgeAndD1Stage()]);
+  result.edgeSkipped = Math.max(0, variantRows - variantsDeleted) + failed;
+  return result;
+};

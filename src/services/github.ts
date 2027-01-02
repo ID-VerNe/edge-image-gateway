@@ -600,6 +600,42 @@ export class GitHubService {
     );
   }
 
+  private async requestGitDataSha<T>(
+    url: string,
+    repo: ResolvedRepo,
+    options: RequestInit,
+    extractSha: (data: T | null) => string | undefined,
+    env?: any,
+    ctx?: any,
+  ): Promise<{ ok: true; sha: string } | { ok: false; result: GitHubBatchDeleteResult }> {
+    const res = await this.request(url, repo, options, env, ctx);
+    if (isRateLimitResponse(res)) {
+      return {
+        ok: false,
+        result: { ok: false, status: 403, rateLimited: true, fallbackEligible: false },
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          status: res.status,
+          fallbackEligible: isGitDataFallbackStatus(res.status),
+        },
+      };
+    }
+    const data = (await res.json().catch(() => null)) as T | null;
+    const sha = extractSha(data);
+    if (!sha) {
+      return {
+        ok: false,
+        result: { ok: false, status: 502, fallbackEligible: true },
+      };
+    }
+    return { ok: true, sha };
+  }
+
   /**
    * Atomically deletes multiple file paths in one commit via the Git Data API:
    * 1. GET /git/ref/heads/:branch -> current head commit SHA
@@ -629,53 +665,31 @@ export class GitHubService {
 
     for (let attempt = 0; attempt < MAX_BATCH_COMMIT_ATTEMPTS; attempt++) {
       // 1. Read current branch head ref
-      const refRes = await this.request(refGetUrl, repo, { method: 'GET' }, env, ctx);
-      if (isRateLimitResponse(refRes)) {
-        return { ok: false, status: 403, rateLimited: true, fallbackEligible: false };
-      }
-      if (!refRes.ok) {
-        return {
-          ok: false,
-          status: refRes.status,
-          fallbackEligible: isGitDataFallbackStatus(refRes.status),
-        };
-      }
-      const refData = (await refRes.json().catch(() => null)) as {
-        object?: { sha?: string };
-      } | null;
-      const headSha = refData?.object?.sha;
-      if (!headSha) {
-        return { ok: false, status: 502, fallbackEligible: true };
-      }
-
-      // 2. Read current head commit to get base_tree SHA
-      const commitRes = await this.request(
-        `${repoBase}/git/commits/${encodeURIComponent(headSha)}`,
+      const headStep = await this.requestGitDataSha<{ object?: { sha?: string } }>(
+        refGetUrl,
         repo,
         { method: 'GET' },
+        (data) => data?.object?.sha,
         env,
         ctx,
       );
-      if (isRateLimitResponse(commitRes)) {
-        return { ok: false, status: 403, rateLimited: true, fallbackEligible: false };
-      }
-      if (!commitRes.ok) {
-        return {
-          ok: false,
-          status: commitRes.status,
-          fallbackEligible: isGitDataFallbackStatus(commitRes.status),
-        };
-      }
-      const commitData = (await commitRes.json().catch(() => null)) as {
-        tree?: { sha?: string };
-      } | null;
-      const baseTreeSha = commitData?.tree?.sha;
-      if (!baseTreeSha) {
-        return { ok: false, status: 502, fallbackEligible: true };
-      }
+      if (!headStep.ok) return headStep.result;
+      const headSha = headStep.sha;
+
+      // 2. Read current head commit to get base_tree SHA
+      const baseTreeStep = await this.requestGitDataSha<{ tree?: { sha?: string } }>(
+        `${repoBase}/git/commits/${encodeURIComponent(headSha)}`,
+        repo,
+        { method: 'GET' },
+        (data) => data?.tree?.sha,
+        env,
+        ctx,
+      );
+      if (!baseTreeStep.ok) return baseTreeStep.result;
+      const baseTreeSha = baseTreeStep.sha;
 
       // 3. Create new tree removing target blobs (sha: null)
-      const treeRes = await this.request(
+      const treeStep = await this.requestGitDataSha<{ sha?: string }>(
         `${repoBase}/git/trees`,
         repo,
         {
@@ -691,27 +705,15 @@ export class GitHubService {
             })),
           }),
         },
+        (data) => data?.sha,
         env,
         ctx,
       );
-      if (isRateLimitResponse(treeRes)) {
-        return { ok: false, status: 403, rateLimited: true, fallbackEligible: false };
-      }
-      if (!treeRes.ok) {
-        return {
-          ok: false,
-          status: treeRes.status,
-          fallbackEligible: isGitDataFallbackStatus(treeRes.status),
-        };
-      }
-      const treeData = (await treeRes.json().catch(() => null)) as { sha?: string } | null;
-      const newTreeSha = treeData?.sha;
-      if (!newTreeSha) {
-        return { ok: false, status: 502, fallbackEligible: true };
-      }
+      if (!treeStep.ok) return treeStep.result;
+      const newTreeSha = treeStep.sha;
 
       // 4. Create commit pointing to new tree and current branch head
-      const newCommitRes = await this.request(
+      const newCommitStep = await this.requestGitDataSha<{ sha?: string }>(
         `${repoBase}/git/commits`,
         repo,
         {
@@ -723,26 +725,12 @@ export class GitHubService {
             parents: [headSha],
           }),
         },
+        (data) => data?.sha,
         env,
         ctx,
       );
-      if (isRateLimitResponse(newCommitRes)) {
-        return { ok: false, status: 403, rateLimited: true, fallbackEligible: false };
-      }
-      if (!newCommitRes.ok) {
-        return {
-          ok: false,
-          status: newCommitRes.status,
-          fallbackEligible: isGitDataFallbackStatus(newCommitRes.status),
-        };
-      }
-      const newCommitData = (await newCommitRes.json().catch(() => null)) as {
-        sha?: string;
-      } | null;
-      const newCommitSha = newCommitData?.sha;
-      if (!newCommitSha) {
-        return { ok: false, status: 502, fallbackEligible: true };
-      }
+      if (!newCommitStep.ok) return newCommitStep.result;
+      const newCommitSha = newCommitStep.sha;
 
       // 5. Fast-forward branch ref (never force-push)
       const patchRes = await this.request(

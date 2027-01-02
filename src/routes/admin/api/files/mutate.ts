@@ -1,9 +1,15 @@
 import { Hono } from 'hono';
 import { Buffer } from 'node:buffer';
 import { AppEnvironment } from '../../../../types/env';
-import { resolveForRead, resolveForWrite, ResolvedRepo } from '../../../../services/repoRouter';
+import {
+  getRepoById,
+  listAllRepos,
+  resolveForRead,
+  resolveForWrite,
+  ResolvedRepo,
+} from '../../../../services/repoRouter';
 import { githubService } from '../../../../services/github';
-import { purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
+import { purgeBatchFilesCache, purgeDirectoryCache, purgeFileCache } from '../../../../utils/cache';
 import { logger } from '../../../../utils/logger';
 import {
   buildDecrementRepoUsageStatement,
@@ -67,6 +73,251 @@ mutateApi.post('/mkdir', async (c) => {
   }
 });
 
+const scheduleWaitUntil = (c: any, promise: Promise<unknown>) => {
+  try {
+    c.executionCtx.waitUntil(promise);
+  } catch {
+    void promise;
+  }
+};
+
+mutateApi.post('/batch-delete', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => null)) as {
+      paths?: unknown;
+      repoId?: unknown;
+    } | null;
+
+    if (!body || !Array.isArray(body.paths) || body.paths.length === 0) {
+      return c.json({ error: 'Non-empty paths array is required' }, 400);
+    }
+
+    if (body.paths.length > MAX_DELETE_BATCH) {
+      return c.json(
+        {
+          error: `Too many files to delete (${body.paths.length}). Maximum is ${MAX_DELETE_BATCH} per request.`,
+        },
+        400,
+      );
+    }
+
+    const tokenInfo = c.get('tokenInfo' as any);
+    const seen = new Set<string>();
+    const validPaths: string[] = [];
+
+    for (const raw of body.paths) {
+      if (typeof raw !== 'string') {
+        return c.json({ error: 'Invalid path entry in paths array' }, 400);
+      }
+      const trimmed = raw.replace(/^\/+|\/+$/g, '');
+      const normalized = trimmed ? normalizePath('/' + trimmed) : null;
+      if (!trimmed || !normalized || normalized === '/') {
+        return c.json({ error: `Invalid path or path traversal detected: ${raw}` }, 400);
+      }
+      const cleanPath = normalized.replace(/^\/+/, '');
+      const prefixCheck = checkPathPrefix(tokenInfo, cleanPath);
+      if (!prefixCheck.ok) {
+        return c.json({ error: prefixCheck.error }, 403);
+      }
+      if (!seen.has(cleanPath)) {
+        seen.add(cleanPath);
+        validPaths.push(cleanPath);
+      }
+    }
+
+    const requestedRepoId = typeof body.repoId === 'string' ? body.repoId.trim() : '';
+    let explicitRepo: ResolvedRepo | null = null;
+    if (requestedRepoId) {
+      explicitRepo = await getRepoById(requestedRepoId, c.env);
+      if (!explicitRepo) {
+        return c.json({ error: `Repository '${requestedRepoId}' not found` }, 404);
+      }
+    }
+
+    // Group paths by target repository (single-repo fast path or batched D1 lookup)
+    const groups = new Map<
+      string,
+      { repo: ResolvedRepo; items: Array<{ path: string; sizeBytes: number }> }
+    >();
+
+    const dbMetaMap = c.env.DB
+      ? await dbService.getPathMetadataBatch(c.env.DB, validPaths).catch(() => new Map())
+      : new Map<string, { repoId: string; sizeBytes: number }>();
+
+    if (explicitRepo) {
+      groups.set(explicitRepo.meta.id, {
+        repo: explicitRepo,
+        items: validPaths.map((p) => ({
+          path: p,
+          sizeBytes: dbMetaMap.get(p)?.sizeBytes || 0,
+        })),
+      });
+    } else {
+      const allRepos = await listAllRepos(c.env);
+      if (allRepos.length <= 1) {
+        const singleRepo = await resolveForRead(validPaths[0], c.env);
+        groups.set(singleRepo.meta.id, {
+          repo: singleRepo,
+          items: validPaths.map((p) => ({
+            path: p,
+            sizeBytes: dbMetaMap.get(p)?.sizeBytes || 0,
+          })),
+        });
+      } else {
+        const repoCache = new Map<string, ResolvedRepo>();
+        for (const p of validPaths) {
+          const meta = dbMetaMap.get(p);
+          let resolved: ResolvedRepo | null = null;
+          if (meta?.repoId) {
+            resolved = repoCache.get(meta.repoId) || (await getRepoById(meta.repoId, c.env));
+            if (resolved) repoCache.set(meta.repoId, resolved);
+          }
+          if (!resolved) {
+            resolved = await resolveForRead(p, c.env);
+            repoCache.set(resolved.meta.id, resolved);
+          }
+          const groupKey = resolved.meta.id;
+          let group = groups.get(groupKey);
+          if (!group) {
+            group = { repo: resolved, items: [] };
+            groups.set(groupKey, group);
+          }
+          group.items.push({ path: p, sizeBytes: meta?.sizeBytes || 0 });
+        }
+      }
+    }
+
+    const deleted: string[] = [];
+    const failed: Array<{ path: string; error: string }> = [];
+    const affectedRepoIds: string[] = [];
+    let firstFatalStatus: number | null = null;
+    let firstFatalError: string | null = null;
+
+    const execCtx = (() => {
+      try {
+        return c.executionCtx;
+      } catch {
+        return undefined;
+      }
+    })();
+
+    for (const [repoId, group] of groups.entries()) {
+      const groupPaths = group.items.map((item) => item.path);
+      const groupDeleted: Array<{ path: string; sizeBytes: number }> = [];
+
+      const deleteSequentially = async () => {
+        for (const item of group.items) {
+          try {
+            const fileData = await githubService.getFile(item.path, group.repo, c.env, execCtx);
+            if (!fileData || Array.isArray(fileData)) {
+              failed.push({ path: item.path, error: 'File not found' });
+              continue;
+            }
+            const delRes = await githubService.deleteFile(
+              item.path,
+              group.repo,
+              fileData.sha,
+              `Delete ${item.path} (batch fallback) via Admin UI`,
+              c.env,
+              execCtx,
+            );
+            if (delRes.ok) {
+              groupDeleted.push({
+                path: item.path,
+                sizeBytes: fileData.size || item.sizeBytes || 0,
+              });
+            } else {
+              const mapped = mapGitHubError(delRes.status, 'Failed to delete file');
+              failed.push({ path: item.path, error: mapped.error });
+            }
+          } catch (err: any) {
+            failed.push({ path: item.path, error: sanitizeErrorMessage(err, 'Delete failed') });
+          }
+        }
+      };
+
+      const batchRes = await githubService.deleteFilesBatch(
+        groupPaths,
+        group.repo,
+        `Batch delete ${groupPaths.length} file${groupPaths.length === 1 ? '' : 's'} via Admin UI`,
+        c.env,
+        execCtx,
+      );
+
+      if (batchRes.ok) {
+        for (const item of group.items) {
+          groupDeleted.push(item);
+        }
+      } else if (batchRes.fallbackEligible && !batchRes.conflict) {
+        await deleteSequentially();
+      } else {
+        const mapped = mapGitHubError(batchRes.status, 'Failed to batch delete files');
+        if (firstFatalStatus === null) {
+          firstFatalStatus = mapped.status;
+          firstFatalError = mapped.error;
+        }
+        for (const item of group.items) {
+          failed.push({ path: item.path, error: mapped.error });
+        }
+      }
+
+      if (groupDeleted.length > 0) {
+        affectedRepoIds.push(repoId);
+        let groupBytes = 0;
+        for (const d of groupDeleted) {
+          deleted.push(d.path);
+          groupBytes += d.sizeBytes || 0;
+        }
+
+        if (c.env.DB) {
+          const db = c.env.DB;
+          const batch = [
+            buildDecrementRepoUsageStatement(db, repoId, groupBytes, groupDeleted.length),
+            ...groupDeleted.map((d) => buildDeletePathStatement(db, d.path)),
+          ];
+          await db.batch(batch);
+        }
+      }
+    }
+
+    if (deleted.length > 0) {
+      scheduleWaitUntil(c, purgeBatchFilesCache(deleted, c.env, new URL(c.req.url).origin));
+      scheduleWaitUntil(
+        c,
+        logger.recordAudit(c, 'DELETE_FILES_BATCH', {
+          deletedCount: deleted.length,
+          failedCount: failed.length,
+          repoIds: affectedRepoIds,
+          ...(requestedRepoId ? { repoId: requestedRepoId } : {}),
+        }),
+      );
+    }
+
+    if (deleted.length === 0 && firstFatalStatus !== null) {
+      return c.json(
+        {
+          success: false,
+          error: firstFatalError || 'Failed to batch delete files',
+          deleted,
+          failed,
+          deletedCount: 0,
+        },
+        firstFatalStatus as any,
+      );
+    }
+
+    return c.json({
+      success: failed.length === 0,
+      deleted,
+      failed,
+      deletedCount: deleted.length,
+    });
+  } catch (err: any) {
+    logger.captureError(c, err, { event: 'batch_delete_failed' });
+    return c.json({ error: 'Failed to batch delete files' }, 500);
+  }
+});
+
 mutateApi.delete('/*', async (c) => {
   try {
     const reqUrl = new URL(c.req.url);
@@ -83,7 +334,14 @@ mutateApi.delete('/*', async (c) => {
 
     const isDir = c.req.query('type') === 'dir';
     const confirm = c.req.query('confirm');
-    const repo = await resolveForRead(path, c.env);
+    const requestedRepoId = c.req.query('repoId')?.trim() || '';
+    const repo = requestedRepoId
+      ? await getRepoById(requestedRepoId, c.env)
+      : await resolveForRead(path, c.env);
+
+    if (!repo) {
+      return c.json({ error: `Repository '${requestedRepoId}' not found` }, 404);
+    }
 
     if (isDir) {
       if (!path) {
@@ -178,12 +436,16 @@ mutateApi.delete('/*', async (c) => {
 
       if (deletedCount > 0) {
         // 目录删除不阻塞响应：R2 按前缀一次清、边缘逐条删（有上限），见 utils/cache.ts
-        c.executionCtx.waitUntil(
+        scheduleWaitUntil(
+          c,
           purgeDirectoryCache(path, deletedPaths, c.env, new URL(c.req.url).origin),
         );
       }
 
-      c.executionCtx.waitUntil(logger.recordAudit(c, 'DELETE_DIR', { path, deletedCount }));
+      scheduleWaitUntil(
+        c,
+        logger.recordAudit(c, 'DELETE_DIR', { path, deletedCount, repoId: repo.meta.id }),
+      );
       return c.json({ success: true, deletedCount });
     }
 
@@ -205,8 +467,8 @@ mutateApi.delete('/*', async (c) => {
       await dbService.recordFileDeletion(c.env.DB, path, repo.meta.id, fileData.size || 0);
     }
 
-    c.executionCtx.waitUntil(purgeFileCache(path, c.env, new URL(c.req.url).origin));
-    c.executionCtx.waitUntil(logger.recordAudit(c, 'DELETE_FILE', { path }));
+    scheduleWaitUntil(c, purgeFileCache(path, c.env, new URL(c.req.url).origin));
+    scheduleWaitUntil(c, logger.recordAudit(c, 'DELETE_FILE', { path, repoId: repo.meta.id }));
 
     return c.json({ success: true, path });
   } catch (err: any) {

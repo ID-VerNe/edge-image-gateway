@@ -16,10 +16,17 @@ export const SELECTION = `
     return { files, dirs };
   }
 
+  function getVisibleFileCheckboxes() {
+    return Array.from(document.querySelectorAll('.file-checkbox')).filter(cb => {
+      const row = cb.closest ? cb.closest('tr, .grid-item') : null;
+      return !row || !row.hidden;
+    });
+  }
+
   function syncSelectAllCheckbox() {
     const selectAllCb = document.getElementById('select-all-checkbox');
     if (!selectAllCb) return;
-    const checkboxes = Array.from(document.querySelectorAll('.file-checkbox'));
+    const checkboxes = getVisibleFileCheckboxes();
     if (checkboxes.length === 0) {
       selectAllCb.checked = false;
       selectAllCb.indeterminate = false;
@@ -38,7 +45,7 @@ export const SELECTION = `
   }
 
   function selectAll() {
-    const checkboxes = document.querySelectorAll('.file-checkbox');
+    const checkboxes = getVisibleFileCheckboxes();
     checkboxes.forEach(cb => {
       cb.checked = true;
       const raw = cb.dataset ? cb.dataset.path : undefined;
@@ -49,12 +56,12 @@ export const SELECTION = `
 
   function selectNone() {
     selectedFiles.clear();
-    document.querySelectorAll('.file-checkbox').forEach(cb => cb.checked = false);
+    document.querySelectorAll('.file-checkbox').forEach(cb => { cb.checked = false; });
     updateBulkToolbar();
   }
 
   function selectInvert() {
-    const checkboxes = document.querySelectorAll('.file-checkbox');
+    const checkboxes = getVisibleFileCheckboxes();
     checkboxes.forEach(cb => {
       const raw = cb.dataset ? cb.dataset.path : undefined;
       if (raw === undefined) return;

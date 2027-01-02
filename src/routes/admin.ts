@@ -44,9 +44,18 @@ adminApp.get('/assets/:filename', (c) => {
 // Apply auth middleware to all protected admin routes (HTML shell + /api/*)
 adminApp.use('/*', adminAuthGuard);
 
-// Force no-cache for all API routes
+// Force no-cache for all API routes except successful private preview responses
 adminApp.use('/api/*', async (c, next) => {
   await next();
+  const isPreview =
+    c.req.path === '/admin/api/files/preview' || c.req.path === '/api/files/preview';
+  if (
+    isPreview &&
+    c.res.status === 200 &&
+    c.res.headers.get('Cache-Control')?.startsWith('private,')
+  ) {
+    return;
+  }
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   c.header('Pragma', 'no-cache');
   c.header('Expires', '0');
@@ -148,6 +157,7 @@ ${PARTIALS.header(userEmail, appTitle)}
 <div class="app-container">
 ${PARTIALS.sidebar(appTitle)}
 <main id="admin-main" tabindex="-1">
+${PARTIALS.sessionExpiredBanner}
 ${PARTIALS.mainFiles}
 ${PARTIALS.mainRepos}
 ${PARTIALS.mainTokens}
@@ -160,7 +170,14 @@ ${PARTIALS.modals}
 </body>
 </html>`;
 
-  const html = rawHtml.replace(/\n[ \t]+/g, '\n').trim();
+  const html = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\r?\n[ \t]+/g, '\n')
+    .replace(/>[ \t]*\n+[ \t]*(?=<)/g, '>')
+    .replace(/>\n/g, '>')
+    .replace(/\n(?=<)/g, '')
+    .replace(/ xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+    .trim();
   const digest = await sha256(new TextEncoder().encode(html).buffer as ArrayBuffer);
   const etag = `"${digest.slice(0, 16)}"`;
 

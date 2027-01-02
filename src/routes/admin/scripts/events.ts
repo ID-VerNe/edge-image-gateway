@@ -74,10 +74,15 @@ export const EVENTS = `
     });
   }
 
-  // Delegated retry handler across admin views
+  // Delegated retry & session reload handler across admin views
   const adminMainEl = document.getElementById('admin-main');
   if (adminMainEl) {
     adminMainEl.addEventListener('click', e => {
+      const reloadBtn = closestActionTarget(e.target, '[data-action="reload-session"]');
+      if (reloadBtn && typeof reloadAdminSession === 'function') {
+        reloadAdminSession();
+        return;
+      }
       const retryBtn = closestActionTarget(e.target, '[data-action="retry-load"]');
       if (!retryBtn) return;
       const target = retryBtn.dataset.retryTarget;
@@ -86,6 +91,100 @@ export const EVENTS = `
       else if (target === 'tokens' && typeof loadTokens === 'function') loadTokens();
       else if (target === 'audit') loadAuditLogs();
     });
+  }
+
+  // Folder search input, clear button, and repository selector
+  const fileSearchEl = document.getElementById('file-search');
+  if (fileSearchEl) {
+    fileSearchEl.addEventListener('input', e => {
+      if (typeof filterFiles === 'function') {
+        filterFiles(e.target.value);
+      }
+    });
+  }
+
+  const clearSearchBtn = document.getElementById('btn-clear-search');
+  if (clearSearchBtn) {
+    clearSearchBtn.addEventListener('click', () => {
+      if (typeof clearSearchFilter === 'function') {
+        clearSearchFilter({ focus: true });
+      }
+    });
+  }
+
+  const repoSelectorEl = document.getElementById('repo-selector');
+  if (repoSelectorEl) {
+    repoSelectorEl.addEventListener('change', e => {
+      if (typeof switchRepository === 'function') {
+        switchRepository(e.target.value);
+      }
+    });
+  }
+
+  const lightboxEl = document.getElementById('lightbox');
+  if (lightboxEl) {
+    lightboxEl.addEventListener('click', e => {
+      const useSignedBtn = closestActionTarget(e.target, '[data-action="use-signed-links"]');
+      if (useSignedBtn && typeof useSignedLinksInLightbox === 'function') {
+        useSignedLinksInLightbox(useSignedBtn);
+      }
+    });
+  }
+
+  const dedupeNoticeEl = document.getElementById('dedupe-notice');
+  if (dedupeNoticeEl) {
+    dedupeNoticeEl.addEventListener('click', e => {
+      const el = closestActionTarget(e.target, '[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'dedupe-dismiss') {
+        hideDedupeNotice();
+      } else if (action === 'dedupe-copy') {
+        const copyPath = el.dataset.path || '';
+        if (copyPath && typeof copyLink === 'function') copyLink(copyPath);
+      } else if (action === 'dedupe-open') {
+        const targetPath = el.dataset.path || '';
+        const targetRepo = el.dataset.repoId || '';
+        const slashIdx = targetPath.lastIndexOf('/');
+        const folderPath = slashIdx === -1 ? '' : targetPath.slice(0, slashIdx);
+        const repoChanged = Boolean(targetRepo && targetRepo !== (selectedRepoId || currentWriteRepoId));
+        if (repoChanged) {
+          selectedRepoId = (currentWriteRepoId && targetRepo === currentWriteRepoId) ? '' : targetRepo;
+          const sel = document.getElementById('repo-selector');
+          if (sel) sel.value = targetRepo;
+        }
+        hideDedupeNotice();
+        loadFiles(folderPath, { repoChanged });
+      }
+    });
+  }
+
+  function hideDedupeNotice() {
+    const notice = document.getElementById('dedupe-notice');
+    if (notice) {
+      notice.hidden = true;
+      notice.innerHTML = '';
+    }
+  }
+
+  function renderDedupeNotice(items) {
+    const notice = document.getElementById('dedupe-notice');
+    if (!notice || !Array.isArray(items) || items.length === 0) return;
+    const first = items[0];
+    const safePath = eAttr(first.path || '');
+    const safeRepo = eAttr(first.repoId || '');
+    const countText = items.length === 1
+      ? ('Duplicate content detected — reused existing file <code>' + eHtml(first.path || '') + '</code>' + (first.repoId ? (' in repository <strong>' + eHtml(first.repoId) + '</strong>') : '') + '.')
+      : (items.length + ' files matched existing content and were deduplicated (e.g. <code>' + eHtml(first.path || '') + '</code>).');
+
+    notice.innerHTML =
+      '<div>' + countText + '</div>' +
+      '<div class="dedupe-notice-actions">' +
+      '<button type="button" class="btn btn-mini btn-secondary" data-action="dedupe-copy" data-path="' + safePath + '">Copy link</button>' +
+      '<button type="button" class="btn btn-mini" data-action="dedupe-open" data-path="' + safePath + '" data-repo-id="' + safeRepo + '">Open folder</button>' +
+      '<button type="button" class="btn btn-mini" data-action="dedupe-dismiss" aria-label="Dismiss notice">Dismiss</button>' +
+      '</div>';
+    notice.hidden = false;
   }
 
   // Delegated listeners for dynamic Admin UI containers
@@ -130,13 +229,9 @@ export const EVENTS = `
         if (fi) fi.click();
       }
       else if (action === 'clear-search') {
-        const searchInput = document.getElementById('file-search');
-        if (searchInput) {
-          searchInput.value = '';
-          searchInput.focus();
+        if (typeof clearSearchFilter === 'function') {
+          clearSearchFilter({ focus: true });
         }
-        renderFileList(allFiles);
-        announceStatus('Search cleared', { politeness: 'polite', dedupeKey: 'filter' });
       }
     });
   }
@@ -378,7 +473,10 @@ export const EVENTS = `
     showLoader(uploadOptimize ? 'Optimizing images (WebP)...' : 'Uploading...');
     showProgress(true);
     let uploadedCount = 0;
+    let newOrCurrentFolderCount = 0;
     let totalSavedBytes = 0;
+    const deduplicatedItems = [];
+    let abortedBySession = false;
     const loaderStatusEl = document.getElementById('loader-status');
 
     for (let i = 0; i < validFiles.length; i++) {
@@ -407,7 +505,7 @@ export const EVENTS = `
       fd.append('targetDir', currentPath);
 
       try {
-        await new Promise((resolve, reject) => {
+        const uploadData = await new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', '/admin/api/upload');
           xhr.upload.onprogress = (e) => {
@@ -418,12 +516,41 @@ export const EVENTS = `
             }
           };
           xhr.onload = () => {
-            if (xhr.status < 400) return resolve();
+            const contentType = (xhr.getResponseHeader && xhr.getResponseHeader('content-type')) || '';
+            const bodyText = xhr.responseText || '';
+            if (typeof classifySessionExpiry === 'function' && classifySessionExpiry({
+              status: xhr.status,
+              contentType,
+              responseURL: xhr.responseURL || '',
+              rawText: bodyText,
+            })) {
+              const err = new Error('Your admin session has expired. Reload to sign in again.');
+              err.isSessionExpired = true;
+              return reject(err);
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              if (!contentType.toLowerCase().includes('application/json')) {
+                return reject(new Error('Unexpected non-JSON upload response'));
+              }
+              try {
+                const parsed = JSON.parse(bodyText);
+                if (!parsed || typeof parsed !== 'object' || !parsed.path || !parsed.url || (!parsed.repo && !parsed.repoId)) {
+                  return reject(new Error('Invalid upload response payload'));
+                }
+                return resolve(parsed);
+              } catch (parseErr) {
+                return reject(new Error('Invalid JSON in upload response'));
+              }
+            }
             let msg = 'HTTP ' + xhr.status;
             try {
-              const d = JSON.parse(xhr.responseText);
-              if (d.error) msg = d.error;
-            } catch (e) {}
+              const d = JSON.parse(bodyText);
+              if (d && (d.error || d.message)) msg = d.error || d.message;
+            } catch (e) {
+              if (contentType.toLowerCase().includes('text/html') || /^\\s*<!doctype\\s+html|^\\s*<html/i.test(bodyText)) {
+                msg = 'HTTP ' + xhr.status + ' (unexpected HTML response)';
+              }
+            }
             reject(new Error(msg));
           };
           xhr.onerror = () => reject(new Error('Network error'));
@@ -431,7 +558,28 @@ export const EVENTS = `
         });
         uploadedCount++;
         totalSavedBytes += savedBytes;
+        if (uploadData.deduplicated) {
+          deduplicatedItems.push({
+            path: uploadData.path,
+            url: uploadData.url,
+            repoId: uploadData.repoId || uploadData.repo || '',
+          });
+          const slashIdx = String(uploadData.path || '').lastIndexOf('/');
+          const reusedDir = slashIdx === -1 ? '' : uploadData.path.slice(0, slashIdx);
+          if (reusedDir === currentPath) {
+            newOrCurrentFolderCount++;
+          }
+        } else {
+          newOrCurrentFolderCount++;
+        }
       } catch (e) {
+        if (e && e.isSessionExpired) {
+          abortedBySession = true;
+          if (typeof showSessionExpiredBanner === 'function') {
+            showSessionExpiredBanner(e.message);
+          }
+          break;
+        }
         console.error('Upload failed for', uploadFile.name, e);
         failedUploads.push(uploadFile.name + ' (' + e.message + ')');
       }
@@ -441,18 +589,37 @@ export const EVENTS = `
     showProgress(false);
     hideLoader();
 
+    if (abortedBySession) return;
+
+    if (deduplicatedItems.length > 0) {
+      renderDedupeNotice(deduplicatedItems);
+    }
+
     const savedSuffix = totalSavedBytes > 0 ? \` (saved \${formatBytes(totalSavedBytes)} via WebP)\` : '';
+    const dedupeCount = deduplicatedItems.length;
+    const newCount = uploadedCount - dedupeCount;
     if (failedUploads.length > 0) {
       const noun = failedUploads.length === 1 ? 'failure' : 'failures';
       const uploadedPart = uploadedCount > 0 ? \`Uploaded \${uploadedCount} \${uploadedCount === 1 ? 'file' : 'files'}\${savedSuffix}; \` : '';
       showToast(\`\${uploadedPart}\${failedUploads.length}/\${inputFiles.length} \${noun}: \${failedUploads.join(', ')}\`, 'error');
+    } else if (dedupeCount > 0 && newCount === 0) {
+      showToast(
+        dedupeCount === 1
+          ? \`Reused existing file: \${deduplicatedItems[0].path}\`
+          : \`Reused \${dedupeCount} existing files (deduplicated)\`,
+        'warning'
+      );
+    } else if (dedupeCount > 0) {
+      showToast(\`Uploaded \${newCount} new, reused \${dedupeCount} existing\${savedSuffix}\`, 'success');
     } else {
       showToast(\`Uploaded \${uploadedCount} \${uploadedCount === 1 ? 'file' : 'files'}\${savedSuffix}\`, 'success');
     }
 
-    if (uploadedCount > 0) {
+    if (newOrCurrentFolderCount > 0) {
       loadFiles(currentPath);
       if (typeof loadStats === 'function') loadStats();
+    } else if (uploadedCount > 0 && typeof loadStats === 'function') {
+      loadStats();
     }
   }
 

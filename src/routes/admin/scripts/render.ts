@@ -1,4 +1,40 @@
 export const RENDER = `
+  function buildAdminPreviewUrl(path, params = {}) {
+    const qs = new URLSearchParams();
+    qs.set('path', String(path || ''));
+    if (typeof selectedRepoId === 'string' && selectedRepoId) {
+      qs.set('repoId', selectedRepoId);
+    }
+    if (params && typeof params === 'object') {
+      Object.keys(params).forEach(k => {
+        const val = params[k];
+        if (val !== undefined && val !== null && val !== '') {
+          qs.set(k, String(val));
+        }
+      });
+    }
+    return '/admin/api/files/preview?' + qs.toString();
+  }
+
+  function formatProtectionReason(reason) {
+    if (reason === 'strict_path') return 'Private path requires signed URL';
+    if (reason === 'lockdown') return 'Emergency lockdown enabled';
+    if (reason === 'signature_enabled') return 'Signature protection enabled';
+    return reason || 'Protected asset';
+  }
+
+  function renderProtectedBadge(f, extraClass) {
+    if (!f || !f.isProtected) return '';
+    const reason = formatProtectionReason(f.protectionReason);
+    const cls = extraClass ? ('protected-badge ' + extraClass) : 'protected-badge';
+    return '<span class="' + cls + '" title="' + eAttr(reason) + '">' + renderIconSvg('lock', 12) + ' Protected</span>';
+  }
+
+  function renderSearchEmptyStateHtml(query) {
+    return '<div>No files match &ldquo;' + eHtml(query) + '&rdquo;.</div>' +
+      '<button type="button" class="btn btn-secondary btn-mini" data-action="clear-search">Clear search</button>';
+  }
+
   function renderFileCheckbox(f) {
     const isDir = f.type === 'dir';
     const safePath = eAttr(f.path);
@@ -6,32 +42,30 @@ export const RENDER = `
     return '<input type="checkbox" class="file-checkbox" aria-label="' + eAttr(label) + '" data-action="toggle-selection" data-path="' + safePath + '"' + (selectedFiles.has(f.path) ? ' checked' : '') + '>';
   }
 
-  function renderFileList(files) {
+  function renderFileList(files, options = {}) {
     const container = document.getElementById('file-container');
     if (!container) return;
-    const filteredFiles = (files || []).filter(f => f.name !== '.keep');
-    filteredFiles.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
+    let filteredFiles;
+    if (options && options.preSorted) {
+      filteredFiles = Array.isArray(files) ? files : [];
+    } else {
+      filteredFiles = (files || []).filter(f => f.name !== '.keep');
+      filteredFiles.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
+    }
     visibleFiles = filteredFiles;
-    const searchInput = document.getElementById('file-search');
-    const activeQuery = searchInput ? searchInput.value.trim() : '';
+    if (typeof fileDomCache !== 'undefined' && fileDomCache && typeof fileDomCache.clear === 'function') {
+      fileDomCache.clear();
+    }
 
     container.className = viewMode === 'list' ? 'file-list-card' : 'file-grid';
     if (!filteredFiles.length) {
-      if (activeQuery) {
-        container.innerHTML =
-          '<div class="empty-state">' +
-          '<div>No files match &ldquo;' + eHtml(activeQuery) + '&rdquo;.</div>' +
-          '<button type="button" class="btn btn-secondary btn-mini" data-action="clear-search">Clear search</button>' +
-          '</div>';
-      } else {
-        container.innerHTML =
-          '<div class="empty-state">' +
-          '<div class="empty-state-icon">' + renderIconSvg('upload', 40) + '</div>' +
-          '<h2 class="empty-state-title">This folder is empty</h2>' +
-          '<p class="empty-state-desc">Upload images using the button below, drag and drop files here, or paste from your clipboard.</p>' +
-          '<button type="button" class="btn btn-primary" data-action="trigger-upload">' + renderIconSvg('plus', 16) + ' Add file</button>' +
-          '</div>';
-      }
+      container.innerHTML =
+        '<div class="empty-state">' +
+        '<div class="empty-state-icon">' + renderIconSvg('upload', 40) + '</div>' +
+        '<h2 class="empty-state-title">This folder is empty</h2>' +
+        '<p class="empty-state-desc">Upload images using the button below, drag and drop files here, or paste from your clipboard.</p>' +
+        '<button type="button" class="btn btn-primary" data-action="trigger-upload">' + renderIconSvg('plus', 16) + ' Add file</button>' +
+        '</div>';
       if (typeof syncSelectAllCheckbox === 'function') syncSelectAllCheckbox();
       return;
     }
@@ -54,10 +88,10 @@ export const RENDER = `
             renderDeleteIconBtn(safePath, f.name, 'file');
 
         rows += \`
-          <tr>
+          <tr data-file-path="\${safePath}">
             <td class="col-select">\${renderFileCheckbox(f)}</td>
             <td class="col-icon" aria-hidden="true" style="font-size: 1.25rem;">\${isDir ? '📁' : '🖼️'}</td>
-            <td class="truncate"><button type="button" class="file-name" \${actionAttrs}>\${eHtml(f.name)}</button></td>
+            <td class="truncate"><span class="file-name-cell"><button type="button" class="file-name" \${actionAttrs}>\${eHtml(f.name)}</button>\${renderProtectedBadge(f, '')}</span></td>
             <td class="col-size text-muted">\${isDir ? '-' : formatBytes(f.size)}</td>
             <td class="col-type text-muted">\${eHtml(f.type)}</td>
             <td class="col-actions"><div class="file-row-actions">\${rowActions}</div></td>
@@ -75,20 +109,23 @@ export const RENDER = `
         '<th scope="col" class="col-actions" style="text-align:right;">Actions</th>' +
         '</tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
-        '</table></div>';
+        '</table></div>' +
+        '<div id="search-empty-state" class="empty-state" hidden></div>';
     } else {
       container.innerHTML = filteredFiles.map(f => {
         const isDir = f.type === 'dir';
         const safePath = eAttr(f.path);
         const epUrl = eUrl(f.path);
         const previewBtnLabel = isDir ? ('Open folder ' + f.name) : ('Preview ' + f.name);
+        const previewUrl = isDir ? '' : buildAdminPreviewUrl(f.path, { w: 300, q: 70 });
         const previewTrigger = isDir
           ? \`<button type="button" class="grid-preview-btn" aria-label="\${eAttr(previewBtnLabel)}" data-action="load-files" data-path="\${safePath}"><span class="grid-preview" aria-hidden="true">📁</span></button>\`
-          : \`<button type="button" class="grid-preview-btn" aria-label="\${eAttr(previewBtnLabel)}" data-action="open-lightbox" data-path="\${safePath}" data-url="/\${epUrl}"><img class="grid-preview" src="/\${epUrl}?w=300&q=70" alt="Preview of \${eAttr(f.name)}" loading="lazy"></button>\`;
+          : \`<button type="button" class="grid-preview-btn" aria-label="\${eAttr(previewBtnLabel)}" data-action="open-lightbox" data-path="\${safePath}" data-url="/\${epUrl}"><img class="grid-preview" src="\${eAttr(previewUrl)}" alt="Preview of \${eAttr(f.name)}" loading="lazy"></button>\`;
 
         return \`
-          <div class="grid-item">
+          <div class="grid-item" data-file-path="\${safePath}">
             <label class="grid-checkbox-hit">\${renderFileCheckbox(f)}</label>
+            \${renderProtectedBadge(f, 'grid-protected-badge')}
             \${previewTrigger}
             <div class="grid-info">
               <div class="grid-name" title="\${eAttr(f.name)}">\${eHtml(f.name)}</div>
@@ -103,7 +140,14 @@ export const RENDER = `
             </div>
           </div>
         \`;
-      }).join('');
+      }).join('') + '<div id="search-empty-state" class="empty-state" style="grid-column: 1 / -1;" hidden></div>';
+    }
+
+    if (typeof fileDomCache !== 'undefined' && fileDomCache && typeof container.querySelectorAll === 'function') {
+      container.querySelectorAll('[data-file-path]').forEach(el => {
+        const p = el.dataset && el.dataset.filePath;
+        if (p) fileDomCache.set(p, el);
+      });
     }
     if (typeof syncSelectAllCheckbox === 'function') syncSelectAllCheckbox();
   }
@@ -117,12 +161,16 @@ export const RENDER = `
   }
 
   function toggleViewMode() {
+    if (typeof cancelFilterDebounce === 'function') cancelFilterDebounce();
     viewMode = viewMode === 'list' ? 'grid' : 'list';
     localStorage.setItem('gateway_view_mode', viewMode);
     updateViewToggleButton();
+    renderFileList(allFiles, { preSorted: true });
     const searchInput = document.getElementById('file-search');
     const query = searchInput ? searchInput.value : '';
-    filterFiles(query, { silent: true });
+    if (query.trim()) {
+      filterFiles(query, { silent: true, immediate: true });
+    }
     announceStatus('Switched to ' + viewMode + ' view', { politeness: 'polite', dedupeKey: 'view-mode' });
   }
 `;

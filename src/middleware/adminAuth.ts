@@ -514,10 +514,17 @@ export const adminAuthGuard: MiddlewareHandler<AppEnvironment> = async (c, next)
       }
     }
 
-    // Scope check (POST, PUT, PATCH require 'write') -> HTTP 403
+    // Scope check (POST, PUT, PATCH require 'write', except batch-delete which requires 'delete') -> HTTP 403
     const method = c.req.method;
+    const isBatchDelete =
+      method === 'POST' &&
+      (c.req.path === '/admin/api/files/batch-delete' || c.req.path === '/api/files/batch-delete');
     const scopes = tokenInfo.permissions || ['read', 'write', 'delete'];
-    if (
+    if (isBatchDelete) {
+      if (!scopes.includes('delete')) {
+        return c.json({ error: 'Delete permission required' }, 403);
+      }
+    } else if (
       (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
       !scopes.includes('write')
     ) {
